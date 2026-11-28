@@ -25,7 +25,7 @@ TOOLS = [
      'seed = drives dir to copy the phone state from (first time); fresh = blank phone (asks region/date).',
      obj({'seed': STR, 'fresh': BOOL, 'gui': BOOL, 'timeout': NUM})),
     ('session_stop', 'Shut the session down (QEMU quits, drives are kept).', obj({})),
-    ('session_status', 'State (booting/idle/stopped), uptime, agent info, gdb port.', obj({})),
+    ('session_status', 'State (booting/idle/off/stopped), power (on/off), uptime, agent info, gdb port.', obj({})),
     ('session_wait', "Wait for 'idle', 'agent', or a regex on the serial log.", obj({'what': STR, 'timeout': NUM}, ['what'])),
     ('log_tail', 'Serial (kernel debug / RDebug) log lines, filtered by regex; t = seconds since boot.',
      obj({'grep': STR, 'since': NUM, 'max': INT, 'head': BOOL})),
@@ -122,6 +122,8 @@ TOOLS = [
      obj({'keep_auto': INT, 'keep_dumps': INT, 'forks': BOOL, 'dry': BOOL})),
     ('vm_pause', 'Pause the whole machine (QMP stop; not while gdb holds it).', obj({})),
     ('vm_resume', 'Resume the machine (QMP cont), e.g. a restored fork.', obj({})),
+    ('power_on', "Switch a switched-off phone on (session_status power = off after the phone's own switch-off; "
+                 'the real modem is restarted).', obj({})),
 ]
 
 
@@ -297,6 +299,8 @@ class Server:
             return self.call(dict(a, op='gc'), timeout=120)
         if name in ('vm_pause', 'vm_resume'):
             return self.call({'op': 'vm', 'sub': name[3:]})
+        if name == 'power_on':
+            return self.call({'op': 'power', 'sub': 'on'}, timeout=60)
         raise RuntimeError('unknown tool ' + name)
 
     def handle(self, msg):

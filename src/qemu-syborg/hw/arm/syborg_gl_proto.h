@@ -104,7 +104,9 @@ enum {
     /* OpenGL ES 1.1, remoted the same way (docs/devices/nokia-n8-rm596/gles1-host.md, guest src/khr/gl1.c,
        host syborg_gl1.h): its own functions; the calls it shares with ES 2 (buffers, textures, pixels,
        plain state) are SYGL_GL2 commands on the ES 1.1 context */
-    SYGL_GL1,           /* ctx, fn (gl1_fn.h), the call's words */
+    SYGL_GL1,           /* ctx, fn (gl1_fn.h), the call's words. GL1/GL2 fn | SYGL_GL_INLINE | nargs << 16: the
+                           call's one input array follows its nargs words (tools/gen-gles.py inline_size); the
+                           call does not wait and the host reads that array from the command */
     SYGL_GL_TEXIMAGE,   /* ctx, surf, w, h, rgba: eglBindTexImage: the surface's pixels into the texture
                            bound to the context's active unit (a copy) */
     /* EGL and OpenVG on the host (v2, docs/devices/nokia-n8-rm596/egl-vg-host-v2.md): one call each, in the
@@ -117,6 +119,8 @@ enum {
     SYGL_TEX_FROM_SCAN, /* key, sid0..sid3: texture `key` (made) = the surface's host image (its last present) */
     SYGL_TEX_COPY,      /* dst key, src key, src owner: texture `dst` = a copy of texture `src` (src owner 0: the
                            calling owner's; else only from a host batch) */
+    SYGL_TEX_SUB,       /* key, x, y, w, h, then w*h words 0xAABBGGRR (as SYGL_TEX): a rectangle of an existing
+                           texture (vgImageSubData straight into an image's texture, src/syvg/vghost.cpp) */
 };
 
 /* SYGL_COMPOSE layer: a GCE surface; its pixels come from its scan-out image (SYGL_VG_PRESENT) or,
@@ -142,6 +146,10 @@ typedef struct SyglLayer {
 #define SYGL_SURF_DEPTH   1u
 #define SYGL_SURF_STENCIL 2u
 #define SYGL_SURF_MSAA    4u    /* multisampled (anti-aliased OpenVG fills); resolved when read */
+#define SYGL_SURF_ADOPT   8u    /* id key|1 (an image's render target): its colour is texture key's storage, taken
+                                   over (the texture gets a new, empty one); if impossible (no texture, another size)
+                                   the device copies the texture in instead. SYGL_VG_SURF2TEX with a third word 1
+                                   hands the storage back before SYGL_SURF_FREE (no copies either way) */
 /* SYGL_READ optional 5th word: bit 0 = keep alpha (words 0xAARRGGBB, rows bottom-up as GL) */
 #define SYGL_READ_ALPHA   1u
 
@@ -169,5 +177,12 @@ typedef struct SyglVtx {
 
 #define SYGL_STATE_WORDS (sizeof(SyglState) / 4)
 #define SYGL_VTX_WORDS   (sizeof(SyglVtx) / 4)
+
+#define SYGL_GL_INLINE 0x40000000u   /* see SYGL_GL1 */
+#define SYGL_GL_INLINE_MAX 4096       /* bytes */
+/* GL2 fn | SYGL_GL_ARRAYS | nargs << 16: a draw that does not wait (src/khr/gles_arrays.c): after its nargs words,
+   k, then k x {va, bytes, data padded to a word}: copies of the app's memory the call reads (client vertex
+   arrays, client indices); the host serves every read of the call that lies inside one of them */
+#define SYGL_GL_ARRAYS 0x20000000u
 
 #endif

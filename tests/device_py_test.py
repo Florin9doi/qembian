@@ -441,7 +441,7 @@ class ModemFirmwareFile(unittest.TestCase):
         sys.path.insert(0, os.path.join(ROOT, 'tools', 'cmt'))
         import nor
         with self.assertRaises(SystemExit) as e:
-            nor.device_c0r('nokia-n8-rm596')
+            nor.device_c0r('nokia-5800-rm356')     # no [modem_cpu] (the N8, 701, 808 have one now)
         self.assertIn('[modem_cpu]', str(e.exception))
 
 if __name__ == '__main__':

@@ -18,6 +18,9 @@ phone's keys and machine controls, talking to a running sydb session.
   automatic rotation sees the turn; elsewhere no event: for games that keep the portrait screen and draw
   landscape themselves (FixNativeOrientation, e.g. Angry Birds). The keypad slide itself sends no event yet (Nokia's keypad.dll is not in our ROM,
   see docs/sydb.md "Phone window").
+- Power: the session's power state (daemon "power", events power.off / power.on), not a guess from a lost
+  connection. Switched off, the screen shows "Switched off" instead of the last picture; Power (the phone's key,
+  its host key or the side button) or Reset switches it on. A session that ends shows "Session ended".
 """
 import mmap, os, queue, re, socket, struct, sys, threading, time
 
@@ -208,6 +211,7 @@ class Screen(QtWidgets.QWidget):
         self.scale, self.img, self.landscape, self.turned = scale, None, False, False
         self.view = None                    # [x, y, w, h]: only this part of the frame buffer is the screen (a closed lid)
         self.turn_cw = False                # [skin] turn = "cw": Turn view turns the picture clockwise
+        self.placeholder = None             # (title, hint): drawn instead of the picture (switched off, no session)
         self.size_px, self.touch = size, touch          # touch: callable(x 0..1, y 0..1, down) or None
         if touch:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -245,6 +249,8 @@ class Screen(QtWidgets.QWidget):
         self.finger(e, False)
 
     def set_frame(self, img):
+        if self.placeholder:           # switched off / no session: guest RAM still holds the last picture
+            return
         self.img = img
         sz = (img.width(), img.height())
         if not self.landscape and not self.turned and sz != tuple(self.size_px):
@@ -255,9 +261,38 @@ class Screen(QtWidgets.QWidget):
                 QtCore.QTimer.singleShot(0, w.fit)
         self.update()
 
+    def set_placeholder(self, title, hint=''):
+        """the screen shows title/hint instead of a picture (None: the picture again; the old one is dropped,
+        the next frame is the phone's own)"""
+        new = (title, hint) if title else None
+        if new != self.placeholder:
+            self.placeholder = new
+            self.img = None
+            self.update()
+
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         p.fillRect(self.rect(), QtGui.QColor(0, 0, 0))
+        if self.placeholder:
+            title, hint = self.placeholder
+            p.fillRect(self.rect(), QtGui.QColor(24, 24, 28))
+            tf = QtGui.QFont(p.font())
+            tf.setPointSizeF(max(9.0, 13.0 * min(self.scale, 2.0)))
+            tf.setBold(True)
+            hf = QtGui.QFont(tf)
+            hf.setBold(False)
+            hf.setPointSizeF(tf.pointSizeF() * 0.7)
+            th, hh = QtGui.QFontMetrics(tf).height(), (QtGui.QFontMetrics(hf).height() * 2 if hint else 0)
+            y = (self.height() - th - hh) // 2                  # title and hint centred as one block
+            p.setFont(tf)
+            p.setPen(QtGui.QColor(200, 200, 205))
+            p.drawText(QtCore.QRect(8, y, self.width() - 16, th), Qt.AlignmentFlag.AlignCenter, title)
+            if hint:
+                p.setFont(hf)
+                p.setPen(QtGui.QColor(140, 140, 150))
+                p.drawText(QtCore.QRect(8, y + th + hh // 4, self.width() - 16, hh),
+                           Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, hint)
+            return
         if self.img:
             img = self.img
             if self.view:               # the part a closed flip leaves visible
@@ -315,6 +350,8 @@ class Phone(QtWidgets.QWidget):
         self.char_keys = char_keys(km)       # typed character -> the phone key that has it (by label)
         self.down_by_key = {}
         groups = {}
+        self.power_qcode = next((k['host'][0] for k in km.get('keys', []) if k.get('key') == 'power' and k.get('host')), None)
+        self.power = 'on'                  # the session's power ('on' / 'off'), or 'gone' (no session)
         for k in km.get('keys', []):
             if k.get('host') and k.get('group') not in (None, 'hidden'):
                 groups.setdefault(k['group'], []).append(k)
@@ -428,6 +465,7 @@ class Phone(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(1500)
+        threading.Thread(target=self.power_events, daemon=True).start()
         self.held = set()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -512,7 +550,54 @@ class Phone(QtWidgets.QWidget):
         threading.Thread(target=go, daemon=True).start()
 
     def send(self, qcode, down):
+        if self.power == 'off':            # switched off: only Power does something, it switches the phone on
+            if qcode == self.power_qcode and down:
+                self.power_on()
+            return
         self.call({'op': 'keyev', 'keys': [qcode], 'down': down})
+
+    def power_on(self):
+        self.set_power('booting')
+        self.call({'op': 'power', 'sub': 'on'}, 60)
+
+    def power_events(self):
+        """the daemon's power events as they happen (long poll), so the screen changes at once"""
+        last = None
+        while True:
+            try:
+                if last is None:
+                    last = self.c.call({'op': 'events', 'since': 0, 'max': 1}, 5)['last']
+                r = self.c.call({'op': 'events', 'since': last, 'wait': 20, 'kinds': ['power.']}, 30)
+                last = r['last']
+                for e in r['events']:
+                    if e['kind'] in ('power.off', 'power.on'):
+                        QtCore.QMetaObject.invokeMethod(self, 'set_power', Qt.ConnectionType.QueuedConnection,
+                                                        QtCore.Q_ARG(str, e['kind'][6:]))
+            except RuntimeError:           # the window closed meanwhile
+                return
+            except Exception:
+                last = None
+                time.sleep(1)
+
+    @QtCore.pyqtSlot(str)
+    def set_power(self, state):
+        """'on', 'off', 'booting' (asked to switch on, not on yet) or 'gone' (the session ended)"""
+        if state == 'booting' and self.power != 'off':
+            return
+        self.power = state
+        if state == 'off':
+            hint = ('Press Power to switch on' if self.power_qcode else 'Press Reset to switch on')
+            self.screen.set_placeholder('Switched off', hint)
+        elif state == 'booting':
+            self.screen.set_placeholder('Switching on...')
+        elif state == 'gone':
+            self.screen.set_placeholder('Session ended', 'Close the window, or start the session again')
+        else:
+            self.screen.set_placeholder(None)
+        self.set_status(session={'off': 'switched off', 'booting': 'switching on', 'gone': 'session ended',
+                                 'on': 'switched on'}[state])
+        if hasattr(self, 'pause_btn'):
+            self.pause_btn.setEnabled(state == 'on')
 
     def tap(self, qcode, hold=0.15):
         def go():                          # down and up in order, from one thread
@@ -641,6 +726,9 @@ class Phone(QtWidgets.QWidget):
         self.set_status(note=txt)
 
     def reset(self):
+        if self.power == 'off':            # a switched-off machine needs switching on, not a reset
+            self.power_on()
+            return
         self.call({'op': 'qmp', 'cmd': 'system_reset'})
         self.slide(None, tell=False)       # the phone boots portrait, slides closed
 
@@ -732,16 +820,22 @@ class Phone(QtWidgets.QWidget):
                     if not value.startswith('recording:'):
                         self.gpu_capture_pending = False
                         return
-                txt = '%s  %.0fs  agent %s' % (st.get('state'), st.get('uptime', 0), 'up' if ag else 'down')
+                power = st.get('power', 'on')
+                if power == 'off':
+                    txt = 'switched off'
+                else:
+                    txt = '%s  %.0fs  agent %s' % (st.get('state'), st.get('uptime', 0), 'up' if ag else 'down')
                 self.gone = 0
-                self.seen = True               # the session was up: from now on, gone = switched off
             except Exception as e:
-                txt = 'session: %s' % e
+                power, txt = None, 'session: %s' % e
                 self.gone = getattr(self, 'gone', 0) + 1
+                if self.gone >= 2 and isinstance(e, (ConnectionRefusedError, FileNotFoundError)):
+                    power, txt = 'gone', 'session ended'      # nobody serves the session (not just slow)
             try:
                 QtCore.QMetaObject.invokeMethod(self, '_status', Qt.ConnectionType.QueuedConnection, QtCore.Q_ARG(str, txt))
-                if self.gone >= 2 and getattr(self, 'seen', False):   # switched off (or its session stopped)
-                    QtCore.QMetaObject.invokeMethod(self, 'close', Qt.ConnectionType.QueuedConnection)
+                if power in ('off', 'gone') or (power == 'on' and self.power in ('off', 'gone')):
+                    QtCore.QMetaObject.invokeMethod(self, 'set_power', Qt.ConnectionType.QueuedConnection,
+                                                    QtCore.Q_ARG(str, power))
             except RuntimeError:           # the window closed meanwhile
                 pass
         threading.Thread(target=go, daemon=True).start()

@@ -47,6 +47,13 @@ GLDEF_C TInt E32Main()
 		oracle.Resume();
 		oracle.Close();
 		}
+	// the GL probe (src/n95apps/glplay): present only where it was put; it exits at once without a probe file
+	RProcess glplay;
+	if (glplay.Create(_L("c:\\sys\\bin\\glplay.exe"), KNullDesC) == KErrNone)
+		{
+		glplay.Resume();
+		glplay.Close();
+		}
 	TFileName self = RProcess().FileName();
 	TFileName real(_L("z:\\sys\\bin\\"));
 	real.Append(self.Mid(self.LocateReverse('\\') + 1));	// own name and extension

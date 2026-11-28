@@ -20,6 +20,10 @@
 // the LCD HAL reports, so no calibration is needed. Board config (docs/devices.md [[standins]] config):
 //   exyin.rotate = 0|90|180|270   turn host coordinates before calibration (panel vs UI orientation)
 //   exyin.trace = 1               every issued event: SYBSTUB: exyin ev D|M|U x,y ts
+//   exyin.pointers = N            multitouch (2026-11-28): the device's slot i is pointer i (TRawEvent
+//                                 pointer number, 0 = the primary), up to N; the HAL reports N pointers
+//                                 (EDigitiserHal3DInfo iMaxPointers/iNumberOfPointers, settable down to 1;
+//                                 no 3D: EDigitiserHal3DPointer EFalse). 1 (default): single touch as before.
 
 #include <drivers/xyin.h>
 #include <kernel/kern_priv.h>
@@ -35,6 +39,7 @@ const TInt KRawBits = 12;
 const TInt KRawMax = (1 << KRawBits) - 1;
 const TInt KRing = 256;
 const TInt KRetryMs = 2;
+const TInt KMaxPointers = 8;
 
 static inline TUint32 Reg(TInt aReg) { return ReadReg(KHwBaseKmiPointer, aReg); }
 
@@ -59,6 +64,7 @@ public:
 	virtual TInt SaveXYInputCalibration();
 	virtual TInt RestoreXYInputCalibration(TDigitizerCalibrationType aType);
 	virtual void DigitiserInfo(TDigitiserInfoV01& aInfo);
+	virtual TInt HalFunction(TInt aFunction, TAny* a1, TAny* a2);
 	virtual void PowerDown(TPowerState);
 	virtual void PowerUp();
 	static void Isr(TAny* aPtr);
@@ -78,8 +84,9 @@ public:
 	TInt iHead, iCount;						// ring: the ISR appends, the DFC pops under NKern::Lock
 	TSample iParked;						// a down/up (or the last move) the window server had no room for
 	TBool iHaveParked;
-	TPoint iLast;							// the last issued screen point
-	TBool iDown;							// a press issued and not yet released
+	TPoint iLast[KMaxPointers];				// per pointer: the last issued screen point
+	TBool iDown[KMaxPointers];				// per pointer: a press issued and not yet released
+	TInt iPointers, iNumPointers;			// pointers the device may report (exyin.pointers); the HAL's setting
 	TInt iRotate, iTrace;
 	TInt iOverflows, iPressEvents, iPressStart, iDropped;
 	TCal iCal, iCalSaved, iCalFactory;
@@ -117,6 +124,8 @@ TInt DSybDigitiser::DoCreate()
 	iDeliverDfc.SetDfcQ(iDfcQ);
 	iRotate = BoardConfigInt("exyin.rotate", 0);
 	iTrace = BoardConfigInt("exyin.trace", 0);
+	iPointers = Min(Max(BoardConfigInt("exyin.pointers", 1), 1), KMaxPointers);
+	iNumPointers = iPointers;
 	TSize s = ScreenSize();
 	TInt w = s.iWidth, h = s.iHeight;
 	iCal.iR11 = (w << 16) / (KRawMax + 1); iCal.iR12 = 0;
@@ -145,8 +154,8 @@ TInt DSybDigitiser::DoCreate()
 		return r;
 	Interrupt::Enable(EIntPointer);
 	WriteReg(KHwBaseKmiPointer, KRegIntEnable, 1);
-	Kern::Printf("SYBSTUB: exyin digitiser %dx%d, raw %d bit, rotate %d, pointer id %08x v%d", w, h, KRawBits, iRotate,
-				 Reg(KRegId), Reg(KRegVersion));
+	Kern::Printf("SYBSTUB: exyin digitiser %dx%d, raw %d bit, rotate %d, %d pointers, pointer id %08x v%d", w, h, KRawBits,
+				 iRotate, iPointers, Reg(KRegId), Reg(KRegVersion));
 	return KErrNone;
 	}
 
@@ -168,7 +177,7 @@ void DSybDigitiser::Isr(TAny* aPtr)
 		else
 			{							// a v1 device: flags from the button edges
 			TBool down = Reg(KRegButtons) & 1;
-			s.iFlags = down && !d.iDown ? KFlagDown : !down && d.iDown ? KFlagUp : KFlagMove;
+			s.iFlags = down && !d.iDown[0] ? KFlagDown : !down && d.iDown[0] ? KFlagUp : KFlagMove;
 			}
 		d.Push(s);
 		}
@@ -183,7 +192,7 @@ void DSybDigitiser::Push(const TSample& aS)
 	if (iCount == KRing)
 		{
 		TSample& last = iRing[(iHead + iCount - 1) % KRing];
-		if ((aS.iFlags & KFlagMove) && (last.iFlags & KFlagMove))
+		if ((aS.iFlags & KFlagMove) && (last.iFlags & KFlagMove) && last.iSlot == aS.iSlot)
 			{
 			last = aS;
 			return;
@@ -250,8 +259,8 @@ void DSybDigitiser::Deliver()
 	TSample s;
 	while (Pop(s))
 		{
-		if (s.iSlot != 0)
-			continue;					// one pointer (multitouch: later)
+		if (s.iSlot >= iNumPointers)
+			continue;					// a finger beyond the pointers in use
 		if (Issue(s) == KErrNone)
 			continue;
 		++iOverflows;
@@ -277,53 +286,67 @@ TInt DSybDigitiser::Issue(const TSample& aS)
 	raw.iX = Min(Max(x, 0), KRawMax);
 	raw.iY = Min(Max(y, 0), KRawMax);
 	DigitiserToScreen(raw, p);
+	TInt n = aS.iSlot;					// the pointer number (Deliver: < iNumPointers)
+	TBool& down = iDown[n];
+	TPoint& last = iLast[n];
 	TRawEvent e;
 	char kind;
 	if (aS.iFlags & KFlagDown)
 		{
-		if (iDown)						// a release lost upstream: close the old press first
+		if (down)						// a release lost upstream: close the old press first
 			{
-			e.Set(TRawEvent::EButton1Up, iLast.iX, iLast.iY);
+			e.Set(TRawEvent::EButton1Up, last.iX, last.iY);
+			if (iPointers > 1)
+				e.SetPointerNumber((TUint8)n);
 			if (Kern::AddEvent(e) != KErrNone)
 				return KErrOverflow;
-			iDown = EFalse;
+			down = EFalse;
 			}
 		e.Set(TRawEvent::EButton1Down, p.iX, p.iY);
 		kind = 'D';
 		}
 	else if (aS.iFlags & (KFlagUp | KFlagCancel))
 		{
-		if (!iDown)
+		if (!down)
 			return KErrNone;
+		// a cancelled contact (a palm) ends where it was last seen, not where the palm is
+		if (aS.iFlags & KFlagCancel)
+			p = last;
 		e.Set(TRawEvent::EButton1Up, p.iX, p.iY);
 		kind = 'U';
 		}
 	else
 		{
-		if (!iDown || (p.iX == iLast.iX && p.iY == iLast.iY))
+		if (!down || (p.iX == last.iX && p.iY == last.iY))
 			return KErrNone;			// hover, or no pixel change
 		e.Set(TRawEvent::EPointerMove, p.iX, p.iY);
 		kind = 'M';
 		}
+	if (iPointers > 1)
+		e.SetPointerNumber((TUint8)n);	// wserv ignores numbers >= HAL EPointerMaxPointers
 	TInt r = Kern::AddEvent(e);
 	if (r != KErrNone)
 		return r;
-	iLast = p;
-	if (kind == 'D')
+	last = p;
+	if (kind == 'D' && n == 0)
 		{
-		iDown = ETrue;
 		iPressEvents = 0;
 		iOverflows = 0;
 		iPressStart = NKern::TickCount();
 		}
-	++iPressEvents;
+	if (kind == 'D')
+		down = ETrue;
+	if (n == 0)
+		++iPressEvents;
 	if (iTrace)
-		Kern::Printf("SYBSTUB: exyin ev %c %d,%d ts %u", kind, p.iX, p.iY, aS.iTs);
+		Kern::Printf("SYBSTUB: exyin ev %c%d %d,%d ts %u", kind, n, p.iX, p.iY, aS.iTs);
 	if (kind == 'U')
 		{
-		iDown = EFalse;
-		Kern::Printf("SYBSTUB: exyin press %d events %d ms, %d overflows, at %d,%d", iPressEvents,
-			(NKern::TickCount() - iPressStart) * NKern::TickPeriod() / 1000, iOverflows, p.iX, p.iY);
+		down = EFalse;
+		if (n == 0)
+			Kern::Printf("SYBSTUB: exyin press %d events %d ms, %d overflows, at %d,%d%s", iPressEvents,
+				(NKern::TickCount() - iPressStart) * NKern::TickPeriod() / 1000, iOverflows, p.iX, p.iY,
+				(aS.iFlags & KFlagCancel) ? " (cancelled)" : "");
 		}
 	return KErrNone;
 	}
@@ -420,6 +443,50 @@ TInt DSybDigitiser::RestoreXYInputCalibration(TDigitizerCalibrationType aType)
 		r = KErrNotSupported;
 	NKern::UnlockSystem();
 	return r;
+	}
+
+// the multi-pointer HAL (userhal.cpp: EPointerMaxPointers / EPointerNumberOfPointers come from
+// EDigitiserHal3DInfo, EPointer3D from EDigitiserHal3DPointer); the rest is DDigitiser's. Single touch
+// (exyin.pointers 1): all DDigitiser's, as before
+TInt DSybDigitiser::HalFunction(TInt aFunction, TAny* a1, TAny* a2)
+	{
+	if (iPointers > 1)
+		{
+		switch (aFunction)
+			{
+		case EDigitiserHal3DInfo:
+			{
+			TPckgBuf<TDigitiserInfoV02> b;
+			TDigitiserInfoV02& i = b();
+			memclr(&i, sizeof(i));
+			DigitiserInfo(i);
+			i.iMaxPointers = (TUint8)iPointers;
+			i.iNumberOfPointers = (TUint8)iNumPointers;
+			Kern::InfoCopy(*(TDes8*)a1, b);
+			return KErrNone;
+			}
+		case EDigitiserHal3DPointer:
+			{
+			TBool no = EFalse;			// no proximity, pressure or tilt
+			kumemput32(a1, &no, sizeof(no));
+			return KErrNone;
+			}
+		case EDigitiserHalSetNumberOfPointers:
+			{
+			if (!Kern::CurrentThreadHasCapability(ECapabilityWriteDeviceData,
+					__PLATSEC_DIAGNOSTIC_STRING("Checked by Hal function EDigitiserHalSetNumberOfPointers")))
+				return KErrPermissionDenied;
+			TInt n = (TInt)a1;
+			if (n < 1 || n > iPointers)
+				return KErrArgument;
+			iNumPointers = n;
+			return KErrNone;
+			}
+		default:
+			break;
+			}
+		}
+	return DDigitiser::HalFunction(aFunction, a1, a2);
 	}
 
 void DSybDigitiser::DigitiserInfo(TDigitiserInfoV01& aInfo)

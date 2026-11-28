@@ -1,0 +1,42 @@
+# The Nokia 6630 (RM-1, S60 2nd FP2, Symbian 8.0a EKA1) modem side on the n95-cmt probe: its own NOLO and MCUSW
+# from the core flash file, on an ARM926 (docs/research/rm1-cmt-emulation.md). The 6630's modem chip is an
+# older relative of the N95's RAP3G: the same register map so far, with these differences [V each, runs of
+# 2026-11-25]. Run:
+#   python3 tools/cmt/probe.py --cpu arm926 --boot nolo --nolo-code 0xa90 --nor-ids "0x89 0x8874" \
+#       --c0r eka1/rm1_rom/RM1_6.050340_B4.C0R \
+#       --map tools/cmt/rm1-cmt.map --secs 8
+# (--nor-ids: Intel 0x8874 = MCUSW's flash device index 3; its PMM tables list devices 6, 3, 5 only and with the
+# N95's 0x8809 (index 8) pmm_data.c:917 asserted "flash_dev_ok == 1" [V: MCUSW FUN_f032a048 id table, the PMM
+# table at *(0xd80c323c + 0xc)]; the 6630's real part is [I])
+# (nor.py builds the modem NOR from the C0R unchanged: NOLO 0x6c0, PRIMAPP 0x10600, DSP0 0x20000, MCUSW 0x200000;
+# NOLO's first instruction is at its record + 0x3d0 = 0xa90, inside the 1 KB header, as on the 6630's XZIP)
+include n95-cmt.map
+
+# PLL control words at 0x20032d20/40/60/80/a0 with the lock in bit 0 (NOLO 0x1044, MCUSW 0xf0329130 poll it);
+# the N95 has them at +8 with bit 4
+orbits 0x20032d20 0x1
+orbits 0x20032d40 0x1
+orbits 0x20032d60 0x1
+orbits 0x20032d80 0x1
+orbits 0x20032da0 0x1
+
+# chip revision 1.0 [I: the value; V: NOLO 0x1052 keeps bits 19:8 of 0x20030300 in its boot info +0x44 and with
+# 0x10 starts MCUSW itself (FUN_bb8 -> 0x17c8); with 0x11 (the N95's 0x1100) it asks the boot ROM's service at
+# 0xffff0808 (function 7), which we do not model]
+val 0x20030300 0x00001000
+
+# the boot-ROM stubs' host window inside a ROM page: MCUSW maps the ROM as read-only tiny pages and leaves
+# 0xfffff000 invalid; its first ROM call (0xffff1209: r1 = 0x1f, r2 = argument block, r0 = 0x005033be, not the
+# N95's 16-byte service id) aborted in our stub
+bootrom-io 0xffff1300
+
+# the trace port: MCUSW writes its XTI messages (0xc3 / 0xc7 ...) to 0x2016b000, 0x201ef000, 0x201fd800 (one window per
+# channel; the N95: 0x40100000)
+stream 0x20100000 0x100000
+
+# SDRAM at 0x10000000 [V: MCUSW's page table at 0x101c0000 (TTBR), NOLO's boot info pointer 0x107fff8c; 16 MB I]
+ram 0x10000000 0x01000000 rm1.sdram
+
+# the interrupt controller at 0x40000000 [V: MCUSW writes +0x04 (on), +0x88/+0x8c (lock/unlock), +0x1c there; the
+# N95's is at 0x20400000]: the N95 model, same layout
+intc 0x40000000

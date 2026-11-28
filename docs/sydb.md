@@ -81,6 +81,7 @@ sydb view 0x10005A32 3                                # one view of an app (view
 sydb log --grep 'Panic|DEVAGENT' --since 20 | events --kind agent.exit --wait 30
 sydb update-agent                                     # rebuilt agent deployed without reboot
 sydb hmp 'info registers' | status | stop
+sydb power | power on                                 # the phone's power (see "Power" below)
 ```
 Key aliases (per device, from its keymap: e.g. the 5730's `star` is F9): `lsk rsk ok menu star hash clear back` (F5, F7, F6, F8, numpad *, F10, backspace, F7).
 
@@ -154,6 +155,19 @@ All our on-phone programs (`src/n95apps/devagent`) construct drtaeabi's `TCppRTE
 their thread entry, as the SDK's EXE startup does: without it the first leave in any thread of the
 process died in `__cxa_allocate_exception` (seen in the installer's `!UISS` thread).
 
+## Power: switched off is a state, not the end of the session
+
+Switching off on the phone (power menu "Switch off", hold Power) leaves the session and QEMU running: QEMU stops in
+its "shutdown" run state (`-action shutdown=pause`) and the daemon learns it from QEMU's own SHUTDOWN event on a
+QMP monitor of its own (`<session>/pwr.sock`), whatever cut the power (the platform POWER register, the fake modem
+after MTC_POWER_OFF_REQ, the real modem's machine ending). Then `status` says `"power": "off"` and `"state":
+"off"`, the event `power.off` is posted (`sydb events --kind power`), `sydb resume` is refused, and
+`sydb power on` (MCP `power_on`) switches the phone on again: the real modem's machine is started again, the phone
+machine reset and run (`power.on`; `wait idle` as after a start). A reset the real modem asks for (its
+reset generate: Symbian's Restart.exe asks for one) is a power cycle: `power.off`, `power.reset`, `power.on` on its
+own. The phone window shows **Switched off** instead of the last picture; its Power key (or Reset) switches the
+phone on. `sydb stop` still ends the session.
+
 ## Real modem firmware: `--modem real` (N95)
 
 `sydb start --modem real` / `sydb phone NAME --modem real` (or once: `tools/instance.py set NAME settings.modem
@@ -161,12 +175,20 @@ real`, then plain `sydb phone NAME`) runs the phone's own modem firmware on an e
 fake modem's reply tables: the daemon starts `tools/cmt/probe.py --secs 0` (the n95-cmt machine, map from the
 profile's `[modem_cpu]`, modem firmware from the core flash file of the session's own firmware in the ROM store,
 `tools/device.py` `firmware_file`) with a unix socket `<session>/cmt.sock` and links syborg-modem to it. Only devices with
-`[modem_cpu]` (the N95 8GB). Logs: `<session>/modem/` (access.log has every ISI message both ways; probe.log).
+`[modem_cpu]`: the N95 8GB, the N8 (its ISASW under a partner-OS host, docs/research/n8-cmt-emulation.md), the 701 and
+the 808 (the N8's maps with their own images, section 5f there; build/cmt-ID made first; `tools/cmt/n8pmm.sh` gives the modem a stored time, without it the 808 asks for date and time at every start, section 5g). Logs: `<session>/modem/` (access.log has every ISI message both ways; probe.log).
 `sydb stop` and closing the window stop the modem too; Switch off on the phone powers the modem off (Retu
-watchdog), which ends the session. Offline without a SIM works (docs/research/n95-cmt-emulation.md 10); there is
+watchdog, the partner-OS host's power off), which switches the session off ("Power" above). Modem memory the phone
+keeps in flash (map `keep` lines: the RAPUYAMA phones' PMM drive, with the stored modem time) is kept per phone in
+`<session>/drives/modem-pmm.bin`: loaded at every modem start (the first time from `tools/cmt/n8pmm.sh`'s file),
+saved when the modem powers off (as it was at the phone's power off request, MTC_POWER_OFF_REQ) and when the
+session stops. After a power cycle the previous modem run's logs are `<session>/modem/*.prev`. Offline without a SIM works (docs/research/n95-cmt-emulation.md 10); there is
 no SIM card model yet, and the first boot takes about 5 s longer. Snapshots/forks do not cover the modem.
 To compare the fake modem with recordings: `tools/cmt/isirecord.py <session>/modem/access.log`
 (docs/research/n95-cmt-recorded-isi.md).
+**PC port** (the N95 8GB): the session also has `<session>/pc.sock`, a PC on the phone's USB PhoNet (device 0x10)
+talking to the modem firmware, for flashers and service tools: `NOKIA_FLASH_QEMU=<session>/pc.sock nokia_flash
+info`, `tools/cmt/pcport.py send|replay` (docs/research/n95-cmt-pc-port.md).
 
 ## Host GPU settings
 
@@ -250,7 +272,8 @@ speakers, GLES on the host GPU); `--scale F`, `--audio`, `--gl` override them. T
 (read straight from guest RAM, which sessions back with a shared file `/dev/shm/sydb-<hash>.ram`
 (`status` → `ram`); the window follows the fb registers for base, pitch, rotation, partial band and
 blanking, ~60 frames/s, pixel-identical to QEMU's screendump; sessions serve no VNC), the phone's keys with real press/release (hold Menu = task
-switcher, hold Power = switch off), the host keyboard (its keys show pressed on the phone while held), and a side toolbar: Power, Vol +/-,
+switcher, hold Power = switch off; switched off, the screen says so and Power switches the phone on, "Power"
+above; a session that ends shows "Session ended"), the host keyboard (its keys show pressed on the phone while held), and a side toolbar: Power, Vol +/-,
 **Landscape (media slide)** (taps F13, the phone switches its layout, the view turns so it stays
 upright; Ctrl+Left/Right toggles it too), **Keypad slide** (shows the number keys; no slide event to
 the phone yet), **Record** (Ctrl+R: screen + sound to `~/Videos/*.mp4`, [recording.md](recording.md)), Shot, Snapshot, Pause, Reset. **Multimedia** (F20), **Gallery** (F21) and the media

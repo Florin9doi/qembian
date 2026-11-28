@@ -124,6 +124,14 @@ ssi -
 # (CMT -> APE) is 0x20030800: both are part of the "ssi" peer, which plays the cold-boot wake test with them
 # (it held ACWake high before, and the modem reported the test failed: ST_CMT_APE_WAKEUP_TEST 0x3a)
 
+# AV connector plug detect: GenIO pin 23 (bank 0 level 0x20031d48 bit 23) is high with nothing plugged in [V: hal
+# acc FUN_f014c2da reads it through hw_io.c FUN_f010aaca(0x17) (pin table 0xf049f404: bank 0xf049f6bc, bit 23, the
+# bank of ACWake) as "inserted" when low; FUN_f014c3ee (start-up) then sends event 6, the accessory server marks a
+# plug (byte 0xD80135EC) and starts AV detection; FUN_f014c3b0 arms the pin's interrupt for plug changes]. Read low
+# (learning memory 0), every boot ran detection with no accessory to find: it ended in ACI identification, held a
+# modem sleep veto (0xD8016F61) forever and the modem never idled (docs/research/n95-cmt-emulation.md "Host CPU")
+orbits 0x20031d48 0x00800000
+
 # fake modem DSP on the MCU-DSP interface (docs/research/n95-cmt-mdi-protocol.md): boot handshake, mailbox rings
 # in pdram0, PhoNet device 0x7c announced with a media-0x12 / resource-0xDA message (MTC's device sync needs it)
 dsp

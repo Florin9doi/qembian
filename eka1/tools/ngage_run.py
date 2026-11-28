@@ -33,6 +33,7 @@ MODELS = {
         machine='nokia6600', root=ROOT / 'eka1/nhl10',
         rom=ROOT / 'eka1/nhl10/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl10/extracted/NHL105530.26',
         isi=ROOT / 'src/qemu-ngage/isi-replies-nhl10.txt',
+        dsp=ROOT / 'src/qemu-ngage/dsp-replies-nhl10.txt',   # nos=real: the DSP stand-in's table (H-nos-dsp)
         fatal=0x50312b34,                   # [I] same bytes as the N-Gage's routine
         cur_thread=0x800017d4,              # ported from N-Gage users of 0x80006740 (3 agree)
         containers=0x800003b8,              # ported from users of 0x80000398/0x8000039c (5, 9)
@@ -313,6 +314,14 @@ def print_stack(mon, tname):
                 print('   %08x: %08x %s%s' % (base + 4 * i, v, 'T ' if v & 1 else '', nm))
 
 
+def dsp_table(a):
+    """the DSP stand-in's reply table for nos=real: --dsp, else the model's (H-nos-dsp)"""
+    if a.dsp is not None:
+        return a.dsp
+    p = M.get('dsp')
+    return str(p) if p and p.exists() else ''
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--model', default=os.environ.get('NGAGE_MODEL', 'ngage'), choices=sorted(MODELS),
@@ -322,7 +331,13 @@ def main():
     ap.add_argument('--rom', help='default: the model\'s ROM.bin')
     ap.add_argument('--debug', default='unimp,guest_errors,int')
     ap.add_argument('--ppm', help='extracted PPM segments (the second flash file); "" = none (Q28)')
+    ap.add_argument('--dsp', help='nos=real: the DSP stand-in\'s reply table (default: the model\'s)')
+    ap.add_argument('--sim', help='nos=real: the SIM card: none (empty slot) or a file of EF contents, kept '
+                    '(default: the board\'s test card; H-nos-sim)')
+    ap.add_argument('--nos', choices=['standin', 'real'],
+                    help='real: run the phone\'s own NOS (give a descrambled --rom, eka1/tools/nos_descramble.py)')
     ap.add_argument('--isi', help='ISI reply table (Q50); "" = none')
+    ap.add_argument('--flash', help="the phone's flash file (kept across boots, Q55; written back at exit: pass a copy)")
     ap.add_argument('--break', dest='brk', action='append', default=[],
                     help='hardware breakpoint (virtual address); gdb prints registers and stack '
                          'at the first hit, then the run ends')
@@ -352,7 +367,11 @@ def main():
     log, mon, ser = out / (a.name + '.log'), out / (a.name + '.mon'), out / (a.name + '.serial')
     for p in (log, mon, ser):
         p.unlink(missing_ok=True)
-    mach = m['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '')
+    mach = m['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
+        + (',nos=%s' % a.nos if a.nos else '') \
+        + (',dsp=%s' % dsp_table(a) if a.nos == 'real' and dsp_table(a) else '') \
+        + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '') \
+        + (',flash=%s' % os.path.abspath(a.flash) if a.flash else '')
     cmd = [str(QEMU), '-M', mach, '-bios', a.rom, '-display', 'none', '-serial', 'file:%s' % ser,
            '-monitor', 'unix:%s,server,nowait' % mon, '-d', a.debug, '-D', str(log)] + a.extra
     if a.brk or a.watch or a.trace:

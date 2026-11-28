@@ -33,7 +33,6 @@ CXXFLAGS=(
   -I"$SDK/include" -I"$SDK/include/variant" -I"$SDK/include/gcce"
 )
 LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/startup.s"
 # elf2e32 finds each import as <name>{000a0000}.dso in one directory (a "a;b" list hangs elf2e32_next):
 # the SDK's libraries plus the ones we make (sishelper)
 LIBS="$OBJ/lib"
@@ -44,9 +43,11 @@ build() {   # name uid3[:sid] caps dsos...
   local dsopaths=(); for d in "$@"; do case $d in */*) dsopaths+=("$d");; *) dsopaths+=("$LIBDIR/$d.dso");; esac; done
   local link="$name{000a0000}[${uid#0x}].exe"
   "$GCC-g++" "${CXXFLAGS[@]}" -o "$OBJ/$name.o" "$HERE/$name.cpp"
+  # startup: the SDK's own eexe.lib + usrt2_2.lib (RunThread, C++ exception globals, the image's exception
+  # descriptor, without which a Leave dies USER-EXEC 3; docs/research/clang-apps.md)
   "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 \
     --default-symver --entry _E32Startup -u _E32Startup -soname "$link" \
-    "$OBJ/startup.o" "$OBJ/$name.o" "${dsopaths[@]}" "$LIBGCC" -Map "$OBJ/$name.map" -o "$OBJ/$name.elf"
+    "$SDK/release/armv5/urel/eexe.lib" "$OBJ/$name.o" "$SDK/release/armv5/urel/usrt2_2.lib" "${dsopaths[@]}" "$LIBGCC" -Map "$OBJ/$name.map" -o "$OBJ/$name.elf"
   "$E2E" --elfinput="$OBJ/$name.elf" --output="$OUT/$name.exe" --targettype=EXE --linkas="$link" \
     --uid1=0x1000007a --uid2=0x00000000 --uid3=$uid --sid=$sid --vid=0x0 \
     --capability="$caps" --fpu=softvfp --heap=0x1000,0x400000 --stack=0x8000 \
@@ -61,3 +62,5 @@ build oracle 0xE0001DBA "All-TCB" euser efsrv hal scppnwdl drtaeabi dfpaeabi
 "$E2E" --definput="$HERE/sishelper.def" --dso="$OBJ/sishelper.dso" --linkas="sishelper{000a0000}[101f7293].dll" >/dev/null
 ln -sf "$OBJ/sishelper.dso" "$LIBS/sishelper{000a0000}.dso"; ln -sf "$OBJ/sishelper.dso" "$LIBS/sishelper.dso"
 build sisinst 0xE0001DBB "All-TCB" euser efsrv "$OBJ/sishelper.dso" scppnwdl drtaeabi dfpaeabi
+# dbset: force a DBMS column (the N-Gage gamepurchase.db; dbset.cpp)
+build dbset 0xE0001DC0 "All-TCB" euser efsrv edbms scppnwdl drtaeabi dfpaeabi

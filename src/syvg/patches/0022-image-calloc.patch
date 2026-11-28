@@ -1,0 +1,29 @@
+qembian: RI-allocated image pixels come from calloc (fresh zero pages) instead of new[] + memset (a 1080x1920
+vgCreateImage zeroed 8 MB that was zero already).
+
+--- a/riImage.cpp	2026-11-28 02:05:22.434087613 +0100
++++ b/riImage.cpp	2026-11-28 02:05:22.453506019 +0100
+@@ -462,8 +462,12 @@
+ 	
+ 	m_stride = (m_width*m_desc.bitsPerPixel+7)/8;
+ 
+-	m_data = RI_NEW_ARRAY(RIuint8, m_stride*m_height);	//throws bad_alloc
+-	memset(m_data, 0, m_stride*m_height);	//clear image
++	//qembian: calloc (fresh zero pages from the kernel for big images) instead of new[] + memset: a 1080x1920
++	//vgCreateImage wrote 8 MB of zeros over memory that was zero already (Pixel 3a 2026-11-28). Without exceptions
++	//a failed allocation leaves m_data NULL as new[] would have thrown (the callers check the data)
++	m_data = (RIuint8*)calloc((size_t)m_stride*m_height, 1);
++	if(!m_data)
++		throw std::bad_alloc();
+ }
+ 
+ /*-------------------------------------------------------------------*//*!
+@@ -581,7 +585,7 @@
+ 	if(m_ownsData)
+ 	{
+ 		RI_ASSERT(!m_parent);		//can't have parent if owns the data
+-		RI_DELETE_ARRAY(m_data);	//delete image data if we own it
++		free(m_data);	//qembian: calloc'ed (the constructor above)
+ 	}
+ }
+ 

@@ -14,6 +14,7 @@ Used by devices with `platform.personality = "sym102"`: `models/nokia-701-rm774`
 | everything else | as sym101 (Ok101 hooks now S10c..S10e, TLocalThreadData layout, nested library attach) | [I] the same EUser line |
 | loader structures | TCodeSegCreateInfo 476 bytes of data (sizeof 480; Belle 472): the extra word sits before TProcessCreateInfo's own fields, which start at 476 in the base's tail padding (ProcessCreate copies 0x210 = 476 + 48 rounded) | [V] probe exec-sizes (CodeSegCreate 0x1e0 vs 0x1d8), KDLL trace (process fields one word late at 480) |
 | iUseCodePaging | FP2's loader passes 2 for RAM-loaded code it does not page (Belle: 0); our kernel would page any non-zero value and failed with KErrArgument. Read as "not paged", 2 written back (the loader checks it) | [V] raw dumps of the same cfrtp.dll create on Belle and FP2; meaning [I] |
+| driver ABI | `kabi.toml` driver_abi = "symbian3": the EPL class layout (DObject 8 slots, SendMsg before HandleMsg), as the 808/701 ekerns. Before 2026-11-26 every kernel had the 9.2 layout (sym92 patch 0008) and RomPatcher+'s patcherS3.ldd faulted the kernel at load (the whole phone hung); now kernelhwsrv patch 0028 + per-variant kernel-side builds | [V] tools/personality/check.py (all six classes ok), RomPatcher+ 3.1 runs on the 701 Delight |
 
 Status (2026-11-10). Fixed so far (all committed): exec numbering, loader structures, paging mode 2,
 kernel-side SVCs through the native table (patches/kernelhwsrv/platform/0023: exyin's Kern::HalFunction ran

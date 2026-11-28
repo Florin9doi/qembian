@@ -1,0 +1,20 @@
+variant.mmh: include the generated kabi.mmh (kernel driver ABI from the device's personality)
+
+tools/device.py build writes baseport/<variant>/kabi.mmh from personalities/<p>/kabi.toml driver_abi: "macro
+__KERNEL_ABI_92__" for Symbian 9.x personalities, nothing for Symbian^3 and later (kernelhwsrv patch 0028). Every
+kernel-side mmp of the variant (ekern, the stand-ins, the EPL drivers) includes variant.mmh, so the kernel and all
+drivers we build agree on the layout.
+
+--- a/baseport/syborg/variant.mmh	2026-11-26 15:23:12.188953522 +0100
++++ b/baseport/syborg/variant.mmh	2026-11-26 15:23:12.610758502 +0100
+@@ -17,6 +17,10 @@
+ 
+ #include <platform_paths.hrh>
+ 
++// qembian: the kernel driver ABI of the personality this kernel is built for (__KERNEL_ABI_92__ or nothing),
++// written by tools/device.py build from personalities/<p>/kabi.toml driver_abi
++#include "kabi.mmh"
++
+ //macro   __CPU_ARM926J__
+ //#define __CPU__ ARM926EJ-S
+ 

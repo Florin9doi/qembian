@@ -44,6 +44,8 @@ typedef struct Gl2HostCtx {
     uint32_t next[GL2_N_KINDS];         /* framebuffer names handed out (the rest: the share group's) */
     struct { uint32_t va, size; GLuint buf; } map[2];   /* OES_mapbuffer: ARRAY, ELEMENT_ARRAY */
     GLenum err;                         /* an error decided by the replay itself (reported first) */
+    GLint ab, eb;                       /* GL_ARRAY_BUFFER / GL_ELEMENT_ARRAY_BUFFER bindings (host names), refreshed
+                                           after each glBindBuffer / glDeleteBuffers: no query per pointer or draw */
 } Gl2HostCtx;
 typedef struct GlesArray Gl1Array;
 

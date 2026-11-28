@@ -1,0 +1,21 @@
+#!/bin/sh
+# qembian-mode symbian|phosh|status: what the Pixel 3a boots into (and switches now).
+#   symbian: greetd/phosh off, qembian.service on (the phone from /opt/qembian/current)
+#   phosh:   back to the postmarketOS desktop
+set -e
+# the big cluster's governor: performance while Symbian runs (its GL threads run in short bursts that never raise
+# schedutil's estimate: docs/hosted-eka2/gl-transport-design.md 6.4), schedutil for phosh
+perf_cpus() {
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ "$(cat $p/cpuinfo_max_freq)" -ge 1900000 ] 2>/dev/null && echo "$1" > $p/scaling_governor || true
+    done
+}
+case "$1" in
+symbian) systemctl disable --now greetd; systemctl enable --now qembian; perf_cpus performance ;;
+phosh)   systemctl disable --now qembian; perf_cpus schedutil; systemctl enable --now greetd ;;
+status|"") echo "greetd: $(systemctl is-enabled greetd 2>/dev/null)/$(systemctl is-active greetd 2>/dev/null)";
+         echo "qembian: $(systemctl is-enabled qembian 2>/dev/null)/$(systemctl is-active qembian 2>/dev/null)";
+         echo "current: $(readlink /opt/qembian/current)"
+         for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$(basename $p): $(cat $p/scaling_governor)"; done ;;
+*) echo "usage: qembian-mode symbian|phosh|status"; exit 2 ;;
+esac

@@ -43,7 +43,7 @@ native_orientation = "portrait"            # rotation 0 in wsini: a portrait pan
 line_pitch = 1440                          # 360 x 4 bytes [I]
 panel_rows = 640
 caps_words = 27                            # [5800] not checked for the N8's client yet
-touch = true                               # capacitive multitouch (synaptics.dll + exyin.dll); single touch for now
+touch = true                               # capacitive multitouch (synaptics.dll + exyin.dll); 2 pointers (exyin.pointers)
 touch_rate_hz = 100                         # [I] capacitive panel report rate: moves between samples are merged (syborg-pointer sample-hz)
 
 [gl.host]                                  # syborg-gl settings for this phone (docs/devices.md "[gl.host]")
@@ -149,7 +149,7 @@ missing_drivers = ["bc02.ldd", "bc02_uart1.pdd", "medsd.pdd", "mednand.pdd", "nf
                    "dvfs_interface.ldd", "eusbc.ldd", "eusbcsc.ldd", "otgdi.ldd", "usbdi.ldd",
                    "usbhubdriver.ldd", "khbridge.ldd", "khegl_ldd.ldd", "khmonitor.ldd", "vcdispmanldd.ldd",
                    "vcfilesys.ldd", "magnetometerldd.ldd", "magnetometerpdd.pdd", "diproldd.ldd",
-                   "dipropdd.pdd", "me_drv.ldd", "me_drv.pdd", "nfcdrv.ldd", "mobilecrashdriver.ldd",
+                   "dipropdd.pdd", "me_drv.ldd", "me_drv.pdd", "mobilecrashdriver.ldd",
                    "ostbufferwriter.ldd", "rebootdriver.ldd", "sgdevice.ldd", "tcldd.ldd",
                    "wlanldd.ldd", "wlanpdd.pdd"]
 
@@ -205,6 +205,12 @@ role = "MdaifDriver (RAPIDO audio): start-up controls 5/2/10/7/6 and the DSP rin
 config = { ctl_map = "0:2,1:5,2:6,3:7,4:8,5:15,6:10,7:11" }
 
 [[standins]]
+name = "nfcdrv"
+kind = "ldd"
+family = "common"
+role = "NFC chip driver (NfcDrv.LDD, channel NfcDriver) with a PN544 that is on and never sees a tag: nfcserver starts (2026-11-28: without it CNfcAi::NewL -1, Bounce Boing Battle stuck on its nfc splash)"
+
+[[standins]]
 name = "usbaudiodriver"
 kind = "ldd"
 family = "common"
@@ -230,7 +236,7 @@ name = "exyin"
 kind = "kext"
 family = "common"
 role = "touch-screen digitiser (Nokia exyin.dll) on the Syborg pointer device"
-config = { rotate = 0 }
+config = { rotate = 0, pointers = 2 }              # 2026-11-28: two-finger multitouch (pointer number = the host's finger slot)
 
 [[standins]]
 name = "medrofs"
@@ -283,7 +289,7 @@ extensions = "GL_OES_compressed_ETC1_RGB8_texture GL_OES_compressed_paletted_tex
 egl_vendor = "Broadcom"
 egl_version = "1.4"
 egl_client_apis = "OpenGL_ES OpenVG"      # [V] eglprobe on the owner's N8
-egl_extensions = "EGL_NOK_resource_profiling EGL_NOK_resource_profiling2 EGL_NOK_image_endpoint EGL_NOK_image_endpoint2"   # of the phone's 14 (eglprobe), the ones the host implements (H-egl-extensions); the memory monitor GOOM needs them
+egl_extensions = "EGL_NOK_resource_profiling EGL_NOK_resource_profiling2 EGL_NOK_image_endpoint EGL_NOK_image_endpoint2 EGL_NOK_window_type_eglwindowbase"   # of the phone's 14 (eglprobe), the ones we implement (H-egl-extensions); GOOM needs the first four; eglwindowbase (REglWindowBase windows, src/khr/eglos.cpp) makes ALF present its UI through eglwindow.dll instead of its window's background surface, as on the real phone (docs/research/ngage-701-black-ui.md)
 gles2_version = "OpenGL ES 2.0"            # [V] Khronos OpenGL ES conformant products (701 / 808 PureView)
 glsl_version = "OpenGL ES GLSL ES 1.00"    # [V] the same
 gles2_extensions = "GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_element_index_uint GL_OES_texture_npot GL_OES_standard_derivatives"   # [I] not published
@@ -310,7 +316,55 @@ after = "IsSticky=0"
 insert = "OnDemand=1"
 hack = "H-bt-ondemand"
 
+# H-808-allow-unsigned: the emulated 808 has no "Install Server enabled" hack, so its install server
+# rejects unsigned packages (-10254). The SWI security policy reads AllowUnsigned from swipolicy.ini;
+# flip it so sydb sis install (and the owner) can install self-signed / unsigned .sis. Same-length edit.
+# LIMIT: this only admits unsigned packages whose executables ask for user-grantable capabilities. It does
+# NOT disable capability/signature checking: the N-Gage app (All-TCB) and other privileged packages are
+# still refused. Don't extend this route for privileged apps (docs/hacks.md "Device hacks").
+[[rom.rofs_patches]]
+image = 1
+path = "system/data/swipolicy.ini"
+old = "AllowUnsigned = false"
+new = "AllowUnsigned = true "
+encoding = "latin-1"
+hack = "H-808-allow-unsigned"
+
+
 # H-khr: our EGL + OpenVG (src/khr/build.sh) in place of Broadcom's forwarders to the VideoCore client
+# H-808-pixel-id (owner, 2026-11-28): the phone calls itself a Google Pixel 3a, type "sargo" (*#0000#, About, user
+# agent, USB, Bluetooth name): the version/product text files read by SysUtil, sysversioninfo and the BT defaults
+# (docs/research/808-pixel-identity.md). Our files in models/nokia-808-rm807/pixel/.
+[[rom.rofs_replace]]
+image = 1
+path = "resource/versions/sw.txt"
+local = "pixel/sw.txt"
+hack = "H-808-pixel-id"
+
+[[rom.rofs_replace]]
+image = 2
+path = "resource/versions/langsw.txt"
+local = "pixel/langsw.txt"
+hack = "H-808-pixel-id"
+
+[[rom.rofs_replace]]
+image = 1
+path = "resource/versions/product.txt"
+local = "pixel/product.txt"
+hack = "H-808-pixel-id"
+
+[[rom.rofs_replace]]
+image = 1
+path = "resource/versions/deviceattributes.ini"
+local = "pixel/deviceattributes.ini"
+hack = "H-808-pixel-id"
+
+[[rom.rofs_replace]]
+image = 1
+path = "Private/100069cc/DefaultBTReg.ini"
+local = "pixel/DefaultBTReg.ini"
+hack = "H-808-pixel-id"
+
 [[rom.rofs_replace]]
 image = 1
 path = "sys/bin/libEGL.dll"
@@ -353,3 +407,13 @@ blob_addr = 0x80300000                     # in the freed kernel-side area below
 imports = "composition/imports.txt"        # ROM exports the blob calls
 patches = "composition/gcebe-patches.txt"  # generated by src/gcebe/build.sh (tools/blob_glue.py rebind)
 rebind = ["compositionbackend.dll:1=gcebe_create@gce.dll"]   # vcendpointgceserver keeps the original for now
+
+# ---------------------------------------------------------------------------------------------
+# --modem real (sydb): the phone's own modem software ISASW on the n95-cmt probe (on the phone it shares the ARM1176
+# with Symbian), the N8's partner-OS host with the Belle layout (tools/cmt/belle-isasw.map via its own map): docs/research/n8-cmt-emulation.md
+# 5f. Needs build/cmt-nokia-808-rm807/ (tools/cmt/n8img.py --device nokia-808-rm807 --out build/cmt-nokia-808-rm807, then
+# tools/cmt/n8snap.sh build/cmt-nokia-808-rm807 belle-cmt.map) and build/n8-cmt/n8host.bin (tools/cmt/build-n8host.sh).
+[modem_cpu]
+machine = "n95-cmt"
+map = "tools/cmt/808-isasw.map"
+args = ["--cpu", "arm1176", "--boot", "map", "--icount", "shift=2,sleep=on", "--map-dir", "build/n8-cmt=build/cmt-nokia-808-rm807"]

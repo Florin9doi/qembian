@@ -302,6 +302,21 @@ class ModemCoreReplies(unittest.TestCase):
         self.assertEqual(d[10:12], [0x09, 0x18])
         self.assertEqual(len(d), 34)
 
+    # 8C 21 (UICC power control, the 808's NFC server). Bug 2026-11-28: a table line answered every service with F7;
+    # once the NFC chip came up nfcserver's TSY asked {F5}, dropped the F7 answer, nfcserver's ETel request 36002
+    # never completed and its server thread stopped serving (Bounce Boing Battle hung on its "nfc" splash)
+    def test_uicc_power_control_f7_no_secure_element(self):
+        self.assertEqual(self.one('8C,21,F7')[1:], (0x22, 0x42, [0xF7, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x2A,
+                                                                0x00, 0x08, 0x00, 0x00, 0x00, 0x00]))
+
+    def test_uicc_power_control_other_service_echoed_fail(self):
+        self.assertEqual(self.one('8C,21,F5')[1:], (0x22, 0x42, [0xF5, 0x01, 0x00, 0x00, 0x00, 0x00]))
+
+    def test_uicc_power_control_with_sim_echoes_service(self):
+        f = self.one('8C,21,F5', config='sim.present=1')
+        self.assertEqual(f[1], 0x22)
+        self.assertEqual(f[3][:2], [0xF5, 0x01])
+
     def test_reg_status_common_subblock_is_8_bytes_with_sim(self):
         f = self.ask('0A,00,00', config='sim.present=1;sim.mcc=001;sim.mnc=01;sim.lac=258;sim.ci=1')
         self.assertEqual([x[1] for x in f], [0x01, 0x02])                # RESP, then the IND
@@ -436,6 +451,186 @@ class ModemCoreLink(unittest.TestCase):
         self.assertEqual(out, ['LINK 00 00 6C 10 06 00 00 00 00 10 01 15'])
         out, _ = self.run_core('S,15,C0', 'S,15,C0')       # the same set again: nothing new sent
         self.assertEqual(out, ['LINK 00 00 6C 10 06 00 00 00 00 10 01 15'])
+
+    def test_served_resources_registered_with_the_name_service(self):
+        # bug (2026-11-25): a server's resources (EInfoServer: PN_EPOC_INFO 0x62, from its ISC open) never reached
+        # the real modem, whose router drops requests for unknown resources: the ADL server's 6F/01 (a flasher's
+        # phone-info request) asked 62/07 and 62/0B and the PC never got an answer. Now each served resource goes
+        # out as PNS_NAME_ADD_REQ {name = resource, device 6C, object = the channel}
+        out, _ = self.run_core('+62')
+        self.assertEqual(out, ['LINK 00 00 6C DB 0E 00 00 00 01 05 00 00 00 00 00 62 6C 07 00 00'])
+
+    def test_served_resources_registered_again_when_the_modem_is_up(self):
+        # bug (2026-11-25): EInfoServer opens before the modem's name service runs and that first add was lost
+        # (no DB 06); MTC_STATE_INFO_IND (the modem's servers are up) registers every served resource again
+        out, _ = self.run_core('+62,5A', '<00,6C,00,15,06,00,00,00,00,C0,01,03')
+        names = [ln for ln in out if ln.startswith('LINK 00 00 6C DB')]
+        self.assertEqual(len(names), 4)
+        self.assertEqual([ln.split()[16] for ln in names], ['62', '5A', '62', '5A'])
+
+    def test_name_service_answer_to_our_add_is_not_delivered(self):
+        out, err = self.run_core('+62', '<00,6C,00,DB,05,00,00,00,01,06,00')
+        self.assertEqual([ln for ln in out if not ln.startswith('LINK ')], [])
+        self.assertNotIn('no channel', err)
+
+    def test_new_served_list_removes_the_old_names(self):
+        # a new list (here: empty) first removes the object's earlier names (PNS_NAME_REMOVE_REQ), so no name keeps
+        # pointing at a channel object that no longer serves it; TX_OPEN/TX_CLOSE do the same
+        out, _ = self.run_core('+62', '+')
+        self.assertIn('LINK 00 00 6C DB 0A 00 00 00 02 07 00 00 00 00 00 62', out)
+
+    # the application side's ADL server for a PC (PN 0x21, docs/research/n95-cmt-pc-port.md "Step 3"): requests come
+    # from the PC (device 0x10) through the link; answers go back to it, as the RM-320 capture's
+    def test_ape_adl_upload_answers_as_the_phone(self):
+        out, _ = self.run_core('<1B,00,10,21,0A,00,00,16,9F,02,00,1E,00,00,00,04',      # init: 4 bytes in all
+                               '<1B,00,10,21,0E,00,00,16,A0,03,00,01,00,00,00,02,AA,BB',  # block 1: 2 bytes
+                               '<1B,00,10,21,0E,00,00,16,A1,03,00,02,00,00,00,02,CC,DD',  # block 2: 2 bytes
+                               '<1B,00,10,21,06,00,00,16,D8,09,00,00')                   # READY_FOR_REBOOT
+        self.assertEqual(out, ['LINK 00 10 00 21 06 00 16 8E 9F 22 00 00',
+                               'LINK 00 10 00 21 0A 00 16 8E A0 23 00 01 00 00 00 00',
+                               'LINK 00 10 00 21 0A 00 16 8E A1 23 00 02 00 00 00 00',
+                               'LINK 00 10 00 21 06 00 16 8E D8 29 00 00'])
+
+    def test_ape_adl_block_order_checked(self):
+        out, _ = self.run_core('<1B,00,10,21,0A,00,00,16,9F,02,00,1E,00,00,00,04',
+                               '<1B,00,10,21,0E,00,00,16,A0,03,00,02,00,00,00,02,AA,BB',  # block 2 first: skipped
+                               '<1B,00,10,21,0E,00,00,16,A1,03,00,01,00,00,00,05,AA,BB',  # length does not match
+                               '<1B,00,10,21,06,00,00,16,D8,09,00,00')                   # incomplete: READY fails
+        self.assertEqual([ln.split()[13] for ln in out[1:3]], ['07', '0E'])
+        self.assertEqual(out[3], 'LINK 00 10 00 21 06 00 16 8E D8 29 01 00')
+
+    def _msg_file(self, data):
+        fd, path = tempfile.mkstemp(prefix='linkmsg-')
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        self.addCleanup(os.unlink, path)
+        return '<<' + path
+
+    def test_ape_adl_64k_block_from_the_link(self):
+        # bug (2026-11-25): the link took messages of at most MODEM_MAX_MSG (2048) bytes, a flasher's 0x21 DATA blocks
+        # run to 65014 (RM-320 phase-2 capture): they were dropped and the PC-port stream went out of step. The link
+        # now takes MODEM_LINK_MAX (65535); the guest FIFO keeps its 2048 (its vmstate is unchanged)
+        n = 65000
+        blk = bytes([0x1B, 0x00, 0x10, 0x21, 0, 0, 0x00, 0x16, 0xA0, 0x03, 0x00, 0x01]) + struct.pack('>I', n) \
+            + bytes(i & 0xff for i in range(n))
+        blk = blk[:4] + struct.pack('<H', len(blk) - 6) + blk[6:]
+        out, _ = self.run_core('<1B,00,10,21,0A,00,00,16,9F,02,00,1E,00,00,FD,E8',      # init: 65000 bytes in all
+                               self._msg_file(blk),
+                               '<1B,00,10,21,06,00,00,16,D8,09,00,00')                   # READY_FOR_REBOOT
+        self.assertEqual(out[1:], ['LINK 00 10 00 21 0A 00 16 8E A0 23 00 01 00 00 00 00',
+                                   'LINK 00 10 00 21 06 00 16 8E D8 29 00 00'])
+
+    def test_link_message_over_the_cap_dropped(self):
+        big = bytes([0x1B, 0x00, 0x10, 0x21, 0xFA, 0xFF, 0x00, 0x16, 0xA0, 0x03]) + bytes(65536 - 10)
+        out, _ = self.run_core(self._msg_file(big))
+        self.assertEqual(out, [])
+
+    def test_ape_adl_reboot_to_flash_mode(self):
+        # REBOOT 21/04 00: the modem is warm-reset (link control FE 01), the board stops Symbian (power 3), and from
+        # then on the guest's requests no longer reach the modem
+        out, err = self.run_core('<1B,00,10,21,06,00,00,16,D9,04,00,00', '15,02')
+        self.assertEqual(out, ['APE N REBOOT 00: flash mode', 'LINK FE 01', 'POWER 3'])
+        self.assertIn('REBOOT to flash mode', err)
+
+    # the application side's update server in flash mode (docs/research/n95-cmt-pc-port.md "Step 6"): after REBOOT
+    # 21/04 00 the PC's 0x21 frames are answered as the RM-320 capture does, erases and data go to the host's model
+    # of the application flash ("APE E/W/N" lines here)
+    APE_RKH = 'ba8710a7e1cd5a2909b9a875db27aa24'
+    PAPUB = '9c5ea53a1f6dbd7df955715e780159991b4b6ea4'
+    TO_FLASH = '<1B,00,10,21,06,00,00,16,D9,04,00,00'
+
+    def run_ape(self, *msgs, keys=True):
+        cfg = 'harness.link=1' + (f';ape.rkh={self.APE_RKH};ape.papub={self.PAPUB}' if keys else '')
+        r = subprocess.run([self.exe, cfg, '-', '-1', self.TO_FLASH] + list(msgs), capture_output=True, text=True,
+                           check=True)
+        out = r.stdout.splitlines()
+        self.assertEqual(out[:3], ['APE N REBOOT 00: flash mode', 'LINK FE 01', 'POWER 3'])
+        return out[3:], r.stderr
+
+    @staticmethod
+    def frame(tid, mid, data=b''):
+        n = 10 + len(data)
+        return '<' + ','.join('%02X' % b for b in bytes([0x1b, 0x00, 0x10, 0x21, (n - 6) & 0xff, (n - 6) >> 8, 0x00,
+                                                         0x16, tid, mid]) + data)
+
+    def test_ape_update_server_answers_as_the_phone(self):
+        out, _ = self.run_ape(self.frame(0xdc, 0x80), self.frame(0xe3, 0x84, bytes([2, 0, 1, 3])),
+                              self.frame(0xe4, 0x86, bytes(8)), self.frame(0xe5, 0x10, bytes(94)),
+                              self.frame(0xe6, 0x01, bytes(2)), self.frame(0xe8, 0x08, bytes(2)))
+        link = [ln for ln in out if ln.startswith('LINK')]
+        hexs = [''.join(ln.split()[1:]).lower() for ln in link]
+        self.assertEqual(hexs[0], '001000210a001600dc81000200000000')
+        self.assertEqual(hexs[1], '0010002132001600e385000213140110' + self.APE_RKH + '13180314' + self.PAPUB)
+        self.assertEqual(hexs[2:], ['0010002106001600e4870000', '0010002106001600e5300000',
+                                    '001000210e001600e62100010108000000020000', '0010002106001600e8280000'])
+
+    def test_ape_84_without_keys_fails_all(self):
+        out, _ = self.run_ape(self.frame(0xe3, 0x84, bytes([2, 0, 1, 3])), keys=False)
+        self.assertEqual(out, ['LINK 00 10 00 21 06 00 16 00 E3 85 01 00'])
+
+    def test_ape_erase_program_flash_end_reboot(self):
+        blk = bytes([1, 0]) + struct.pack('>II', 0x400, 0x2000) + bytes(16)
+        data = bytes([0x02, 0x00, 0, 0]) + bytes(range(256)) * 2
+        erase = bytes([0, 1, 0x12, 0x0c, 1, 0]) + struct.pack('>II', 0x200, 0xafff)
+        out, err = self.run_ape(self.frame(0xbb, 0x42, erase), self.frame(0xc5, 0x4c, blk),
+                                self.frame(0xc6, 0x4b, data), self.frame(0xc7, 0x4b, data),
+                                self.frame(0xe0, 0x09, bytes(2)), self.frame(0xe2, 0x04, bytes([2, 0])))
+        self.assertEqual([ln for ln in out if ln.startswith('APE')],
+                         ['APE E 200 ae00', 'APE W 2000 200: 00 01 02 03 04 05 06 07', 'APE W 2200 200: 00 01 02 03 04 05 06 07',
+                          'APE N FLASH_END (1 regions, 2 data blocks, 0 refused)', 'APE N REBOOT 02'])
+        self.assertEqual([ln.split()[10:12] for ln in out if ln.startswith('LINK')],
+                         [['62', '00'], ['6C', '00'], ['6B', '00'], ['6B', '00'], ['29', '00']])
+        self.assertEqual(out[-1], 'POWER 4')                          # the phone restarts
+        self.assertIn('FLASH_END received', err)
+
+    def test_ape_reboot_without_flash_end_is_logged(self):
+        # the owner's RM-320 was bricked by a flash that restarted the phone without FLASH_END: say so
+        out, err = self.run_ape(self.frame(0xe2, 0x04, bytes([2, 0])))
+        self.assertIn('FLASH_END NOT received', err)
+        self.assertEqual(out[-1], 'POWER 4')
+
+    def test_ape_data_beyond_the_region_refused(self):
+        blk = bytes([1, 0]) + struct.pack('>II', 0x200, 0x0) + bytes(16)
+        big = bytes([0x04, 0x00, 0, 0]) + bytes(0x400)
+        out, _ = self.run_ape(self.frame(0xc5, 0x4c, blk), self.frame(0xc6, 0x4b, big),
+                              self.frame(0xc7, 0x4b, bytes([0x02, 0, 0, 0]) + bytes(0x200)))
+        self.assertIn('APE N DATA of 1024 bytes refused (512 left in the region)', out)
+        self.assertEqual([ln.split()[11] for ln in out if ln.startswith('LINK')], ['00', '01', '00'])
+        self.assertIn('APE W 0 200: 00 00 00 00 00 00 00 00', out)
+
+    def test_ape_named_region_is_relative_to_its_partition(self):
+        # bug (2026-11-26, first whole run): SOS-USER regions (addresses from 0) were written at absolute 0, over
+        # the low area; they belong to the first FAT (attribute 1) partition of the table the PC sent in 0x10
+        table = bytes([1, 1, 0, 4, 6, 0, 0, 1, 0, 0, 0xff, 0xff, 0xff, 0xff])
+        for pid, attr, st, ln in ((3, 2, 0xa40000, 0x3000000), (8, 1, 0x6f40000, 0x8940000)):
+            table += bytes([6, 0x14, 0, 0]) + struct.pack('>IIII', pid, attr, st, ln)
+        blk = bytes([1, 0]) + struct.pack('>II', 0x200, 0x400) + b'SOS-USER'.ljust(16, b'\0')
+        out, _ = self.run_ape(self.frame(0xe5, 0x10, table), self.frame(0xc5, 0x4c, blk),
+                              self.frame(0xc6, 0x4b, bytes([0x02, 0, 0, 0]) + bytes(0x200)))
+        self.assertIn('APE N PARTITION 8 attribute 1 0x6f40000-0xf880000', out)
+        self.assertIn('APE W 6f40400 200: 00 00 00 00 00 00 00 00', out)
+
+    def test_ape_named_region_without_a_partition_refused(self):
+        blk = bytes([1, 0]) + struct.pack('>II', 0x200, 0x400) + b'SOS-USER'.ljust(16, b'\0')
+        out, _ = self.run_ape(self.frame(0xc5, 0x4c, blk))
+        self.assertIn('APE N BLOCK_ADDR SOS-USER 0x400: no partition for it, data refused', out)
+        self.assertEqual([ln.split()[11] for ln in out if ln.startswith('LINK')], ['01'])
+
+    def test_ape_fault_injection_refuses_one_block(self):
+        cfg = 'harness.link=1;ape.fail_data=2'
+        blk = bytes([1, 0]) + struct.pack('>II', 0x600, 0x0) + bytes(16)
+        d = self.frame(0xc6, 0x4b, bytes([0x02, 0, 0, 0]) + bytes(0x200))
+        r = subprocess.run([self.exe, cfg, '-', '-1', self.TO_FLASH, self.frame(0xc5, 0x4c, blk), d, d, d],
+                           capture_output=True, text=True, check=True)
+        out = r.stdout.splitlines()
+        self.assertIn('APE N DATA block 2 refused (fault injected)', out)
+        self.assertEqual([ln.split()[11] for ln in out if ln.startswith('LINK') and ln.split()[10:11] == ['6B']],
+                         ['00', '01', '00'])
+
+    def test_ape_new_region_before_the_last_one_complete_noted(self):
+        blk = bytes([1, 0]) + struct.pack('>II', 0x400, 0x0) + bytes(16)
+        out, _ = self.run_ape(self.frame(0xc5, 0x4c, blk), self.frame(0xc6, 0x4c, blk))
+        self.assertIn('APE N BLOCK_ADDR before the last region was complete (1024 bytes missing)', out)
 
     def test_message_for_a_closed_channel_dropped(self):
         out, err = self.run_core('<00,6C,00,15,08,00,09,00,42,65,01,01,00,00')    # object 9: not open

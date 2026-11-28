@@ -1,0 +1,10 @@
+; capask: capability / IPC reachability probe
+; Build first:  fuzz/capask/build.sh
+; Package:      fuzz/capask/make-sis.sh
+; UID3 = 0xE0001DBC, no capabilities.
+
+&EN
+#{"capask"},(0xE0001DBC),1,0,0
+%{"qembian"}
+:"qembian"
+"..\out\capask.exe"-"!:\sys\bin\capask.exe"

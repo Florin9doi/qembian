@@ -182,49 +182,62 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }, 3000)
     }
 
-    /** the finger the phone follows (single touch until multitouch is in: android/README.md): Android's pointer
-        id of the gesture's first finger, -1 when none. Other fingers are ignored; when the followed finger lifts
-        the touch ends, and the rest of the gesture is ignored until every finger is up (otherwise Android's
-        pointer index 0 becomes another finger and the phone saw its finger jump across the screen) */
-    private var followed = -1
-    private var gestureDone = false
+    /** multitouch (2026-11-28): Android's pointer id -> the phone's finger number (0 = the first; the lowest free
+        number for each new finger, kept until that finger lifts, so a finger never changes number when another
+        lifts). At most MAX_FINGERS; more fingers are ignored until they lift. */
+    private val fingers = HashMap<Int, Int>()
+    private val MAX_FINGERS = 8
 
     /** the phone's screen inside the surface: scaled to fit, centred (as syborg-gl draws it) */
     private fun onScreenTouch(v: View, e: MotionEvent): Boolean {
         val sc = Math.min(v.width.toFloat() / scrW, v.height.toFloat() / scrH)
         val dw = scrW * sc; val dh = scrH * sc
         val dx = (v.width - dw) / 2; val dy = (v.height - dh) / 2
-        fun sendAt(px: Float, py: Float, down: Boolean) {
+        fun sendAt(n: Int, px: Float, py: Float, state: Int) {
             val x = (((px - dx) / dw).coerceIn(0f, 1f) * 0x7fff).toInt()
             val y = (((py - dy) / dh).coerceIn(0f, 1f) * 0x7fff).toInt()
-            Native.touch(0, x, y, down)
+            Native.touch(n, x, y, state)
         }
-        fun send(i: Int, down: Boolean) = sendAt(e.getX(i), e.getY(i), down)
+        fun press(i: Int) {
+            val id = e.getPointerId(i)
+            var n = 0
+            while (n < MAX_FINGERS && fingers.containsValue(n)) n++
+            if (n >= MAX_FINGERS || fingers.containsKey(id)) return
+            fingers[id] = n
+            sendAt(n, e.getX(i), e.getY(i), 1)
+        }
+        fun release(i: Int, state: Int) {
+            val n = fingers.remove(e.getPointerId(i)) ?: return
+            sendAt(n, e.getX(i), e.getY(i), state)
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                followed = e.getPointerId(0); gestureDone = false
-                send(0, true)
+                for (n in fingers.values) Native.touch(n, 0, 0, 2)   // a gesture whose end never came: cancelled
+                fingers.clear()
+                press(0)
             }
+            MotionEvent.ACTION_POINTER_DOWN -> press(e.actionIndex)
             MotionEvent.ACTION_MOVE -> {
-                val i = if (followed >= 0) e.findPointerIndex(followed) else -1
-                if (i >= 0 && !gestureDone) {
-                    // every sample Android batched into this event, in time order (the phone sees the
-                    // finger's whole path, as a real digitiser reports it)
-                    for (h in 0 until e.historySize) sendAt(e.getHistoricalX(i, h), e.getHistoricalY(i, h), true)
-                    send(i, true)
+                // every sample Android batched into this event, in time order, for every finger (the phone sees
+                // each finger's whole path, as a real panel reports it)
+                for (h in 0 until e.historySize)
+                    for (i in 0 until e.pointerCount) {
+                        val n = fingers[e.getPointerId(i)] ?: continue
+                        sendAt(n, e.getHistoricalX(i, h), e.getHistoricalY(i, h), 1)
+                    }
+                for (i in 0 until e.pointerCount) {
+                    val n = fingers[e.getPointerId(i)] ?: continue
+                    sendAt(n, e.getX(i), e.getY(i), 1)
                 }
             }
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (e.getPointerId(e.actionIndex) == followed && !gestureDone) {
-                    send(e.actionIndex, false); gestureDone = true
-                }
+            MotionEvent.ACTION_POINTER_UP -> release(e.actionIndex, 0)
+            MotionEvent.ACTION_UP -> {
+                release(e.actionIndex, 0)
+                fingers.clear()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!gestureDone && followed >= 0) {
-                    val i = e.findPointerIndex(followed)
-                    send(if (i >= 0) i else 0, false)
-                }
-                followed = -1; gestureDone = false
+            MotionEvent.ACTION_CANCEL -> {
+                for (i in 0 until e.pointerCount) release(i, 2)
+                fingers.clear()
             }
         }
         return true

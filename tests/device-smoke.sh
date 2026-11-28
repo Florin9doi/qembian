@@ -71,7 +71,9 @@ if [ -n "$why" ]; then echo "  skip  Switch off: $why"; $S stop >/dev/null 2>&1;
 $S key end >/dev/null 2>&1; sleep 1
 $S key power:0.3 >/dev/null 2>&1; sleep 2
 $S key ok >/dev/null 2>&1
-for i in $(seq 20); do sleep 1; $S status >/dev/null 2>&1 || break; done
-if $S status >/dev/null 2>&1; then bad "Switch off: session still running"; $S stop >/dev/null 2>&1; else ok "Switch off ended the session"; fi
+# the session stays, its power off (QEMU stopped in its shutdown state; sydb power, docs/sydb.md "Power")
+for i in $(seq 20); do sleep 1; [ "$($S power 2>/dev/null)" = off ] && break; done
+if [ "$($S power 2>/dev/null)" = off ]; then ok "Switch off: power off"; else bad "Switch off: power still on"; fi
+$S stop >/dev/null 2>&1
 echo "== $([ $fail = 0 ] && echo PASS || echo FAIL)"
 exit $fail

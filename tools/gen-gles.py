@@ -55,6 +55,20 @@ MANUAL = {
 }
 # calls without pointers that must run while the caller waits: draws read client arrays from its memory
 SYNC = {'glDrawArrays', 'glFinish'}
+# OpenGL ES 2 calls whose array state the guest keeps, and draws it can send without waiting
+# (src/khr/gles_arrays.c; gl-speedup-plan.md P5, owner's choice 2026-11-28: tracking in the guest library)
+ARR_TRACK = {'glBindBuffer', 'glDeleteBuffers', 'glVertexAttribPointer', 'glEnableVertexAttribArray',
+             'glDisableVertexAttribArray'}
+ARR_DRAW = {'glDrawArrays', 'glDrawElements'}
+LOC_CACHE = {'glGetUniformLocation': 0, 'glGetAttribLocation': 1}     # P7 (src/khr/gles_query.c)
+ARR1_TRACK = {'glBindBuffer', 'glDeleteBuffers', 'glVertexPointer', 'glColorPointer', 'glNormalPointer',
+              'glTexCoordPointer', 'glPointSizePointerOES', 'glMatrixIndexPointerOES', 'glWeightPointerOES',
+              'glClientActiveTexture', 'glEnableClientState', 'glDisableClientState'}
+# calls with a pointer the host never dereferences in the call: the array pointers only record the address
+# (gles_pointer), read at the next draw, which waits. Batched like a call without pointers
+# (docs/hosted-eka2/gl-speedup-plan.md P2: re3 made ~3 of its ~5 waits per draw here)
+NOREAD = {'glVertexAttribPointer', 'glVertexPointer', 'glNormalPointer', 'glColorPointer', 'glTexCoordPointer',
+          'glPointSizePointerOES', 'glMatrixIndexPointerOES', 'glWeightPointerOES'}
 
 # the size in bytes of a pointer's data, decided on the host: (api or 0, function, parameter) -> C over
 # v_<scalar>, n_<name param mapped to the host> and host helpers (syborg_gles.h)
@@ -156,6 +170,34 @@ for a in API:
     open(os.path.join(hdir, 'syborg_gl%d_fn.h' % a), 'w').write(h)
 
 
+def inline_size(name, ps):
+    """(pointer parameter index, C byte count from the scalars) for calls whose one input array's size is plain
+    arithmetic on their own arguments (no GL state, no pname tables): its bytes travel in the batch after the
+    arguments (KHR_GL_INLINE, fn | flag | nargs << 16) and the call does not wait (gl-speedup-plan.md P4). The host
+    serves the call's read from them and still applies its own size rule (RULES) as the check."""
+    ptrs = [i for i, x in enumerate(ps) if x[2]]
+    if len(ptrs) != 1 or not ps[ptrs[0]][3]:
+        return None
+    k = ptrs[0]
+    names = [x[1] for x in ps]
+    m = re.match(r'^glUniform([1-4])[fi]v$', name)
+    if m and 'count' in names:
+        return k, '(long long)count * %s * 4' % m.group(1)
+    m = re.match(r'^glUniformMatrix([2-4])fv$', name)
+    if m and 'count' in names:
+        return k, '(long long)count * %d * 4' % (int(m.group(1)) ** 2)
+    m = re.match(r'^glVertexAttrib([1-4])fv$', name)
+    if m:
+        return k, '%s * 4' % m.group(1)
+    if name == 'glBufferSubData' and 'size' in names:
+        return k, '(long long)size'
+    if re.match(r'^glDelete(Textures|Buffers|Framebuffers|Renderbuffers)(OES)?$', name) and 'n' in names:
+        return k, '(long long)n * 4'
+    if name in ('glLoadMatrixf', 'glMultMatrixf', 'glLoadMatrixx', 'glMultMatrixx'):
+        return k, '64'
+    return None
+
+
 def word(t, v, ptr):
     if ptr:
         return '(unsigned)%s' % v
@@ -177,9 +219,35 @@ for a in (1, 2):
         sig = ', '.join('%s %s' % (ctype(t, ptr, c), p) for t, p, ptr, c in ps) or 'void'
         rt = ret.replace('const', '').replace('*', '').strip()
         rptr = '*' in ret
-        hasptr = any(ptr for _, _, ptr, _ in ps)
+        hasptr = any(ptr for _, _, ptr, _ in ps) and name not in NOREAD
         sync = hasptr or ret != 'void' or name in SYNC
-        b = ['\tunsigned* p = khr_gl_call(SYGL_GL%d, GL%d_FN_%s, %d);' % (a, a, name, len(ps))]
+        b = []
+        pnames = ', '.join(x[1] for x in ps)
+        if a == 2 and name in LOC_CACHE:            # locations answered in the guest (src/khr/gles_query.c)
+            b.append('\t{ int v_; if (khr_q_loc_get(%d, program, name, &v_)) return v_; }' % LOC_CACHE[name])
+        if a == 2 and name in ('glLinkProgram', 'glDeleteProgram'):
+            b.append('\tkhr_q_program_changed(program);')
+        hook = 'khr_arr_' if a == 2 else 'khr_arr1_'
+        if name in (ARR_TRACK if a == 2 else ARR1_TRACK):   # the guest's array state (src/khr/gles_arrays.c)
+            b.append('\t%s%s(%s);' % (hook, name, pnames))
+        if name in ARR_DRAW:                        # a draw that need not wait
+            b.append('\tif (%s%s(%s)) return;' % (hook, name, pnames))
+        inl = inline_size(name, ps) if ret == 'void' else None
+        if inl:
+            k, expr = inl
+            pn = ps[k][1]
+            b.append('\tlong long n_ = %s;' % expr)
+            b.append('\tif (%s && n_ >= 0 && n_ <= KHR_GL_INLINE_MAX)\n\t\t{' % pn)
+            b.append('\t\tunsigned* p = khr_gl_call(SYGL_GL%d, GL%d_FN_%s | KHR_GL_INLINE | %d << 16, %d + (n_ + 3) / 4);'
+                     % (a, a, name, len(ps), len(ps)))
+            b.append('\t\tif (!p) return;')
+            for i, (t2, p2, ptr2, c2) in enumerate(ps):
+                b.append('\t\tp[%d] = %s;' % (i, word(t2, p2, ptr2)))
+            b.append('\t\tkhr_gl_copy(p + %d, %s, (int)n_);' % (len(ps), pn))
+            b.append('\t\tkhr_gl_done();')
+            b.append('\t\treturn;')
+            b.append('\t\t}')
+        b.append('\tunsigned* p = khr_gl_call(SYGL_GL%d, GL%d_FN_%s, %d);' % (a, a, name, len(ps)))
         zero = '' if ret == 'void' else ' 0'
         b.append('\tif (!p) return%s;' % zero)
         for i, (t, p, ptr, c) in enumerate(ps):
@@ -196,6 +264,8 @@ for a in (1, 2):
             else:
                 b.append('\t%s v = r ? (%s)%sr[0] : 0;' % (ret, ret, '' if not rptr else ''))
                 b.append('\tkhr_gl_done();')
+                if a == 2 and name in LOC_CACHE:
+                    b.append('\tif (r) khr_q_loc_put(%d, program, name, v);' % LOC_CACHE[name])
                 b.append('\treturn v;')
         else:
             b.append('\tkhr_gl_done();')

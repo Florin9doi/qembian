@@ -45,6 +45,7 @@
 #include "syborg_gl_proto.h"
 #include "syvg.h"                   /* the host EGL/OpenVG (src/syvg, libsyvg.a) */
 #include "vg2_fn.h"                 /* VG2_FN_* (src/syvg) */
+#include "syborg_gl_present.h"        /* where the screen goes in a window / on a panel */
 #include <math.h>
 #include <sys/mman.h>
 #include "qemu/atomic.h"
@@ -54,6 +55,16 @@
 
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
+
+/* present=kms (the hosted GL server on a phone's own panel, glserver --kms): the server gives the EGL display
+   (GBM platform) and a window-capable config before the first GL use, and gets each presented buffer after
+   eglSwapBuffers (it page-flips it onto the panel). Unset (QEMU, Android): surfaceless, as before. */
+EGLDisplay syborg_gl_ext_dpy;
+EGLConfig syborg_gl_ext_cfg;
+void (*syborg_gl_after_swap)(void);
+/* present=kms: called after the picture is drawn and before the swap (panel size, where the picture is, guest
+   screen size): the server draws around it (its key strip) and keeps the geometry for touch input */
+void (*syborg_gl_overlay)(int pw, int ph, const SyglPlace *pl, int sw, int sh);
 
 OBJECT_DECLARE_SIMPLE_TYPE(SyborgGlState, SYBORG_GL)
 
@@ -75,6 +86,7 @@ typedef struct {
     int want_msaa;                      /* an OpenVG surface: follows the `msaa` setting */
     int samples;                        /* its sample count now (0: single-sampled) */
     uint64_t mem;                       /* GPU bytes counted for it (EGL_NOK_resource_profiling) */
+    int adopted;                        /* its colour is an image texture's storage (SYGL_SURF_ADOPT) */
 } GlSurf;
 typedef struct { uint64_t k; uint32_t owner, key, gen, w, h; GLuint tex; uint64_t mem; } GlTex;
 /* a GCE surface's image for composition: from an EGL window (host: GL rows bottom-up) or read from
@@ -102,6 +114,61 @@ typedef struct GlExec {
 } GlExec;
 
 static __thread GlExec *gl_ex;          /* this thread's current execution */
+
+/* The GPU journal's payloads (syborg_gl_capture.h, SYBORG_GL_JOURNAL_PAYLOADS) and their replay (glserver
+   --replay, tools/glprobe/): what the host read from the caller's memory and what it wrote there, so a capture
+   can be run again without the phone. GL_PAY_READ records come from the read helpers (gles_in, gles_string,
+   scan_upload, syvg_guest_read), GL_PAY_WRITE from gmem_rw. */
+enum { GL_PAY_READ = 0xfffffff2, GL_PAY_WRITE = 0xfffffff3 };
+static void gl_capture_payload(SyborgGlState *s, uint32_t tag, uint32_t va, const void *p, size_t n, bool pixels);
+typedef struct GlReplayIn {
+    uint32_t va, n;
+    const uint8_t *p;
+} GlReplayIn;
+/* replay: the current command's recorded reads, handed out in order (a read the recording did not make: NULL) */
+static struct {
+    bool on;
+    const GlReplayIn *in;
+    size_t n, i;
+    uint64_t hits, miss;
+} gl_rp;
+
+/* SYGL_GL_INLINE: the running OpenGL ES call's input array, carried in its command (one read, at most its size).
+   SYGL_GL_ARRAYS: copies of the app's memory carried by a draw that did not wait; any read inside one is served */
+#define GL_ARR_MAX 24
+static __thread struct {
+    bool on;
+    const void *p;
+    size_t n;
+    int k;                              /* SYGL_GL_ARRAYS: the copies (0: none) */
+    uint32_t va[GL_ARR_MAX], len[GL_ARR_MAX];
+    const uint8_t *data[GL_ARR_MAX];
+} gl_inl;
+
+/* the copy holding [va, va + n) of a SYGL_GL_ARRAYS call, NULL if none */
+static const void *gl_arr_find(uint32_t va, size_t n)
+{
+    for (int i = 0; i < gl_inl.k; i++) {
+        if (va >= gl_inl.va[i] && (uint64_t)va + n <= (uint64_t)gl_inl.va[i] + gl_inl.len[i]) {
+            return gl_inl.data[i] + (va - gl_inl.va[i]);
+        }
+    }
+    return NULL;
+}
+
+/* the recorded read of [va, va + n) for the command being replayed (n SIZE_MAX: any length, a string) */
+static const void *gl_replay_take(uint32_t va, size_t n)
+{
+    for (size_t k = gl_rp.i; k < gl_rp.n; k++) {
+        if (gl_rp.in[k].va == va && (n == SIZE_MAX || gl_rp.in[k].n == n)) {
+            gl_rp.i = k + 1;
+            gl_rp.hits++;
+            return gl_rp.in[k].p;
+        }
+    }
+    gl_rp.miss++;
+    return NULL;
+}
 
 struct SyborgGlState {
     SysBusDevice parent_obj;
@@ -321,7 +388,8 @@ static int gl_init_now(SyborgGlState *s)
         warn_report("syborg-gl: no surfaceless EGL platform: software rendering in the guest");
         return 0;
     }
-    s->dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+    s->dpy = syborg_gl_ext_dpy ? syborg_gl_ext_dpy
+             : eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     if (s->dpy == EGL_NO_DISPLAY || !eglInitialize(s->dpy, NULL, NULL)) {
         warn_report("syborg-gl: no surfaceless EGL display: software rendering in the guest");
         return 0;
@@ -337,6 +405,14 @@ static int gl_init_now(SyborgGlState *s)
                                  EGL_NONE };
         EGLConfig cfg = NULL;
         EGLint n = 0;
+        if (syborg_gl_ext_cfg) {        /* present=kms: the server's scan-out-capable config */
+            EGLint rt = 0;
+            eglGetConfigAttrib(s->dpy, syborg_gl_ext_cfg, EGL_RENDERABLE_TYPE, &rt);
+            if (rt & (v == 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT)) {
+                cfg = syborg_gl_ext_cfg;
+                n = 1;
+            }
+        } else
         eglChooseConfig(s->dpy, cattr, &cfg, 1, &n);
         const EGLint xattr[] = { EGL_CONTEXT_CLIENT_VERSION, v, EGL_NONE };
         s->ctx = eglCreateContext(s->dpy, n ? cfg : EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, xattr);
@@ -747,6 +823,8 @@ static void bind_read(GlSurf *g)
     glViewport(0, 0, g->w, g->h);
 }
 
+static void tex_into_target(SyborgGlState *s, uint32_t key, uint32_t w, uint32_t h);
+
 static void surf_make(SyborgGlState *s, uint32_t id, uint32_t w, uint32_t h, uint32_t depth)
 {
     GlSurf *g = find_surf(s, id);
@@ -822,6 +900,20 @@ static void surf_make(SyborgGlState *s, uint32_t id, uint32_t w, uint32_t h, uin
             depth &= ~SYGL_SURF_MSAA;
         }
     }
+    /* SYGL_SURF_ADOPT (2026-11-28, Pixel 3a: alf makes ~18 image render targets a second, each a full-size texture
+       copy in and out): the image's texture storage becomes the colour buffer, the texture a new empty object */
+    GlTex *adopt = (depth & SYGL_SURF_ADOPT) && (id & 1) ? find_tex(s, id & ~1u) : NULL;
+    if (adopt && adopt->w == w && adopt->h == h && adopt->tex) {
+        glDeleteTextures(1, &g->color);
+        g->color = adopt->tex;
+        glGenTextures(1, &adopt->tex);
+        adopt->gen = 0;
+        glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->color, 0);
+        g->adopted = 1;
+    } else {
+        adopt = NULL;
+    }
     if (g->msfbo) {
         /* the single-sampled framebuffer has colour only */
     } else if (depth & SYGL_SURF_STENCIL) {       /* OpenVG fills: stencil (packed with a depth buffer) */
@@ -849,14 +941,38 @@ static void surf_make(SyborgGlState *s, uint32_t id, uint32_t w, uint32_t h, uin
     glClearDepthf(1.0f);
     glStencilMask(0xff);
     glClearStencil(0);
-    glClear(GL_COLOR_BUFFER_BIT | (depth && !g->msfbo ? GL_DEPTH_BUFFER_BIT : 0) |
+    glClear((adopt ? 0 : GL_COLOR_BUFFER_BIT) | (depth && !g->msfbo ? GL_DEPTH_BUFFER_BIT : 0) |
             (g->stencil && !g->msfbo ? GL_STENCIL_BUFFER_BIT : 0));
     if (g->msfbo) {
         glBindFramebuffer(GL_FRAMEBUFFER, g->msfbo);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        if (adopt) {                /* the adopted pixels into the samples (the image's content) */
+            g->dirty = 0;
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, g->fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g->msfbo);
+            glDisable(GL_SCISSOR_TEST);
+            glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glEnable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, g->msfbo);
+        }
+    }
+    if ((depth & SYGL_SURF_ADOPT) && (id & 1) && !adopt) {
+        tex_into_target(s, id & ~1u, w, h);     /* not adoptable: the copy the guest used to send */
     }
 }
 
+
+/* SYGL_TEX_SUB: a rectangle of an existing texture (rows of w words, GL_RGBA bytes) */
+static void tex_sub(SyborgGlState *s, const uint32_t *a, size_t words)
+{
+    uint32_t key = a[0], x = a[1], y = a[2], w = a[3], h = a[4];
+    GlTex *t = find_tex(s, key);
+    if (!t || !w || !h || x + w > t->w || y + h > t->h || (size_t)w * h + 5 > words) {
+        return;
+    }
+    glBindTexture(GL_TEXTURE_2D, t->tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, a + 5);
+}
 
 static void tex_upload(SyborgGlState *s, const uint32_t *a, size_t words)
 {
@@ -1021,6 +1137,7 @@ static void refuse(SyborgGlState *s, const char *why, uint32_t a, uint32_t b)
 /* EGL window swaps (SYGL_VG_PRESENT) run so far: the hosted GL server holds the answer of a request that presented
    until the next vsync, as eglSwapBuffers with swap interval 1 on the phone (src/hosted/glserver/glserver.c) */
 uint32_t syborg_gl_presents;
+static uint64_t syborg_gl_fn_ns[192];   /* SYBORG_GL_STATS: host time per VG fn (0..127) and EGL fn (128+) */
 
 /* a user address space bound to its process by the kernel (SYGL_REG_BIND, d_display ctl 0x7f13) */
 typedef struct { uint64_t ttbr; uint32_t pid, rights; int shared; } SyglBind;
@@ -1045,6 +1162,9 @@ static uint64_t user_ttbr0(CPUARMState *env)
    page it could not touch, or a device page, refuses the whole access */
 static int user_rw(uint32_t va, void *p, size_t n, bool write)
 {
+    if (gl_rp.on) {                         /* replay: no guest (reads are served from the journal above this) */
+        return write ? 0 : -1;
+    }
     CPUState *cs = gl_cpu();
     if (!cs) {
         return -1;
@@ -1091,7 +1211,7 @@ static const void *user_map_read(SyborgGlState *s, uint32_t va, size_t n)
     if (off < 0) {
         off = getenv("SYBORG_GL_NO_DIRECT") && *getenv("SYBORG_GL_NO_DIRECT") == '1';
     }
-    if (off || !gl_ex->va || gl_ex->host_batch || !n || !cs || (uint64_t)va + n > 0x100000000ull) {
+    if (off || gl_rp.on || !gl_ex->va || gl_ex->host_batch || !n || !cs || (uint64_t)va + n > 0x100000000ull) {
         return NULL;
     }
     CPUARMState *env = cpu_env(cs);
@@ -1118,6 +1238,12 @@ static const void *user_map_read(SyborgGlState *s, uint32_t va, size_t n)
 /* guest memory: physical (the kernel's EXEC), or virtual in the address space of the kick (SYGL_REG_KICK) */
 static int gmem_rw(SyborgGlState *s, uint32_t addr, void *p, size_t n, bool write)
 {
+    if (gl_rp.on) {                         /* replay: outputs go nowhere; every input is a recorded read */
+        return write ? 0 : -1;
+    }
+    if (write && !gl_ex->host_batch) {
+        gl_capture_payload(s, GL_PAY_WRITE, addr, p, n, false);
+    }
     if (gl_ex->host_batch) {                /* a host batch: the only memory it touches is its output area */
         uint32_t off = addr - gl_ex->out;
         if (!write || !gl_ex->host_out || off > gl_ex->host_outlen || n > gl_ex->host_outlen - off) {
@@ -1636,7 +1762,7 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
     return 0;
 }
 
-static void vg_surf2tex(SyborgGlState *s, const uint32_t *a)
+static void vg_surf2tex(SyborgGlState *s, const uint32_t *a, size_t n)
 {
     GlSurf *g = find_surf(s, a[0]);
     if (!g) {
@@ -1647,6 +1773,16 @@ static void vg_surf2tex(SyborgGlState *s, const uint32_t *a)
         return;
     }
     bind_read(g);
+    if (n >= 3 && a[2] == 1) {
+        /* the surface goes away next (SYGL_SURF_FREE): its colour storage becomes the texture, no copy */
+        GLuint old = t->tex;
+        t->tex = g->color;
+        g->color = old;
+        glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->color, 0);
+        t->w = g->w; t->h = g->h;
+        return;
+    }
     glBindTexture(GL_TEXTURE_2D, t->tex);
     glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, g->w, g->h, 0);
     t->w = g->w; t->h = g->h;
@@ -1895,8 +2031,12 @@ static int scan_upload(SyborgGlState *s, GlScan *c, const SyglLayer *l)
     size_t bytes = (size_t)l->stride * (l->h - 1) + l->w * bpp;
     /* phase 4: the surface's pixels in place when they are one run of host memory (GCE surfaces are
        physically contiguous), else a copy */
-    const uint8_t *px = user_map_read(s, l->va, bytes);
-    if (px) {
+    const uint8_t *px = gl_rp.on ? gl_replay_take(l->va, bytes) : user_map_read(s, l->va, bytes);
+    if (gl_rp.on) {
+        if (!px) {
+            return -1;
+        }
+    } else if (px) {
         s->st_in_direct += bytes;
     } else {
         if (GL_ROOM(s->cpix, s->cpixcap, bytes) || gmem_rw(s, l->va, s->cpix, bytes, false)) {
@@ -1904,6 +2044,9 @@ static int scan_upload(SyborgGlState *s, GlScan *c, const SyglLayer *l)
         }
         px = s->cpix;
         s->st_in_copied += bytes;
+    }
+    if (!gl_rp.on) {
+        gl_capture_payload(s, GL_PAY_READ, l->va, px, bytes, true);
     }
     glBindTexture(GL_TEXTURE_2D, c->tex);
     GLenum fmt = bpp == 2 ? GL_RGB : GL_RGBA, type = bpp == 2 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
@@ -2113,6 +2256,9 @@ static void window_take(SyborgGlState *s, void *w)
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     eglSwapBuffers(s->dpy, s->wsurf);
+    if (syborg_gl_after_swap) {
+        syborg_gl_after_swap();         /* present=kms: the first buffer sets the panel's mode */
+    }
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
     info_report("syborg-gl: presenting into the window");
 }
@@ -2126,9 +2272,11 @@ static void present_window(SyborgGlState *s)
     eglMakeCurrent(s->dpy, s->wsurf, s->wsurf, s->ctx);
     eglQuerySurface(s->dpy, s->wsurf, EGL_WIDTH, &ww);
     eglQuerySurface(s->dpy, s->wsurf, EGL_HEIGHT, &wh);
-    /* fit, keeping the aspect ratio: the window's integer-free scale, centred */
-    double sc = MIN((double)ww / s->scrW, (double)wh / s->scrH);
-    int dw = (int)(s->scrW * sc), dh = (int)(s->scrH * sc), dx = (ww - dw) / 2, dy = (wh - dh) / 2;
+    /* window: fit, aspect kept, centred; kms: the largest integer scale, at the top (syborg_gl_present.h) */
+    bool kms = s->present && !strcmp(s->present, "kms");
+    SyglPlace pl = sygl_place(ww, wh, s->scrW, s->scrH, kms);
+    int dw = pl.w, dh = pl.h, dx = pl.x, dy = wh - pl.y - pl.h;      /* GL viewport: bottom-up */
+    GLint filt = pl.nearest ? GL_NEAREST : GL_LINEAR;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
@@ -2147,8 +2295,8 @@ static void present_window(SyborgGlState *s)
     glUniform1f(s->cpAlpha, 1);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s->scrTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
     static const float q[] = { 0, 0, 0, 1,  1, 0, 1, 1,  0, 1, 0, 0,  1, 0, 1, 1,  1, 1, 1, 0,  0, 1, 0, 0 };
     glBindBuffer(GL_ARRAY_BUFFER, s->vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(q), q, GL_STREAM_DRAW);
@@ -2160,7 +2308,14 @@ static void present_window(SyborgGlState *s)
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glEnableVertexAttribArray(2);
     glUseProgram(s->prog);
+    if (syborg_gl_overlay) {
+        glViewport(0, 0, ww, wh);
+        syborg_gl_overlay(ww, wh, &pl, s->scrW, s->scrH);
+    }
     eglSwapBuffers(s->dpy, s->wsurf);
+    if (syborg_gl_after_swap) {
+        syborg_gl_after_swap();         /* present=kms: the buffer onto the panel (page flip) */
+    }
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
     glEnable(GL_SCISSOR_TEST);
     s->st_presents++;
@@ -2287,8 +2442,8 @@ static int compose(SyborgGlState *s, const uint32_t *a, size_t n)
     glUseProgram(s->prog);
     /* the finished screen into the frame buffer */
     size_t bytes = (size_t)W * H * 4;
-    if (s->present && !strcmp(s->present, "window")) {
-        present_window(s);              /* Android: on the screen, no read-back */
+    if (s->present && (!strcmp(s->present, "window") || !strcmp(s->present, "kms"))) {
+        present_window(s);              /* Android, a phone's panel: on the screen, no read-back */
         s->st_compose++;
         return 0;
     }
@@ -2349,6 +2504,19 @@ static uint32_t run(SyborgGlState *s)
             fprintf(stderr, "%s\n", m->str);
             g_string_free(m, TRUE);
         }
+        {   /* host time per function since the last line: VG fn, EGL 128+fn, in ms (the ones over 1 ms) */
+            static uint64_t tlast[192];
+            GString *v = g_string_new("syborg-gl: host ms by function (VG fn / EGL 128+fn):");
+            for (int k = 0; k < 192; k++) {
+                uint64_t d = syborg_gl_fn_ns[k] - tlast[k];
+                if (d >= 1000000) {
+                    g_string_append_printf(v, " %d:%.0f", k, d / 1e6);
+                }
+                tlast[k] = syborg_gl_fn_ns[k];
+            }
+            fprintf(stderr, "%s\n", v->str);
+            g_string_free(v, TRUE);
+        }
         {   /* every VG call since the last line (src/syvg/vg2_fn.h numbers) */
             extern uint64_t syvg_fn_count[128], syvg_subdata_pixels;
             static uint64_t last[128], lastpx;
@@ -2360,6 +2528,20 @@ static uint32_t run(SyborgGlState *s)
                 }
             }
             g_string_append_printf(v, "; vgImageSubData %.1f Mpixels", (syvg_subdata_pixels - lastpx) / 1e6);
+            {   /* texture read-backs (vghost.cpp khrHostSync: a CPU operation on an image the GPU drew into) */
+                extern unsigned long long syvg_texread_pixels;
+                static unsigned long long lastrb;
+                extern unsigned long long syvg_gpu_clear_pixels, syvg_upload_pixels, syvg_texsub_pixels;
+                static unsigned long long lastgc, lastup, lastts;
+                g_string_append_printf(v, "; straight into textures %.1f Mpixels", (syvg_texsub_pixels - lastts) / 1e6);
+                lastts = syvg_texsub_pixels;
+                g_string_append_printf(v, "; texture uploads %.1f Mpixels", (syvg_upload_pixels - lastup) / 1e6);
+                lastup = syvg_upload_pixels;
+                g_string_append_printf(v, "; texture read-back %.1f Mpixels; image clears on the GPU %.1f Mpixels",
+                                       (syvg_texread_pixels - lastrb) / 1e6, (syvg_gpu_clear_pixels - lastgc) / 1e6);
+                lastrb = syvg_texread_pixels;
+                lastgc = syvg_gpu_clear_pixels;
+            }
             extern uint64_t syvg_egl_fn_count[64];
             static uint64_t elast[64];
             g_string_append(v, "; EGL calls (fn:count):");
@@ -2408,6 +2590,15 @@ static void vg_settle(SyborgGlState *s)
 /* the device's GL errors after a batch (or a worker job): logged, the first few */
 static void gl_errors_drain(SyborgGlState *s, size_t total)
 {
+    /* glGetError waits for Mesa's glthread (a sync per batch): drained at most once a second (the device
+       context's errors are only logged; apps' errors are their contexts' own, gles_get_error). 2026-11-28 (glplay
+       on the Pixel 3a): with glthread on, this was the one host-side sync left in every batch */
+    static int64_t last;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    if (now - last < 1000) {
+        return;
+    }
+    last = now;
     gl2_main(s);                        /* the errors below are the device's, not an app's */
     for (GLenum e = glGetError(); e != GL_NO_ERROR; e = glGetError()) {
         if (s->glerrors++ < 8) {   /* black frames otherwise give no clue */
@@ -2428,6 +2619,9 @@ static uint32_t exec_cmds(SyborgGlState *s, size_t total)
 
 static void gl_capture_locked(SyborgGlState *s, const uint32_t *cmd, size_t words)
 {
+    if (gl_journal_init && !gl_journal && !gl_capture) {
+        return;                         /* no journal (SYBORG_GL_JOURNAL unset): no lock per command */
+    }
     qemu_mutex_lock(&s->cap_lock);
     gl_capture_record(s, cmd, words);
     qemu_mutex_unlock(&s->cap_lock);
@@ -2448,8 +2642,11 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
         if (op != SYGL_VG2) {
             vg_settle(s);
         }
-        if ((op < SYGL_GL2 || op > SYGL_GL_TEXIMAGE) && gl_here(s)) {
-            gl2_main(s);                /* after OpenGL ES calls: the device's context again */
+        /* after OpenGL ES calls: the device's context again, for the commands that use it. Not for SYGL_OWNER
+           (no GL; it starts every guest batch): 2026-11-28 (glplay on the Pixel 3a) each batch switched to the
+           device's context and back (two eglMakeCurrent, each a Mesa glthread flush) */
+        if ((op < SYGL_GL2 || op > SYGL_GL_TEXIMAGE) && op != SYGL_OWNER && gl_here(s)) {
+            gl2_main(s);
         }
         switch (op) {
         case SYGL_GL2: if (gles_call(s, 2, a, n)) return i + 1; break;
@@ -2474,6 +2671,11 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
                 tex_into_target(s, a[0], a[2], a[3]);
             }
             break;
+        case SYGL_TEX_SUB:
+            if (n >= 5) {
+                tex_sub(s, a, n);
+            }
+            break;
         case SYGL_TEX_FREE: {
             GlTex *t = find_tex(s, a[0]);
             if (t) { tex_free(s, t); }
@@ -2489,7 +2691,7 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
         }
         case SYGL_VG_CLEAR: if (n >= 3 && vg_clear(s, a, n)) return i + 1; break;
         case SYGL_VG_FILL: s->st_fills++; if (n < 6 || vg_fill(s, a, n)) return i + 1; break;
-        case SYGL_VG_SURF2TEX: if (n >= 2) vg_surf2tex(s, a); break;
+        case SYGL_VG_SURF2TEX: if (n >= 2) vg_surf2tex(s, a, n); break;
         case SYGL_VG_PRESENT:           /* "compose" = guest: refused, eglos copies the frame */
             if (!s->compose_host) return i + 1;
             if (n >= 5 && vg_present(s, a)) return i + 1;
@@ -2543,6 +2745,12 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
             int e;
             size_t back = ow;           /* words written back: a VG call's result is one word (its string:
                                            the length and the bytes) */
+            /* SYBORG_GL_STATS: host time per VG/EGL function (where the server's time goes, 2026-11-28) */
+            static int timed = -1;
+            if (timed < 0) {
+                timed = getenv("SYBORG_GL_STATS") != NULL;
+            }
+            int64_t tfn = timed ? get_clock() : 0;
             if (op == SYGL_VG2) {
                 e = syvg_vg_call(gl_ex->owner, a, n, res, ow);
                 gl_ex->vg_dirty = true;
@@ -2553,6 +2761,10 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
                 }
             } else {
                 e = syvg_egl_call(gl_ex->owner, a, n, res, ow);
+            }
+            if (timed && n >= 1) {
+                syborg_gl_fn_ns[op == SYGL_VG2 ? MIN(a[0] & 0xffff, 127u) : 128 + MIN(a[0] & 0xffff, 63u)] +=
+                    get_clock() - tfn;
             }
             if (e || gmem_rw(s, gl_ex->out, res, back * 4, true)) return i + 1;
             break;
@@ -2598,18 +2810,34 @@ static SyborgGlState *gl_dev;
 int syvg_guest_read(uint32_t va, void *dst, size_t n)
 {
     SyborgGlState *s = gl_dev;
+    if (gl_rp.on) {
+        const void *p = gl_replay_take(va, n);
+        if (!p) {
+            return -1;
+        }
+        memcpy(dst, p, n);
+        return 0;
+    }
     if (!s || !gl_ex->va || gl_ex->host_batch || !gl_cpu()) {
         return -1;
     }
-    return user_rw(va, dst, n, false);
+    int r = user_rw(va, dst, n, false);
+    if (!r) {
+        gl_capture_payload(s, GL_PAY_READ, va, dst, n, false);
+    }
+    return r;
 }
 
 int syvg_guest_write(uint32_t va, const void *src, size_t n)
 {
     SyborgGlState *s = gl_dev;
+    if (gl_rp.on) {
+        return 0;
+    }
     if (!s || !gl_ex->va || gl_ex->host_batch || !gl_cpu()) {
         return -1;
     }
+    gl_capture_payload(s, GL_PAY_WRITE, va, src, n, false);
     return user_rw(va, (void *)src, n, true);
 }
 
@@ -2644,6 +2872,41 @@ uint32_t syborg_gl_exec_host(const uint32_t *cmd, size_t words, void *out, size_
     uint32_t r = exec_cmds(s, words);
     gl_ex = prev;
     return r;
+}
+
+/* glserver --replay (tools/glprobe/): one journalled command again, its reads served from the journal's payload
+   records (`in`, in recorded order) instead of guest memory, its outputs dropped. The command runs with the
+   journalled owner and every right (the recording already passed the checks). Returns exec_cmds' result. */
+uint32_t syborg_gl_replay_cmd(SyborgGlState *s, uint32_t owner, const uint32_t *cmd, size_t words,
+                              const GlReplayIn *in, size_t nin);
+uint32_t syborg_gl_replay_cmd(SyborgGlState *s, uint32_t owner, const uint32_t *cmd, size_t words,
+                              const GlReplayIn *in, size_t nin)
+{
+    if (!gl_init(s)) {
+        return 1;
+    }
+    GlExec e = {
+        .va = 1, .cmd = (uint32_t *)cmd, .cmdcap = words * 4, .len = words * 4,
+        .out = 0x10000, .outlen = 1u << 20, .owner = owner, .auth_owner = owner, .auth_rights = ~0u,
+    };
+    GlExec *prev = gl_ex;
+    gl_ex = &e;
+    gl_rp.on = true;
+    gl_rp.in = in;
+    gl_rp.n = nin;
+    gl_rp.i = 0;
+    uint32_t r = exec_cmds(s, words);       /* each command switches contexts as in a guest kick */
+    gl_rp.on = false;
+    gl_ex = prev;
+    return r;
+}
+
+/* replay counters: recorded reads served, reads the recording did not have */
+void syborg_gl_replay_stats(uint64_t *hits, uint64_t *miss);
+void syborg_gl_replay_stats(uint64_t *hits, uint64_t *miss)
+{
+    *hits = gl_rp.hits;
+    *miss = gl_rp.miss;
 }
 
 static void gl_msaa_check(SyborgGlState *s)

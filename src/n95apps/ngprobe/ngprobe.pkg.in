@@ -1,0 +1,9 @@
+; ngprobe (src/n95apps/ngprobe): window server / screen modes / display control while the N-Gage app starts,
+; report to E:\ngprobe\<n>.txt (+ screen captures)
+&EN
+#{"ngprobe"},(0xE0001DCA),1,0,0
+%{"qembian"}
+:"qembian"
+[0x20022E6D], 0, 0, 0, {"Symbian^3 and later"}
+"@OUT@/ngprobe.exe" - "!:\sys\bin\ngprobe.exe"
+"@OUT@/ngprobe_reg.rsc" - "!:\private\10003a3f\import\apps\ngprobe_reg.rsc"

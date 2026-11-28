@@ -111,6 +111,10 @@ class Launcher
 public:
 	static IMPORT_C TInt Install(MUiHandler& aUiHandler, const TFileName& aFileName,
 		const CInstallPrefs& aInstallPrefs);	// sishelper @16
+	// Uninstalls the package with this UID and all augmentations under it (sishelper @18); the handler's
+	// DisplayUninstallL confirms. Clean removal of the SWI registration and files - what hand-deleting
+	// sisregistry entries cannot do safely.
+	static IMPORT_C TInt Uninstall(MUiHandler& aUiHandler, const TUid& aUid);	// sishelper @18
 	};
 }	// namespace Swi
 

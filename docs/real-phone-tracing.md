@@ -61,8 +61,8 @@ own serial log reports only the known blind spots:
 - deaths before the oracle starts (HALSettings at 0.5 s) and, in qembian, `mc_useragent`'s KERN-EXEC 0
   (killed by the kernel inside an exec call; not reported by the undertaker here, reason not checked);
 - deaths in the few instructions between an undertaker completion and the next logon.
-Notes: the file is open (KErrInUse) until `end`; an EXE built with our `startup.s` gets no static
-constructors (no global TBufs: the first version panicked USER 23).
+Notes: the file is open (KErrInUse) until `end`; an EXE built with our `startup.s` (before 2026-11-24;
+now the clang twins only) got no static constructors (no global TBufs: the first version panicked USER 23).
 
 Next (owner runs it on the phone): `tools/oracle.py compare build/evidence/oracle/boot.log <qembian
 serial.log>`, then stage 2 (ISI over USB) or more keys/records in stage 1 (window groups once the window

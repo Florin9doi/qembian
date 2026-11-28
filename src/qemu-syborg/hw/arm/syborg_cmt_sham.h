@@ -9,7 +9,9 @@
  *   +0x14         byte count: bytes hashed before this block (the driver keeps it; used for the final padding)
  *   +0x18         control: bit 0 output ready (read), bit 1 input ready (read), bit 2 algorithm (1 SHA-1,
  *                 0 MD5), bit 3 first block (start from the algorithm's constants, not A..E), bit 4 close (pad
- *                 and finish the hash), bits 5.. block length in bytes (64 for a full block)
+ *                 and finish the hash), bits 5.. length in bytes: <= 64 = this block (the N95's MCUSW writes
+ *                 the control word per block); > 64 = the whole message, its 64-byte blocks follow one after
+ *                 the other with no further control writes (the N8's RAP3NAND)
  *   +0x1c..+0x58  data in: 16 words, the block's bytes in memory order (little-endian words)
  *   +0x5c         revision (reads 0x10 [I]); +0x60 mask/sysconfig (kept; bit 1 soft reset); +0x64 sysstatus: bit 0
  *                 reset done (FUN_f012f156 writes +0x60, then waits for it [V])
@@ -27,8 +29,9 @@
 
 typedef struct {
     uint32_t digest[5], count, ctrl, din[16], mask;
-    unsigned words;             /* data words written since the control write */
+    unsigned words;             /* data words written since the control write (or the last streamed block) */
     bool pending, ready;
+    uint32_t total, done;       /* streaming: the message length from the control word (> 64), bytes hashed */
 } CmtSham;
 
 #define SHAM_CTRL_OUT_READY 0x01u
@@ -108,7 +111,7 @@ static void sham_md5_block(uint32_t h[4], const uint8_t *p)
 static void sham_process(CmtSham *s)
 {
     bool sha1 = s->ctrl & SHAM_CTRL_SHA1;
-    unsigned len = (s->ctrl >> 5) & 0x7f;
+    unsigned len = s->total > 64 ? (s->total - s->done > 64 ? 64 : s->total - s->done) : (s->ctrl >> 5) & 0x7f;
     uint8_t buf[128];
     if (len > 64) {
         len = 64;
@@ -117,12 +120,17 @@ static void sham_process(CmtSham *s)
         buf[4 * i] = s->din[i]; buf[4 * i + 1] = s->din[i] >> 8;
         buf[4 * i + 2] = s->din[i] >> 16; buf[4 * i + 3] = s->din[i] >> 24;
     }
-    if (s->ctrl & SHAM_CTRL_FIRST) {
+    bool streaming = s->total > 64;
+    bool last = !streaming || s->done + len >= s->total;
+    if ((s->ctrl & SHAM_CTRL_FIRST) && (!streaming || s->done == 0)) {
         static const uint32_t iv[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
         memcpy(s->digest, iv, sizeof(iv));
     }
+    if (streaming) {
+        s->count = s->done;             /* the padding counts every byte of the message */
+    }
     unsigned nblocks = 1;
-    if (s->ctrl & SHAM_CTRL_CLOSE) {    /* pad: 0x80, zeros, the message length in bits (SHA-1 BE, MD5 LE) */
+    if ((s->ctrl & SHAM_CTRL_CLOSE) && last) {    /* pad: 0x80, zeros, the message length in bits (SHA-1 BE, MD5 LE) */
         uint64_t bits = ((uint64_t)s->count + len) * 8;
         memset(buf + len, 0, sizeof(buf) - len);
         buf[len] = 0x80;
@@ -141,13 +149,19 @@ static void sham_process(CmtSham *s)
             sham_md5_block(s->digest, buf + 64 * b);
         }
     }
+    if (streaming && !last) {           /* more blocks to come: input ready again, output not yet */
+        s->done += len;
+        s->words = 0;
+        memset(s->din, 0, sizeof(s->din));
+        return;
+    }
     s->pending = false;
     s->ready = true;
 }
 
 static inline unsigned sham_words_needed(const CmtSham *s)
 {
-    unsigned len = (s->ctrl >> 5) & 0x7f;
+    unsigned len = s->total > 64 ? (s->total - s->done > 64 ? 64 : s->total - s->done) : (s->ctrl >> 5) & 0x7f;
     return (len > 64 ? 64 : len + 3) / 4;
 }
 
@@ -189,6 +203,9 @@ static void sham_write(CmtSham *s, unsigned off, uint32_t v)
         }
     } else if (off == 0x18) {
         s->ctrl = v & ~(SHAM_CTRL_OUT_READY | SHAM_CTRL_IN_READY);
+        s->total = v >> 5;              /* > 64: one control write for the whole message, then 64-byte blocks
+                                           (the N8's RAP3NAND, 0x10016d94); <= 64: one block (the N95) */
+        s->done = 0;
         s->words = 0;
         s->pending = true;
         s->ready = false;

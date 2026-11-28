@@ -1,0 +1,13 @@
+qembian: Image::ownsData(): the RI allocated (and zeroed) the pixels itself (vghost.cpp: a pristine image needs
+no upload before it becomes a render target).
+
+--- a/riImage.h	2026-11-28 01:56:24.565434364 +0100
++++ b/riImage.h	2026-11-28 01:56:24.585885025 +0100
+@@ -226,6 +226,7 @@
+ 	int					getHeight() const					{ return m_height; }
+ 	int					getStride() const					{ return m_stride; }
+ 	Image*				getParent() const					{ return m_parent; }
++	bool				ownsData() const					{ return m_ownsData; }	//qembian: allocated (and zeroed) by the RI itself
+ 	//qembian: pixels changed -> the host texture (src/khr/hostgl.cpp) is uploaded again
+ 	void				touched()							{ Image* r = this; while(r->m_parent) r = r->m_parent; r->m_gen++; }
+ 	unsigned int		generation() const					{ const Image* r = this; while(r->m_parent) r = r->m_parent; return r->m_gen; }

@@ -176,9 +176,52 @@ extern "C" void syvg_reset(void)
 
 /* ---- guest memory: an input copied in, or room for an output written back; NULL stays NULL. `back`: bytes
    of the span before the pointer (an image with a negative stride: its later rows lie below the pointer) */
+/* big GuestBuf storage reused across calls (the server is single-threaded): musl's malloc maps a large block and unmaps
+   it on free, so every multi-MB image call faulted in and zeroed fresh pages (Pixel 3a 2026-11-28: ~8% of the GL
+   server's CPU in page faults and page clearing). A few slots, because one call may hold several buffers. */
+enum { KBigMin = 64 * 1024, KBigSlots = 4 };
+static struct { uint8_t *p; size_t cap; bool busy; } gBig[KBigSlots];
+static uint8_t *bigTake(size_t n)
+{
+	int fr = -1;
+	for (int i = 0; i < KBigSlots; i++) {
+		if (gBig[i].busy)
+			continue;
+		if (gBig[i].cap >= n) {
+			gBig[i].busy = true;
+			return gBig[i].p;
+		}
+		if (fr < 0)
+			fr = i;
+	}
+	if (fr < 0)
+		return NULL;
+	uint8_t *q = (uint8_t *)realloc(gBig[fr].p, n);
+	if (!q)
+		return NULL;
+	gBig[fr].p = q;
+	gBig[fr].cap = n;
+	gBig[fr].busy = true;
+	return q;
+}
+static bool bigGive(uint8_t *p)
+{
+	for (int i = 0; i < KBigSlots; i++)
+		if (gBig[i].busy && gBig[i].p == p) {
+			gBig[i].busy = false;
+			return true;
+		}
+	return false;
+}
+
 class GuestBuf {
 public:
-	GuestBuf(uint32_t va, size_t bytes, bool in, size_t back = 0) : iVa(va), iBack(back), iOk(true), iData(NULL), iLen(0)
+	/* In: copied in. Out: an image output, read first (the bytes between its rows must survive the write-back).
+	   OutNoRead: any other output: not read (each read was a guest-memory round trip: 2026-11-28, Pixel 3a,
+	   vgGetMatrix/vgGet*fv); filled with a sentinel and only the words the call changed are written back, so a
+	   call the RI refuses still leaves guest memory as it was. tests/syvg_guestbuf_test.py */
+	enum Mode { Out = 0, In = 1, OutNoRead = 2 };
+	GuestBuf(uint32_t va, size_t bytes, int mode, size_t back = 0) : iVa(va), iBack(back), iOk(true), iData(NULL), iLen(0), iSentinel(false)
 	{
 		if (!va)
 			return;
@@ -188,28 +231,62 @@ public:
 		}
 		/* review M4: no throwing allocation (built with -fno-exceptions, a failed resize aborts QEMU) */
 		iLen = bytes ? bytes : 1;
-		iData = (uint8_t *)malloc(iLen);
+		iData = iLen >= KBigMin ? bigTake(iLen) : NULL;
+		if (!iData)
+			iData = (uint8_t *)malloc(iLen);
 		if (!iData) {
 			iOk = false;
 			iLen = 0;
 			return;
 		}
-		(void)in;               /* outputs are read too: the write-back must keep the bytes between image rows */
+		if (mode == OutNoRead && !back && !(bytes & 3)) {
+			for (size_t k = 0; k < iLen / 4; k++)
+				((uint32_t *)iData)[k] = Sentinel;
+			iSentinel = true;
+			return;
+		}
 		if (bytes && syvg_guest_read(va - back, iData, bytes))
 			iOk = false;
 	}
-	~GuestBuf() { free(iData); }
+	~GuestBuf()
+	{
+		if (iData && !bigGive(iData))
+			free(iData);
+	}
 	GuestBuf(const GuestBuf &) = delete;
 	GuestBuf &operator=(const GuestBuf &) = delete;
 	bool ok() const { return iOk; }
 	void *host() { return iVa && iData ? iData + iBack : NULL; }
-	bool writeBack() { return !iVa || !iData || !syvg_guest_write(iVa - iBack, iData, iLen); }
+	bool writeBack()
+	{
+		if (!iVa || !iData)
+			return true;
+		if (!iSentinel)
+			return !syvg_guest_write(iVa - iBack, iData, iLen);
+		const uint32_t *w = (const uint32_t *)iData;
+		size_t n = iLen / 4;
+		for (size_t k = 0; k < n; ) {           /* each run of changed words */
+			if (w[k] == Sentinel) {
+				k++;
+				continue;
+			}
+			size_t e = k;
+			while (e < n && w[e] != Sentinel)
+				e++;
+			if (syvg_guest_write(iVa + k * 4, w + k, (e - k) * 4))
+				return false;
+			k = e;
+		}
+		return true;
+	}
+	static const uint32_t Sentinel = 0x7fc0bad5u;   /* a NaN pattern no getter returns */
 private:
 	uint32_t iVa;
 	size_t iBack;
 	bool iOk;
 	uint8_t *iData;
 	size_t iLen;
+	bool iSentinel;
 };
 
 /* an image span: h rows of w pixels in `format`, `stride` bytes apart. VG allows a negative stride: row 0

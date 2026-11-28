@@ -1,0 +1,23 @@
+psci: a board hook for SMC (the N8 boot ROM's secure calls; docs/research/n8-usb-flash.md)
+
+--- a/target/arm/tcg/psci.c	2026-11-26 13:55:23.307850879 +0100
++++ b/target/arm/tcg/psci.c	2026-11-26 13:55:23.327873295 +0100
+@@ -55,8 +55,18 @@
+     return true;
+ }
+ 
++/*
++ * qembian: a board can serve SMC itself when its CPU's psci-conduit is SMC (the Nokia N8 boot ROM's secure calls,
++ * hw/arm/syborg_cmt_usbrom.h): true = handled (registers set, execution goes on after the SMC).
++ */
++bool (*arm_smc_board_hook)(ARMCPU *cpu);
++
+ void arm_handle_psci_call(ARMCPU *cpu)
+ {
++    if (arm_smc_board_hook && arm_smc_board_hook(cpu)) {
++        return;
++    }
++
+     /*
+      * This function partially implements the logic for dispatching Power State
+      * Coordination Interface (PSCI) calls (as described in ARM DEN 0022D.b),

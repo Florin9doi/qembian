@@ -11,8 +11,9 @@ object Native {
     /** Starts QEMU on its own thread with these arguments (argv[1..]); once per process. */
     @JvmStatic external fun start(args: Array<String>)
 
-    /** A touch on the picture: x, y in 0..0x7fff of the phone's screen. */
-    @JvmStatic external fun touch(id: Int, x: Int, y: Int, down: Boolean)
+    /** A finger on the picture: id = the finger (0 = the first, the phone's pointer number), x, y in 0..0x7fff of
+     *  the phone's screen, state 1 down, 0 up, 2 cancelled (the gesture was taken away). */
+    @JvmStatic external fun touch(id: Int, x: Int, y: Int, state: Int)
 
     /** A phone key by its QEMU key code name (the bundle's key list: "f8", "f2", ...). */
     @JvmStatic external fun key(qcode: String, down: Boolean)

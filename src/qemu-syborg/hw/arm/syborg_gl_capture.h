@@ -1,11 +1,16 @@
 /* Lossless transport journal. Included after syborg_gl2.h. Not a driver-state snapshot.
  * File: SYGLCAP1, then LE {owner, command_words}, followed by the original command.
  * Synthetic op 0xfffffff0 marks capture start; 0xfffffff1 marks each target present.
+ * With SYBORG_GL_JOURNAL_PAYLOADS=1 (2: also window-surface pixels) each command is followed by its payloads:
+ * 0xfffffff2 {va, bytes, data} for every read of the caller's memory and 0xfffffff3 {va, bytes, data} for every
+ * write (results, names), in the order the host made them: glserver --replay runs such a journal again.
+ * SYBORG_GL_JOURNAL_LIMIT_MB: the journal's size limit (default 2048).
  * Journalling must start before the first command; a failed/oversize journal is never captured.
  */
-#define GL_CAPTURE_LIMIT (2ULL << 30)
+static uint64_t gl_capture_limit = 2ULL << 30;
 static FILE *gl_journal, *gl_capture;
 static bool gl_journal_init, gl_journal_bad;
+static int gl_journal_payloads;         /* SYBORG_GL_JOURNAL_PAYLOADS: 0 none, 1 reads and writes, 2 also pixels */
 static uint64_t gl_journal_bytes;
 static uint32_t gl_last_owner, gl_last_surf, gl_capture_owner, gl_capture_surf;
 static unsigned gl_capture_frames;
@@ -31,6 +36,11 @@ static void gl_capture_record(SyborgGlState *s, const uint32_t *cmd, size_t word
     if (!gl_journal_init) {
         const char *path = getenv("SYBORG_GL_JOURNAL");
         gl_journal_init = true;
+        const char *pay = getenv("SYBORG_GL_JOURNAL_PAYLOADS"), *lim = getenv("SYBORG_GL_JOURNAL_LIMIT_MB");
+        gl_journal_payloads = pay ? atoi(pay) : 0;
+        if (lim && atoll(lim) > 0) {
+            gl_capture_limit = (uint64_t)atoll(lim) << 20;
+        }
         if (path && *path) {
             gl_journal = fopen(path, "w+b");
             if (!gl_journal || fwrite("SYGLCAP1", 8, 1, gl_journal) != 1) gl_journal_bad = true;
@@ -44,9 +54,9 @@ static void gl_capture_record(SyborgGlState *s, const uint32_t *cmd, size_t word
     }
     if (gl_journal && !gl_journal_bad) {
         gl_journal_bytes += 8 + words * 4;
-        if (gl_journal_bytes > GL_CAPTURE_LIMIT || !gl_capture_write(gl_journal, gl_ex->owner, cmd, words)) {
+        if (gl_journal_bytes > gl_capture_limit || !gl_capture_write(gl_journal, gl_ex->owner, cmd, words)) {
             gl_journal_bad = true;
-            warn_report("syborg-gl: capture journal failed or exceeded 2 GiB; restart to capture");
+            warn_report("syborg-gl: capture journal failed or exceeded its limit; restart to capture");
         }
     }
     if (!gl_capture) return;
@@ -62,6 +72,38 @@ static void gl_capture_record(SyborgGlState *s, const uint32_t *cmd, size_t word
         gl_capture = NULL;
         if (!ok) { gl_capture_frames = 0; warn_report("syborg-gl: capture write failed"); }
     }
+}
+
+/* one payload record: {owner, words} {tag, words, va, bytes} data, padded to words */
+static bool gl_capture_write_payload(FILE *f, uint32_t owner, uint32_t tag, uint32_t va, const void *p, size_t n)
+{
+    uint32_t words = 4 + (uint32_t)((n + 3) / 4);
+    uint32_t h[6] = { cpu_to_le32(owner), cpu_to_le32(words), cpu_to_le32(tag), cpu_to_le32(words),
+                      cpu_to_le32(va), cpu_to_le32((uint32_t)n) };
+    static const uint8_t zero[4];
+    return fwrite(h, sizeof(h), 1, f) == 1 && (!n || fwrite(p, n, 1, f) == 1) &&
+           (!(n & 3) || fwrite(zero, 4 - (n & 3), 1, f) == 1);
+}
+
+static void gl_capture_payload(SyborgGlState *s, uint32_t tag, uint32_t va, const void *p, size_t n, bool pixels)
+{
+    if (!gl_journal || gl_journal_bad || gl_journal_payloads < (pixels ? 2 : 1) || (n && !p) ||
+        n > (64u << 20)) {
+        return;
+    }
+    qemu_mutex_lock(&s->cap_lock);
+    uint32_t owner = gl_ex ? gl_ex->owner : 0;
+    gl_journal_bytes += 24 + ((n + 3) & ~(size_t)3);
+    if (gl_journal_bytes > gl_capture_limit || !gl_capture_write_payload(gl_journal, owner, tag, va, p, n)) {
+        gl_journal_bad = true;
+        warn_report("syborg-gl: capture journal failed or exceeded its limit; restart to capture");
+    } else if (gl_capture && !gl_capture_write_payload(gl_capture, owner, tag, va, p, n)) {
+        fclose(gl_capture);
+        gl_capture = NULL;
+        gl_capture_frames = 0;
+        warn_report("syborg-gl: capture write failed");
+    }
+    qemu_mutex_unlock(&s->cap_lock);
 }
 
 static char *gl_capture_status(Object *o, Error **errp)

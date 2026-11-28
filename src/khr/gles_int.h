@@ -36,6 +36,41 @@ void khr_gl_done(void);
 const char* khr_gl_string(const unsigned* aOut);
 /* glMapBufferOES / glUnmapBufferOES: memory for the mapping is the guest's to give (unlocks) */
 unsigned khr_gl_map(int aOp, int aFn, unsigned* aArgs, int aMap);
+/* an inlined input array (tools/gen-gles.py inline_size): aBytes from aFrom into the call's words */
+#define KHR_GL_INLINE SYGL_GL_INLINE
+#define KHR_GL_INLINE_MAX SYGL_GL_INLINE_MAX
+void khr_gl_copy(unsigned* aTo, const void* aFrom, int aBytes);
+/* the guest's OpenGL ES 2 array state and draws that do not wait (gles_arrays.c) */
+void khr_arr_current(unsigned aCtx);
+void khr_arr_forget(unsigned aCtx);
+void khr_arr_glBindBuffer(GLenum target, GLuint buffer);
+void khr_arr_glDeleteBuffers(GLsizei n, const GLuint* buffers);
+void khr_arr_glVertexAttribPointer(GLuint indx, GLint size, GLenum type, GLboolean normalized, GLsizei stride,
+                                   const void* ptr);
+void khr_arr_glEnableVertexAttribArray(GLuint index);
+void khr_arr_glDisableVertexAttribArray(GLuint index);
+int khr_arr_glDrawArrays(GLenum mode, GLint first, GLsizei count);
+int khr_arr_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices);
+void khr_arr1_glVertexPointer(GLint size, GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glColorPointer(GLint size, GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glNormalPointer(GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glPointSizePointerOES(GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glMatrixIndexPointerOES(GLint size, GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glWeightPointerOES(GLint size, GLenum type, GLsizei stride, const void* ptr);
+void khr_arr1_glClientActiveTexture(GLenum texture);
+void khr_arr1_glEnableClientState(GLenum array);
+void khr_arr1_glDisableClientState(GLenum array);
+void khr_arr1_glBindBuffer(GLenum target, GLuint buffer);
+void khr_arr1_glDeleteBuffers(GLsizei n, const GLuint* buffers);
+int khr_arr1_glDrawArrays(GLenum mode, GLint first, GLsizei count);
+int khr_arr1_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices);
+unsigned khr_arr_ctx(void);
+/* glGetUniformLocation / glGetAttribLocation answered in the guest (gles_query.c) */
+int khr_q_loc_get(int aKind, GLuint aProgram, const char* aName, int* aValue);
+void khr_q_loc_put(int aKind, GLuint aProgram, const char* aName, int aValue);
+void khr_q_program_changed(GLuint aProgram);
+void khr_q_forget_ctx(unsigned aCtx);
 static inline unsigned khr_gl_f2u(float f) { union { float f; unsigned u; } v; v.f = f; return v.u; }
 
 /* the transport (hostgl.cpp) and guest services (eglos.cpp) */
@@ -45,7 +80,10 @@ int khr_host_on(void);
 unsigned* khr_emit(int aOp, int aArgs);
 int khr_flush(int aOutBytes);
 const unsigned* khr_out(void);
-unsigned khr_thread_id(void);
+unsigned khr_thread_id(void);			/* cached per thread register (gles.c) */
+unsigned khr_thread_id_exec(void);		/* RThread().Id() (eglos.cpp) */
+void khr_thread_refresh(void);
+int khr_atomic_add(volatile int* aP, int aDelta);	/* the new value; no CP15 barrier (gles.c) */
 void* khr_alloc(int aBytes);
 void khr_free(void* aPtr);
 void* khr_big_alloc(int aBytes);

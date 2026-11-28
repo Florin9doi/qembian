@@ -1,0 +1,15 @@
+# Nokia 6600 (NHL-10), nos=real: the DSP stand-in's replies (src/qemu-ngage/hw/arm/ngage_dsp.c, H-nos-dsp).
+# Frames: RECV SEND RES OBJR OBJS PAYLOAD (hex, no media byte, no length); the DSP is device 0x7C, the MCU 0x00.
+#   boot FRAME                    sent when the NOS starts the DSP (0x500 to 0x0C14B004)
+#   on PREFIX : FRAME [; FRAME]   answers an MCU-to-DSP frame starting with PREFIX (".." any byte, TT = its
+#                                 transaction id in a reply)
+# First probe [I]: one frame from the DSP so the router marks device 0x7C present (the MTC server's start-up
+# supervision waits for it); resource 0xDC (handled by the PN task), message 0x01, as the router's own
+# device-up indication.
+boot 00 7c dc 00 00  00 01 7c 00 00
+# Requests to the DSP's resource 0xF2 seen at start-up [V frames]; replies: id + 1, same transaction, status 0 [I]
+on 7c 00 f2 00 24 .. 0a : 00 7c f2 24 00 TT 0b 00 00
+# 0x03 from object 0x36 (EKIF) = GSM_DSP_RTC_CALIBRATION_REQ, its reply 0x04 = ..._RESP [V: EKIF's handler reads it]:
+# status 0, then a 32-bit big-endian count the NOS checks against its reference clock x 65536 / 32768 +-150 ppm
+# (0x52a3c7f8; 13 MHz for system type 1, 0x5289d0d8): 26000000 = 0x018CBA80 [V check, I units]
+on 7c 00 f2 01 36 .. 03 : 00 7c f2 36 01 TT 04 00 01 8c ba 80

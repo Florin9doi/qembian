@@ -1,0 +1,35 @@
+# The Belle FP2 RAPUYAMA phones' ISASW (701 RM-774, 808 RM-807) on its own CPU, as n8-isasw.map runs the N8's: their
+# images laid out by tools/cmt/n8img.py --device ID --out build/cmt-ID, the boot chain snapshot by
+# tools/cmt/n8snap.sh build/cmt-ID belle-cmt.map; run through the phone's own map (701-isasw.map, 808-isasw.map: the
+# patch that differs by build) with probe.py --map-dir build/n8-cmt=build/cmt-ID.
+
+include n8-hw.map
+
+load 0x10000000 build/n8-cmt/snap/sdram_10000000.bin
+load 0x11400000 build/n8-cmt/snap/sdram_11400000.bin
+load 0x1fff0000 build/n8-cmt/snap/sdram_1fff0000.bin
+load 0x30000000 build/n8-cmt/snap/sram_30000000.bin
+
+# Their ISASW is linked one MB below the N8's [V: 701 scatter-load table at 0xc65e8480: 0xcf0 bytes from 0xc6201128 to
+# 0xc60f0000, RW 0x7378 bytes at 0xc6808000, zero-init 0xd78f0 at 0xc680f378; the code at VA 0xc6200400 = the image's
+# inflated offset 0]: the image at VA 0xc6200000 (record), entry 0xc6201000; the peripheral window ends below it.
+# One contiguous block up to the trace window, as the N8's (0xc6300000.. = 0x10480000.., data at 0xc6800000 =
+# 0x10980000): here 0xc6200000.. = 0x10480000.., the data at 0xc6800000 = 0x10a80000 [I: the host's real layout].
+# Bugs fixed: under the N8's page table (image at 0xc6300000) a data abort at once (dfar 0x75657571, text); with the
+# data block at 0x10980000 a write to the unmapped 0xc6702020
+ram 0x200f0000 0x00010000 cmt.isram
+section 0xc6000000 0x20000000 0x00200000
+section 0xc6200000 0x10480000 0x00d00000
+section 0xc6070000 0xfffd0000 0x0002f000
+section 0xc6f00000 0x40100000 0x00100000
+section 0x10000000 0x10000000 0x10000000
+section 0x20000000 0x20000000 0x01000000
+section 0x30000000 0x30000000 0x00100000
+section 0x40000000 0x40000000 0x00200000
+section 0x09000000 0x09000000 0x00100000
+section 0x00000000 0x00000000 0x00100000
+
+load 0x1fd00000 build/n8-cmt/n8host.bin
+start 0x1ff00000 0xc6201000 0xc6effff0 0 0 0x1ffff000 0
+
+include isasw-common.map

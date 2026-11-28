@@ -11,6 +11,8 @@ Which phone: --instance NAME (a device instance, tools/instance.py: build/instan
   sydb start [--seed DIR] [--fresh] [--gui] [--modem table|real] [--rom ROM] [--audio wav|host|DRIVER] [--paused | --catch-panics]
                                               boot a session, wait for idle
   sydb stop | status | wait idle|agent|REGEX [--timeout S]
+  sydb power [on]                    the phone's power (on / off: a switch-off keeps the session, the machine
+                                     stopped); "on" switches a switched-off phone on (real modem restarted)
   sydb install | uninstall           agent on/off C: incl. its Starter startup-list record (session stopped)
   sydb ls PATH | push LOCAL REMOTE | pull REMOTE LOCAL | rm PATH | mkdir PATH
   sydb run PATH [ARGS...] [--wait S] | rerun LOCAL.exe [ARGS...] [--wait S] | kill PID|NAME
@@ -1010,6 +1012,10 @@ def main():
         print('tap %d,%d (%d ms)' % (x.x, x.y, x.ms))
     elif cmd in ('pause', 'resume'):
         out(c.call({'op': 'vm', 'sub': cmd}))
+    elif cmd == 'power':
+        if rest[:1] not in ([], ['on'], ['status']):
+            die('sydb power [on|status]')
+        out(c.call({'op': 'power', 'sub': (rest or ['status'])[0]}, timeout=60), lambda r: print(r['power']))
     elif cmd == 'qmp':
         out(c.call({'op': 'qmp', 'cmd': rest[0], 'args': json.loads(rest[1]) if len(rest) > 1 else {}}),
             lambda r: print(json.dumps(r.get('return'))))

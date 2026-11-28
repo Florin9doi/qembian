@@ -10,7 +10,9 @@
  * Each REQ is "RES,ID,DATA..." in hex (e.g. "17,0A,03,00"); it is sent with tid 0x42 on ISC channel 7. Every
  * delivered frame is printed as "RES ID TID DATA.." (hex, data = the bytes after the message id).
  * Link mode (CONFIG contains "harness.link=1"): requests go out through the link (printed "LINK <hex message>"),
- * "<HEX" delivers a whole PhoNet message from the modem (sybmodem_link_receive), "S,RES,ID" subscribes channel 7.
+ * "<HEX" delivers a whole PhoNet message from the modem (sybmodem_link_receive), "<<FILE" one read from a file (raw
+ * bytes, up to MODEM_LINK_MAX: a PC's 64 KB flash blocks), "S,RES,ID" subscribes channel 7,
+ * "+RES,RES" says the current channel object serves those resources (TX_SERVE).
  * "@H,N" opens channel object handle H on ISC channel N and makes it the current one (requests and "S" after it);
  * with "harness.showch=1" in CONFIG every delivered frame starts with "hH " (the handle it went to).
  *
@@ -39,7 +41,7 @@ static void h_irq(void *c, int p, int l) {}
 static void h_mod(void *c, SybModemTimer *t, int ms) {}
 static void h_del(void *c, SybModemTimer *t) {}
 static void h_err(void *c, const char *t) { fprintf(stderr, "guest error: %s", t); }
-static void h_power(void *c, int w) {}
+static void h_power(void *c, int w) { printf("POWER %d\n", w); }
 static bool h_net_present(void *c) { return false; }
 static void h_net_send(void *c, const uint8_t *f, size_t n) {}
 static void h_net_flush(void *c) {}
@@ -55,6 +57,21 @@ static void h_link(void *c, const uint8_t *m, size_t n)
         printf(" %02X", m[i]);
     }
     printf("\n");
+}
+
+static void h_ape(void *c, char kind, uint64_t off, const uint8_t *d, size_t n)
+{
+    if (kind == 'N') {
+        printf("APE N %.*s\n", (int)n, (const char *)d);
+    } else {
+        printf("APE %c %llx %zx%s", kind, (unsigned long long)off, n, kind == 'W' ? ":" : "\n");
+        for (size_t i = 0; kind == 'W' && i < n && i < 8; i++) {
+            printf(" %02X", d[i]);
+        }
+        if (kind == 'W') {
+            printf("\n");
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -73,6 +90,7 @@ int main(int argc, char **argv)
     bool link = strstr(argv[1], "harness.link=1") != NULL;
     if (link) {
         host.link_send = h_link;
+        host.ape_flash = h_ape;     /* the application side's flash in flash mode: printed "APE E/W/N ..." */
     }
     sybmodem_init(&s, &host, NULL, argv[1]);
     sybmodem_reset(&s);
@@ -96,7 +114,7 @@ int main(int argc, char **argv)
     modem_chan(&s, ch)->link_key = ch;
     bool showch = strstr(argv[1], "harness.showch=1") != NULL;
     for (int a = 4; a < argc; a++) {
-        uint8_t m[256] = { 0 };
+        uint8_t m[4096] = { 0 };
         if (argv[a][0] == '@') {        /* open another channel object, as TX_OPEN does */
             char *p = argv[a] + 1;
             unsigned h = strtoul(p, &p, 16), num = strtoul(p + (*p == ','), NULL, 16);
@@ -105,6 +123,32 @@ int main(int argc, char **argv)
             s.chan_key[0][num & 0xff] = ch;
             modem_chan(&s, ch)->link_key = ch;
             continue;
+        }
+        if (argv[a][0] == '+') {        /* the current channel object serves these resources (TX_SERVE) */
+            ModemPort *tp = &s.port[0];
+            unsigned n = 0;
+            for (char *p = argv[a] + 1; *p && n < sizeof(tp->tx);) {
+                tp->tx[n++] = (uint8_t)strtoul(p, &p, 16);
+                while (*p == ',') {
+                    p++;
+                }
+            }
+            tp->tx_channel = ch & 0xffff;
+            tp->tx_len = n;
+            modem_tx(&s, 0, TX_SERVE);
+            continue;
+        }
+        if (argv[a][0] == '<' && argv[a][1] == '<') {    /* link mode: a whole message from a file */
+            static uint8_t big[MODEM_LINK_MAX + 1];
+            FILE *f = fopen(argv[a] + 2, "rb");
+            if (!f) {
+                perror(argv[a] + 2);
+                return 2;
+            }
+            size_t n = fread(big, 1, sizeof(big), f);
+            fclose(f);
+            sybmodem_link_receive(&s, big, n);
+            goto drain;
         }
         if (argv[a][0] == '<' || argv[a][0] == 'S') {    /* link mode: from the modem / a subscription */
             unsigned n = 0;

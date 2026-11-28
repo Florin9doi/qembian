@@ -107,6 +107,16 @@ gpu = "powervr-mbx"                        # replaced by sygl (H-gles-trampoline
 [modem_cpu]
 machine = "n95-cmt"
 map = "tools/cmt/n95-cmt.map"
+# the root key hash fused in the modem chip's OTP: SHA-1 of KEYS key 0 (the boot chain's root key), first 16 bytes;
+# picks the C0R's signed variant of each partition (one per root key) and is the boot ROM stand-in's OTP value.
+# RM-320 production key [V: the phone's 6F/84 answer, the C0R's records]; docs/research/n95-cmt-pc-port.md "Step 5"
+root_key_hash = "caeebb65d3c48e6dc73b49dc5063a2ee"
+# the product code (sales package) the modem's 6F/84 reports; per phone it lives in the CCC area, not in flash files
+# (docs/hacks.md H-cmt-ms-info) [V: RM-320 capture]
+product_code = "0550348C"
+# the application CPU's root key hash (its own chain: APE KEYS, X-LOADER, ...), reported by its update server in
+# flash mode (0x21/84 type 1) [V: RM-320 capture; one of the C0R's two APE variants]
+ape_root_key_hash = "ba8710a7e1cd5a2909b9a875db27aa24"
 
 # ---------------------------------------------------------------------------------------------
 # Guest side: what is built per device.
@@ -149,7 +159,9 @@ options = { ISC_CHANNEL_BASE = 32, ISC_LDD_NAME = "NokiaISCDriverExtension" }
 name = "custom"
 kind = "ldd"
 family = "nokia-bb5"
-role = "startup mode (controls 32/2/1 -> 0 = normal)"
+role = "startup mode (controls 32/2/1 -> 0 = normal); flash chip list (control 1024) for EInfoServer"
+# control 1024 entries, 8 bytes each in hex: Samsung (0xEC) device 0x40 [V: RM-320 capture 6F/21; layout I]
+config = { flash = "ec00400000000000" }
 
 [[standins]]
 name = "sosadlserver"

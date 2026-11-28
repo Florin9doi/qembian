@@ -296,6 +296,24 @@ night (docs/research/n95-isi-encoders.md 6, 12):
 - Host tests after the seeds and smoke runs: `tests/isi_replies_test.py` (22), `tests/modem_unit_test.py` (33),
   `tests/iscpeer_overflow_test.py` (5) OK; `tools/isi.py lint` ok. No open items left from this change.
 
+## Flasher test bench on the N95's modem (owner, 2026-11-25)
+
+Test the owner's BB5 flasher (`~/work/nokia_flash`) against the emulated N95 8GB's own modem
+firmware. Plan, status and results: docs/research/n95-cmt-pc-port.md.
+1. Done 2026-11-25: PC port (PhoNet device 0x10 on `<session>/pc.sock`, `tools/cmt/pcport.py`, the flasher's
+   `NOKIA_FLASH_QEMU` transport); `nokia_flash info` works; the RM-320 capture's normal-mode requests: 27 answers
+   byte-identical, 22 same message with per-phone data missing, none missing. Tests: tests/pcport_test.py.
+2. Next: reboot to flash mode (ADL 6F/01 is not answered yet; what REBOOT 04 00 does; NOLO -> UPDAPP), then a
+   modem-side flash cycle into our NOR, then real signature checks in the boot-ROM stand-ins (all but the root
+   signature: the root key is not available), then interrupted-flash scenarios (simulated cable pull after step N:
+   modem side booted for real, application side judged from its loader partitions).
+
+## N8 flasher (owner, 2026-11-26): done
+
+The owner's `nokia_flash n8` flashed their real N8 (Reborn CFW, from normal mode, Phoenix's message sequence incl.
+bulk mode and test mode -> normal). The emulator bench runs the same binary (tests/n8_usbflash_test.py). Details and
+open points: docs/research/n8-usb-flash.md, nokia_flash/docs/n8.md.
+
 ## Check later: display panel model (d_display.panel) on the phones not yet confirmed
 
 2026-11-13: the display stand-in can keep a panel buffer filled only by WSERV's posted updates (ctl 9/8), as the

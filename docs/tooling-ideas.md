@@ -219,3 +219,43 @@ no kernel change. Record/replay (3) is still open.
   s. 3), and a `p910i-gsm:` log reader that lists UNANSWERED requests per run.
 - **Leave finder:** a one-shot "who left with code N" (the CPU-state trace on User::Leave's first block, filtered
   and symbolised) instead of grepping qemu.log by hand.
+
+## sydb sis uninstall UID (agent app removal)
+- Gap: `sydb sis` installs but cannot uninstall; removing a game/app means hand-deleting sisregistry files, which leaves a half-registered state (hit during N-Gage ONE reinstall: stale `sisregistry/2000afbf` -> Error -1, then -11).
+- Fix: a `sisuninstall.exe` devagent helper doing silent SWI uninstall by UID (mirror sisinst.cpp: `Swi::RSWInstSilentLauncher::SilentUninstall(TUid)` or `Launcher::Uninstall`), plus `sydb sis uninstall UID`.
+- Noted 2026-11-24.
+
+## N-Gage 2.0 game install Error -1 (emulator-side, open)
+- `.n-gage` game install via the Games app fails with Error -1 on a clean phone, with BOTH the official release app (v1.0.6) and our build - so not our build, not stale state, not the dump.
+- SWI/installserver step succeeds (registers UID 2000afbf); NGI content-extraction to `private/2000afbf` fails quietly afterwards (no panic, no SecEnv/DRM calls in the trace). SecEnv DRM LDD is identity-stubbed (src/standins/secldd).
+- Games that "ran" were pre-installed on the real phone and carried in the drive image; the emulator install path has likely never worked.
+- Repro is flaky: the Games UI only auto-offers the install inconsistently on first launch, and is a rotated Flash UI (uiprobe/ui_tree do not read it; only blind taps). A deterministic NGI-install trigger + KLOCDRV/KIPC trace harness is needed to RE the failing op in ngiinstaller.dll/playserver.
+- Noted 2026-11-24.
+
+## E32 image inspector for import fixups, relocation types and the exception descriptor
+- The clang guest toolchain (docs/research/clang-apps.md) produced images that loaded but misbehaved: inferred
+  (type 3) relocations, an unrelocated exception-descriptor word, a descriptor without the prel31 bit. elf2e32 --dump
+  shows none of these per entry; each needed a hand decode or the ROM's DRTAEABI.dll disassembly.
+- Wanted: `tools/e32dump.py IMG` listing each import fixup (DLL, ordinal, addend, code offset), each code/data
+  relocation with its type and the target it points at (symbolised against the ELF), and the exception descriptor's
+  four words with their relocation state. tests/clang_toolchain_test.py has a minimal E32 reader to start from.
+- Noted 2026-11-24.
+
+- **rawdec.sh language choice** (2026-11-25, n95-cmt idle hunt): `tools/ghidra/rawdec.sh` always uses `ARM:LE:32:v5t`, so ARMv6 Thumb code (MCUSW on the ARM1136: `uxtb`, `uxth`) stops decompiling at the first such instruction ("bad instruction data"); done: `GHIDRA_LANG=ARM:LE:32:v6` (default unchanged). Also: Ghidra does not follow the ARM compiler's `__ARM_common_switch8` helper (MCUSW 0xf04963d0: byte count, offsets, default, target = table + 2*offset), so every switch needs its cases seeded by hand; a pre-script that decodes these tables would give whole functions.
+
+- **A new firmware overlay's build dir is not linked by `device.py build`** (2026-11-27, 808 res15 experiment): a
+  `firmware/<fw>~name/` overlay with its own device id gets an empty `build/roms/<id>/<key>/`; `device.py build`
+  then fails the identity check ("sw.txt version None") and `src/gcebe/build.sh` dies on a missing core-flat.img.
+  Fix used: `python3 -c "import device; device.link_firmware(device.load(ID))"` (tools/ on the path), as
+  tools/fw/inventory.py does. Wanted: `device.py build` (or a `device.py link ID`) links the cache itself.
+- **Ghidra names for ROM DLLs without SDK import libraries** (same session): xip2elf names exports from the SDK's
+  .dso/.lib only; AknLayout2scalable.dll came out as `_ordNN`. The Foundation source has the EABI `.DEF` files
+  (mangled name per ordinal): xip2elf could take `--def FILE` to name them.
+
+- **ROFS DLL code patching and dead-space finding** (2026-11-29, 808 QML density): `tools/res808/gen.py` has
+  `e32_code_patch` (an E32 image from ROFS -> uncompressed, code patches with old-byte and relocation checks, CRC) and
+  ad-hoc scripts found trampoline space (unused exports, deprecated warning strings, private inline copies). An
+  "unused export" must be checked against every export at the same address: export 53 of xn3layoutengine.dll is
+  imported by nobody, but its C1/C2 alias 52 is (home screen KERN-EXEC 3). Wanted: `tools/e32patch.py` (apply a
+  patch list to a ROFS module) and `tools/deadspace.py MODULE` (exports/aliases no ROM module imports, not
+  referenced by words or branches, relocation-free, aligned).

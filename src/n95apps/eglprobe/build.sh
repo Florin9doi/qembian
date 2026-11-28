@@ -13,7 +13,6 @@ GNUPOC="${GNUPOC:-$HOME/work/gnupoc-package/tools}"
 OUT="$ROOT/build/n95apps"; OBJ="$OUT/obj-eglprobe"
 mkdir -p "$OUT" "$OBJ"
 sed 's#"\.\.\\symcpp\.h"#<symcpp.h>#' "$SDK/include/gcce/gcce.h" > "$OBJ/gcce_fixed.h"
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/../devagent/startup.s"
 "$GCC-g++" -c -march=armv5t -marm -mthumb-interwork -mfloat-abi=soft -O2 -std=gnu++98 \
   -nostdinc -fno-exceptions -fno-rtti -fno-threadsafe-statics -fshort-wchar -fno-strict-aliasing -fno-builtin \
   -Wno-attributes -Wno-narrowing -D__SYMBIAN32__ -D__EPOC32__ -D__MARM__ -D__MARM_ARMV5__ -D__EABI__ -D__GCCE__ \
@@ -27,8 +26,10 @@ for l in libegl:libEGL libopenvg:libOpenVG libglesv1_cm:libGLESv1_CM; do
   ln -sf "$S3LIB/${l%%:*}{000a0000}.dso" "$LIBS/${l#*:}{000a0000}.dso"; done
 LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 LINK="eglprobe{000a0000}[e0001dc0].exe"
+# startup: the SDK's own eexe.lib + usrt2_2.lib (RunThread, C++ exception globals, the image's exception
+# descriptor, without which a Leave dies USER-EXEC 3; docs/research/clang-apps.md)
 "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 --default-symver \
-  --entry _E32Startup -u _E32Startup -soname "$LINK" "$OBJ/startup.o" "$OBJ/eglprobe.o" \
+  --entry _E32Startup -u _E32Startup -soname "$LINK" "$SDK/release/armv5/urel/eexe.lib" "$OBJ/eglprobe.o" "$SDK/release/armv5/urel/usrt2_2.lib" \
   "$SDK/release/armv5/lib/euser.dso" "$SDK/release/armv5/lib/efsrv.dso" "$SDK/release/armv5/lib/scppnwdl.dso" \
   "$SDK/release/armv5/lib/drtaeabi.dso" "$SDK/release/armv5/lib/dfpaeabi.dso" \
   "$S3LIB/libegl{000a0000}.dso" "$S3LIB/libopenvg{000a0000}.dso" "$S3LIB/libglesv1_cm{000a0000}.dso" \

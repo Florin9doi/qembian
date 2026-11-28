@@ -216,7 +216,7 @@ static TBool CodeOrRom(TUint a) { return InRange(a, 0x70000000u, 0x7f000000u) ||
 // guard buffer is in DLL TLS (no writable static data in this DLL). A fault outside a guard removes
 // the handler and returns: the instruction faults again and the app dies as it would have.
 
-// Dll::Tls / SetTls normally come from the static edll.lib: here from our entry stub (startup.s), as
+// Dll::Tls / SetTls (not in the SDK's edll.lib): from _E32Dll (edll.lib's in the GCC build, startup.s's in clang's), as
 // src/khr/eglos.cpp: the DLL is its entry point plus the code segment ID the loader writes at entry+12
 extern "C" void _E32Dll(void);
 TAny* Dll::Tls() { return UserSvr::DllTls((TInt)&_E32Dll, *(((TInt*)&_E32Dll) + 3)); }

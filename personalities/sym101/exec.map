@@ -318,10 +318,10 @@ S10a TimerAgainHighRes                    # ours
 S10b @Ok101                               # manual: User::InitProcess() after the static call list, result ignored [V disassembly]
 S10c @Ok101                               # manual: before each DLL ProcessAttach entry call (r0 = entry point); non-zero skips the call [V]
 S10d @Ok101                               # manual: first call of RLibrary::Load (ord 1310); non-zero fails the load [V]
-S10e !invalid                             # manual: Belle-only, export ord 2552
-S10f !invalid                             # manual: Belle-only, export ord 2553
-S110 !invalid                             # manual: Belle-only, export ord 2551
-S111 !invalid                             # manual: Belle-only, export ord 2550
-S112 !invalid                             # manual: Belle-only, export ord 2549
-S113 !invalid                             # manual: Belle-only, export ord 2547
-S114 !invalid                             # manual: Belle-only, export ord 2548
+S10e !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2552; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md
+S10f !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2553; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md
+S110 !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2551; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md
+S111 !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2550; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md
+S112 !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2549; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md
+S113 !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2547; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md
+S114 !invalid                             # manual: file mapping (RFileMap), efile-only, ord 2548; efile reaches it only on a KDriveAttPageable drive [V] docs/research/fp2-file-mapping.md

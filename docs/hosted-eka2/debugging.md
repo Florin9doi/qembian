@@ -65,6 +65,7 @@ When a device adds a CPU flavour or a personality, add a row here and a check to
 | `PROBE_CODE=name:offset` | one-shot probe in RAM code (`sqlsrv.exe:11074`); Thumb is handled | `PROBE ... hit`: lr, sp, r0-r11, 256 stack bytes |
 | `PROBE_CODE=name:offset:rN=V` | conditional probe, stays armed (e.g. only when r0 = the bad page number) | the same, on every match |
 | `PROBES=addr,...` | one-shot probes at ROM (XIP) addresses, bit 0 = Thumb | the same |
+| `WSD_TRACE=name` | one DLL's static data: attach per process, each process switch that swaps it, its first data words (written for dscstore.dll, 2026-11-28) | `WSD map/unmap/switch` lines |
 | `IPCSUM=procname` | CRC32 of every IPC write into that process: compare with host copies of the files | `IPCSUM dest len crc` |
 | `NVDELTA=1` | the run's writes to C: as a delta, `tools/hosted/nvdelta.py` applies or lists them | `/out/nvmem0.delta` |
 | `XTRACE_THREAD=name` + `--xtrace N` | trapped exec calls of matching threads; `tools/hosted/execnames.py --personality sym102` names them | `XTRACE` lines |
@@ -83,3 +84,12 @@ where the caller put a 64-bit value and which slot the callee reads.
 3. Only then diff the data path (IPCSUM, NVDELTA) and the environment (seeds, RAM, chunks).
 4. Fix it as the phone's kernel does it, add the check to the test that runs on the affected device, and add a
    row to the checklist above.
+
+## Guest code that works on QEMU but SIGILLs on the Pixel (2026-11-28)
+
+The Pixel 3a's kernel has no `/proc/sys/abi/cp15_barrier` (run.sh's write fails): ARMv6 CP15 barriers
+(`mcr p15, 0, r, c7, c10, 4/5`, `c7, c5, 4`) in Symbian user code raise SIGILL ("Exc signal 4" in phone.log). QEMU and
+the htest VM allow them. GCC emits them for `__sync_*` builtins when building for armv6k: write ldrex/strex by hand
+(src/khr/gles.c `cas`) or use no atomics. `tests/khr_no_cp15_barrier_test.py` checks the khr libraries; find the
+faulting module from the `SYBCODE:` lines (code base + size) and disassemble the ELF at pc - base + 0x8000.
+

@@ -12,7 +12,6 @@ E2E="${ELF2E32:-$HOME/work/elf2e32_next/elf2e32_next_release}"
 OUT="$ROOT/build/n95apps"; OBJ="$OUT/obj-netap"
 mkdir -p "$OUT" "$OBJ"
 sed 's#"\.\.\\symcpp\.h"#<symcpp.h>#' "$S3/include/gcce/gcce.h" > "$OBJ/gcce_fixed.h"
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/../devagent/startup.s"
 "$GCC-g++" -c -march=armv5t -marm -mthumb-interwork -mfloat-abi=soft -O2 -std=gnu++98 \
   -nostdinc -fexceptions -fno-rtti -fno-threadsafe-statics -fshort-wchar -fno-strict-aliasing -fno-builtin \
   -Wno-attributes -Wno-narrowing -fpermissive -D__SYMBIAN32__ -D__EPOC32__ -D__MARM__ -D__MARM_ARMV5__ -D__EABI__ -D__GCCE__ \
@@ -28,8 +27,10 @@ LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 for v in netap:e0001dc4 netallow:100058f3; do
   NAME=${v%%:*}; SID=${v#*:}
   LINK="$NAME{000a0000}[$SID].exe"
+  # startup: the SDK's own eexe.lib + usrt2_2.lib (RunThread, C++ exception globals, the image's exception
+  # descriptor, without which a Leave dies USER-EXEC 3; docs/research/clang-apps.md)
   "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 --default-symver \
-    --entry _E32Startup -u _E32Startup -soname "$LINK" "$OBJ/startup.o" "$OBJ/netap.o" \
+    --entry _E32Startup -u _E32Startup -soname "$LINK" "$S3/release/armv5/urel/eexe.lib" "$OBJ/netap.o" "$S3/release/armv5/urel/usrt2_2.lib" \
     "$LIB/euser.dso" "$LIB/esock.dso" "$LIB/insock.dso" "$LIB/commdb.dso" "$LIB/centralrepository.dso" "$LIB/cmmanager.dso" "$LIB/connmon.dso" "$LIB/etel.dso" "$LIB/etelmm.dso" "$LIB/etelpckt.dso" "$LIB/scppnwdl.dso" \
     "$LIB/drtaeabi.dso" "$LIB/dfpaeabi.dso" "$(dirname "$GCC")/../arm-none-symbianelf/lib/libsupc++.a" "$LIBGCC" -o "$OBJ/$NAME.elf"
   "$E2E" --elfinput="$OBJ/$NAME.elf" --output="$OUT/$NAME.exe" --targettype=EXE --linkas="$LINK" \

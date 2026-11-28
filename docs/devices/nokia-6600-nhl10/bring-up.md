@@ -126,6 +126,55 @@ SHA-256: C1 `12ca6e0d…f53c6f1`, .26 `d5452212…28d1e2`.
   - [I] Four 8 MB chips (each table range fits in 8 MB per chip).
 - **[V] ROM digest check, as Q12.** The entry at ROM 0x8F18 covers 0x50009000..0x515FEFFF, and the
   stored MD5 (`88e6c388…`) does not match the image (`5fb5d92b…`). H-ngage-md5 applies unchanged.
+- **[V] NOS descrambled (2026-11-26):** `python3 eka1/tools/nos_descramble.py eka1/nhl10/output/rom/ROM.bin OUT`
+  descrambles 0xA000..0x29C000; the stored MD5 at 0x8f18 then matches (docs/research/dct4-nos-descrambling.md).
+- **The real NOS on the board (`--nos real`, 2026-11-26):** `ngage_sess.py --model nokia6600 --rom OUT --nos real
+  --catch fatal start`. Stalls so far, in order (hack rows H-nos-*, tests/ngage_nos_real_test.py):
+  1. clock status 0x0C120020 bit 25 polled; 2. clock calibration against the sleep counter 0x0C150112/114 divided
+  0/0 (USER-EXEC 3); 3. PLL lock bits 0x0C148000/A000; 4. the PPM boot segment put the scrambled NOS head back
+  (Hw_conf.c:1053 DSP reset-vector length); 5. Thumb `bx pc` at a halfword address (QEMU patch 0028);
+  6. the UPP's internal ROM at 0x0C000000 (crypto step, stubbed `bx lr`); 7. FBUS TX-empty 0x0C150504 bit 8;
+  8. the system type in 0x0C150002 lost to a plain store; 9. the MBUS strobe 0x0C15021C bit 15; 10. timer 1 loaded
+  with 0 never expired (the kernel's 0-tick wait at the end of the NOS init).
+  Now: the NOS init returns, its EKIF task runs (trace port 0x0D600000, "ngage-nostrace:" in the QEMU log), the
+  kernel starts, and rtc.dll faults RTC 6 at 47 s: the NOS status word (variant +0x94, setter = the NOS's slot-3
+  method 0x52888db8) never gets bit 1. The NOS's DSP image is copied to 0x0C030000; the MTC start-up most likely
+  waits for the DSP next.
+  11. (f836ae1) the OS timer (0x0C150116 up-counter, compare 0x0C150118 -> CTSI status 1 bit 7, IRQ) and CTSI enable
+  set/clear pairs. Now the MTC server's start-up supervision (Mtc_srv.c 0x52972c0c, task CORE_HI) resets the phone
+  at ~7 s (hw_reset_generate reason 0x18): resource 0x7C never registers with the router (presence table
+  0x8000A82C all zero).
+  NOS task map (names table 0x52AB2F9C; TCBs 0x80075DA0, 16 bytes: msg queue, -1, saved sp, prio | state << 8 |
+  id << 16): 0x08 PN, 0x0B MTC_CTRL, 0x0D CORE_HI, 0x03 MDI_RCV, 0x20 EKIF, 0x2B OS_IDLE (= the Symbian side,
+  its sp is the NULL thread's), 0x2C STARTUP_AND_BACKGROUND (0x528f7edc: start-up 0x5289d888, resumes tasks,
+  then waits). At the reset most tasks are in state 4 waiting for messages (0x5288c598); MDI_RCV (the MCU-DSP
+  interface) is in state 3 with a message queued. The MTC:SU: prints after "Trace activation" go to a trace
+  channel we do not capture. Kernel side: IRQ vector 0x50315258 calls the NOS hooks 0x80000F08 +0xC/+0x10/+0x14
+  (+0x14 = the NOS scheduler 0x52892af4, run when +0x10 returns 1); FIQ 0x50315600 hooks +0x18..+0x20.
+  12-18 (2026-11-26, hack rows H-nos-dsp .. H-nos-firstboot): the DSP stand-in (router presence, RTC calibration),
+  the self-test loops, the NOS's own reset, the warm start, the CTSI soft interrupt (Symbian's requests), a
+  factory-state flash (first boot) -> "Insert SIM card".
+  19. Idle at 100% of a host core: the NOS's sleep (0x528933d8) asks five voters (list 0x80004BB0). FBUS vetoed: its
+  "word sent" interrupt (CTSI FIQ group 0x0C1500BA bit 0x2, intc source 26 on FIQ) was unmodelled, the first frame
+  never ended (H-nos-fbus-tx); delivering that FIQ first needed 0x0C120050 as a real W1C status (H-nos-fiq-status).
+  MBUS vetoed: the CTSI clear register must read the mask, not the enables (H-nos-ctsi-en). Then the light sleep
+  (0x52893148) needed its clock-stop write (0x0C120014 bit 25) to halt the CPU (H-nos-sleep): idle 100% -> ~15% with
+  no SIM (the empty slot's retry loop), ~0% with the card in until the first-boot time query.
+  20. The SIM card (H-nos-sim, ngage_sim.c + the k750i's scripted card): the ATR is read in FIQ context and
+  reported through the FIQ-side deferral (CTSI status-1 bit 13, H-nos-softirq); the card supply is UEM reg 0x08 bit
+  0x08; the NOS reads replies in 16-byte batches past the threshold, so an empty FIFO read waits for the next byte.
+  The NOS then reads the whole card (ICCID, LP, PHASE, SST, IMSI, AD, ACC, SPN, MSISDN, LOCI, PLMNsel, Kc, FPLMN,
+  HPLMN, SMS, SMSP, ADN) and the phone reaches its home screen (no operator: no DSP layer 1).
+  21. On the home screen the NOS sends on MBUS (ngage_mbus.c, H-nos-mbus-uart: line idle in UART mode, idle detector
+  CTSI status-1 bit 5, echo) and FBUS; one MBUS frame stays queued (0x8000A989) and the FBUS does not return to its
+  sleep mode (0x800C24DC, set only by 0x5298ac30 from the FBUS task's resource-0xD7 messages): 100% of a core again.
+  That looked like an attached accessory; it was not. 22. The frames had gone out (13 bytes, echo matched); the
+  MBUS driver then posts "frame sent" (signal 3/4, 0x52989364) from FIQ context through 0x52ab01d8 -> 0x528897fc,
+  which queues (task, signal) in 0x8001DE0C and raises CTSI status-1 bit 14, a third software interrupt (handler
+  0x5288954c). Unmodelled, the queue held 3 signals for ever (the FBUS wake-up 0x5298a24c's among them): the MBUS
+  task never counted its send (retry state 0x8000A98B stuck at 0x83) and the FBUS task never ran its 0x352-tick sleep
+  timer (signal 0xC3 -> 0x5298ac30). With bit 14 a constant source like 12 and 13 (H-nos-softirq) the MBUS frame is
+  sent 3 times unanswered and dropped, the FBUS goes back to sleep, and the home screen idles at ~1% of a host core.
 - **[V] NOS scrambled, as Q20.** ROM 0x00C000..0x29C000 has ~8 bits/byte of entropy; the bootstrap
   below and the NOS data above (0x29C000..0x300000) are plain. `nosstarter.ext` (same 0x94 bytes of
   code) calls the NOS entry **0x52882024** with data 0x52AFACB8 (0x4B34 bytes) copied to

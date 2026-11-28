@@ -21,7 +21,11 @@
 #include "lxwin32.h"
 #include <e32rom.h>
 
-const TUint KHostedRamSize = 0x08000000;			// 128 MB
+const TUint KHostedRamSize = 0x08000000;			// 128 MB: the default (the N95)
+// the phone's RAM, set before boot from nk_rom.args "ram_mb" (the profile's board.ram_mb, as QEMU's -m). Bug
+// 2026-11-28: every hosted phone had 128 MB; the 808 (512 MB) at 3x ran out (FbsLargeChunk commits failed, alf
+// "scan error = -4", apps killed -4, low-memory paths). Regression: tests/hosted_ram_size_test.py
+TUint HostedRamBytes = KHostedRamSize;
 const TUint KHostedRamDriveMaxSize = 0x02000000;	// 32 MB
 _LIT8(KKernelFullPathName,"EKern.exe");
 _LIT8(KLitRamAlloc,"RamAlloc");
@@ -32,7 +36,7 @@ void M::Init1()
 	
 	// hosted: the phone's RAM sizes are a platform constant (the N95: 128 MB, RAM drive up to 32 MB);
 	// the Win32 emulator asked its variant (Asic::AddressInfo, which the ARM Asic does not have)
-	struct { TUint iTotalRamSize, iRamDriveMaxSize; } ainfo = { KHostedRamSize, KHostedRamDriveMaxSize };
+	struct { TUint iTotalRamSize, iRamDriveMaxSize; } ainfo = { HostedRamBytes, KHostedRamDriveMaxSize };
 
 	MM::RamChunkSize = KRamChunkSize;
 	MM::RamChunkShift = KRamChunkShift;

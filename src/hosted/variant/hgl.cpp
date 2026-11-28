@@ -23,6 +23,7 @@ static volatile TInt ServeLock;
 static volatile TInt HelperTid;
 TUint32 HostedGlRequests, HostedGlCallbacks, HostedGlCallbackBytes, HostedGlWlogFaults, HostedGlPrefetched;
 TUint64 HostedGlRequestNs;				// time spent in requests (waiting for the server included)
+TUint32 HostedGlWaitHist[5];				// requests by time: <50 us, <200 us, <1 ms, <5 ms, longer (GLWAIT)
 
 static TUint64 MonoNs()
 	{
@@ -59,6 +60,21 @@ void HostedGlStat()
 		        (S[6] - S0[6]) / 2, (S[7] - S0[7]) / 2, (S[8] - S0[8]) / 2, (S[9] - S0[9]) / 2, (S[10] - S0[10]) / 2,
 		        (S[11] - S0[11]) / 2, (S[12] - S0[12]) / 2, (S[13] - S0[13]) / 2048);
 		}
+	// P0 (gl-speedup-plan.md): EXE data switches that mapped (P3) and bytes still copied; GL request latency
+	extern volatile TUint32 HostedExeDataMaps;
+	extern volatile TUint64 HostedExeDataCopied;
+	static TUint32 EM0;
+	static TUint64 EC0;
+	static TUint32 B0[5];
+	if (Last)
+		hprintf("GLWAIT per s: %u <50us %u <200us %u <1ms %u <5ms %u >=5ms; exe-data %u maps %u KB copied\n",
+		        (HostedGlWaitHist[0] - B0[0]) / 2, (HostedGlWaitHist[1] - B0[1]) / 2, (HostedGlWaitHist[2] - B0[2]) / 2,
+		        (HostedGlWaitHist[3] - B0[3]) / 2, (HostedGlWaitHist[4] - B0[4]) / 2, (HostedExeDataMaps - EM0) / 2,
+		        (TUint32)((HostedExeDataCopied - EC0) / 2048));
+	EM0 = HostedExeDataMaps;
+	EC0 = HostedExeDataCopied;
+	for (TInt i = 0; i < 5; i++)
+		B0[i] = HostedGlWaitHist[i];
 	extern TUint32 HostedNvReads, HostedNvWrites, HostedNvBytes;
 	extern TUint64 HostedNvNs;
 	static TUint32 NR0, NW0, NB0;
@@ -107,6 +123,20 @@ void HostedGlStat()
 
 static inline TUint32 Ld(TInt i) { return __atomic_load_n(&Chan[i], __ATOMIC_ACQUIRE); }
 static inline void St(TInt i, TUint32 v) { __atomic_store_n(&Chan[i], v, __ATOMIC_RELEASE); }
+
+// bells (syborg_glchan.h): the server sleeps on SRV_BELL and the helper on BRD_BELL instead of polling, when both
+// sides agree (FEAT_BOARD / FEAT_SERVER); htest --env GLFUTEX=0 keeps polling
+static TInt BoardFutex;						// 1: a futex wake on the channel works here
+static inline TBool Bells() { return BoardFutex && (Ld(GLCHAN_W_FEAT_SERVER) & 1); }
+static inline void RingServer()
+	{
+	if (!Bells())
+		return;
+	__atomic_fetch_add(&Chan[GLCHAN_W_SRV_BELL], 1, __ATOMIC_SEQ_CST);
+	if (__atomic_load_n(&Chan[GLCHAN_W_SRV_WAITING], __ATOMIC_SEQ_CST))
+		hfutex_wake((volatile int*)&Chan[GLCHAN_W_SRV_BELL], 1);
+	}
+TUint32 HostedGlHelperSleeps;				// GLSTAT: the helper's futex sleeps
 
 struct SIov { TAny* iBase; TUint32 iLen; };
 static TUint8 Bounce[0x10000];			// write callbacks: the BAR -> here -> guest memory (ServeLock held)
@@ -193,6 +223,7 @@ static void ServeCallback()
 		HostedGlCallbackBytes += len;
 		St(GLCHAN_W_CB_STATUS, r == KErrNone ? 0 : 1);
 		St(GLCHAN_W_CB_DONE, seq);
+		RingServer();						// the server may sleep on its bell for this
 		}
 	__atomic_store_n(&ServeLock, 0, __ATOMIC_RELEASE);
 	}
@@ -216,6 +247,23 @@ TUint32 HostedGlBlocked;					// requests that waited blocked (GLSTAT, tests)
 static void GlIdfcFn(TAny*) { GlSem.Signal(); }
 static void GlIsr(TAny*) { GlIdfc->Add(); }
 
+// the helper's sleep with bells: until the server rings (a response or a callback), at most 100 ms; the condition is
+// checked again after WAITING is set (Dekker: seq_cst on both sides), so a ring in between is not lost
+static void HelperSleep()
+	{
+	TUint32 b = __atomic_load_n(&Chan[GLCHAN_W_BRD_BELL], __ATOMIC_SEQ_CST);
+	__atomic_store_n(&Chan[GLCHAN_W_BRD_WAITING], 1, __ATOMIC_SEQ_CST);
+	TUint32 w = __atomic_load_n(&BlockedSeq, __ATOMIC_SEQ_CST);
+	TBool work = Ld(GLCHAN_W_CB_SEQ) != Ld(GLCHAN_W_CB_DONE) ||
+	             (w && Ld(GLCHAN_W_RESP_SEQ) == w && !__atomic_load_n(&Woken, __ATOMIC_ACQUIRE));
+	if (!work)
+		{
+		++HostedGlHelperSleeps;
+		hfutex_wait_us((volatile int*)&Chan[GLCHAN_W_BRD_BELL], (int)b, 100000);
+		}
+	__atomic_store_n(&Chan[GLCHAN_W_BRD_WAITING], 0, __ATOMIC_SEQ_CST);
+	}
+
 static int HelperThread(void*)
 	{
 	hsys(SYS_prctl, 15 /* PR_SET_NAME */, "h-glhelper");	// its name in the Linux view (lxtop)
@@ -223,6 +271,16 @@ static int HelperThread(void*)
 		{
 		TUint32 w = __atomic_load_n(&BlockedSeq, __ATOMIC_ACQUIRE);
 		TBool cb = Ld(GLCHAN_W_CB_SEQ) != Ld(GLCHAN_W_CB_DONE);
+		if (Bells())
+			{
+			if (w && (cb || Ld(GLCHAN_W_RESP_SEQ) == w) && !__atomic_exchange_n(&Woken, 1, __ATOMIC_ACQ_REL))
+				HostedRaiseIrq(KGlIrq);		// a blocked requester: wake it for its callback or answer
+			else if (!w && cb)
+				ServeCallback();
+			else
+				HelperSleep();
+			continue;
+			}
 		if (w)
 			{
 			// a blocked requester: wake it for a callback or its answer (this thread runs on the helper CPUs: spin,
@@ -408,12 +466,24 @@ static TUint32 Request(TUint32 aOp, TUint32 aReg, TUint32 aValue)
 		if (!seq)
 			seq = 1;						// 0 means "nobody waits" to the helper
 		St(GLCHAN_W_REQ_SEQ, seq);
-		// a short spin first: an answer within it costs no hand-over
+		RingServer();
+		// a short spin first: an answer within it costs no hand-over. With bells the spin is bounded by time
+		// (GLSPINUS, hex us, default 0x400 = 1 ms); polling keeps the old 200 rounds. 2026-11-28 (glplay, re3's
+		// frames on the Pixel 3a): with 60 us nearly every batched request (~85 us of server work) missed the spin
+		// and paid ~370 us more for the blocked hand-over (sleep, helper, wake-up): 3.6 fps; with 1 ms, 15.8 fps
+		static TInt SpinNs = -1;
+		if (SpinNs < 0)
+			SpinNs = (TInt)hgetenv_hex("GLSPINUS", 0x400) * 1000;
+		TBool timed = Bells() && block && irq == 0;
 		TUint32 n = 0;
-		for (; Ld(GLCHAN_W_RESP_SEQ) != seq && n < (block && irq == 0 ? 200u : 0xffffffffu); ++n)
+		for (; Ld(GLCHAN_W_RESP_SEQ) != seq; ++n)
 			{
+			if (!timed && n >= (block && irq == 0 ? 200u : 0xffffffffu))
+				break;
+			if (timed && (n & 15) == 15 && MonoNs() - t0 > (TUint64)SpinNs)
+				break;
 			ServeCallback();
-			if (n > 2000)
+			if (n > 2000 && !timed)
 				hsys(SYS_sched_yield);
 			}
 		TBool blockedHere = EFalse;
@@ -462,6 +532,8 @@ static TUint32 Request(TUint32 aOp, TUint32 aReg, TUint32 aValue)
 		++HostedGlRequests;
 		TUint64 t1 = MonoNs();
 		HostedGlRequestNs += t1 - t0;
+		TUint64 dt = t1 - t0;
+		++HostedGlWaitHist[dt < 50000 ? 0 : dt < 200000 ? 1 : dt < 1000000 ? 2 : dt < 5000000 ? 3 : 4];
 		if (GlTraceOn < 0)
 			GlTraceOn = hgetenv_hex("GLTRACE", 0) ? 1 : 0;
 		if (GlTraceOn)
@@ -514,6 +586,23 @@ TInt HostedGlAttach(const char* aPath)
 	if (Ld(GLCHAN_W_MAGIC) != GLCHAN_MAGIC || Ld(GLCHAN_W_VERSION) != GLCHAN_VERSION)
 		return KErrNotReady;
 	St(GLCHAN_W_CB_DONE, Ld(GLCHAN_W_CB_SEQ));
+	// direct reads (syborg_glchan.h AS_*): the address-space seqlock moves into the channel; the server checks with
+	// the nonce that it can read this process (same kernel; ptrace permission: root, or Yama's PR_SET_PTRACER)
+	extern volatile TUint32* HostedAsWords;
+	St(GLCHAN_W_AS_PID, HostedAsWords[1]);
+	St(GLCHAN_W_AS_SEQ, HostedAsWords[0] & ~1u);
+	HostedAsWords = Chan + GLCHAN_W_AS_SEQ;
+	static volatile TUint32 Nonce;
+	Nonce = (TUint32)hnow_ns() ^ 0x5a17c0deu ^ (TUint32)hgetpid();
+	hsys(SYS_prctl, 0x59616d61 /* PR_SET_PTRACER */, -1 /* any */, 0, 0, 0);
+	St(GLCHAN_W_BOARD_PID, hgetpid());
+	St(GLCHAN_W_NONCE_VA, (TUint32)&Nonce);
+	St(GLCHAN_W_NONCE, Nonce);
+	// bells: a futex wake on this mapping must work (an ordinary shared file: yes; the VM's PCI BAR: no)
+	BoardFutex = hgetenv_hex("GLFUTEX", 1) && hfutex_wake((volatile int*)&Chan[GLCHAN_W_BRD_BELL], 1) >= 0 ? 1 : 0;
+	St(GLCHAN_W_FEAT_BOARD, BoardFutex);
+	hprintf("HOSTED: GL channel bells %s (board futex %s, server %s)\n", Bells() ? "on" : "off", BoardFutex ? "yes" : "no",
+	        (Ld(GLCHAN_W_FEAT_SERVER) & 1) ? "yes" : "no");
 	TAny* stack = hmmap(0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (HMAP_FAILED(stack) || hthread(&HelperThread, NULL, stack, 0x10000, &HelperTid) < 0)
 		return KErrNoMemory;

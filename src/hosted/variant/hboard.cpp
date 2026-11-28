@@ -298,6 +298,9 @@ EXPORT_C TInt Epoc::FreePhysicalRam(TPhysAddr, TInt)
 // 512-byte sectors. The drive image is mapped private (copy-on-write): writes never reach the file.
 // The drive image is read with pread64 and never written: a write goes into a copy-on-write overlay of
 // 64 KB blocks in memory (the run's changes are lost at its end, as with the private mapping before).
+// NVPERSIST=1 (the phone's own drives, run.sh on a real device): the image is opened read-write and every write goes
+// straight into it (pwrite64), so settings, installed apps and files survive a restart. Bug 2026-11-28: on the Pixel 3a
+// the language changed to English came back Russian after the reboot it asked for (the overlay was dropped).
 // Bug 2026-11-12: the image was mapped whole and its size kept in 32 bits, so the 808's 8 GB E: could not
 // be attached in a 32-bit process (kn_efile: "NVMemory drives" failed). Regression: kn_board (a 5 GB image).
 struct SNvmem
@@ -305,10 +308,12 @@ struct SNvmem
 	TInt iFd;
 	TUint64 iBytes;
 	TUint8** iBlocks;			// overlay: one pointer per 64 KB block, NULL = the image's own bytes
+	TBool iPersist;				// NVPERSIST: writes go to the image, no overlay
 	TInt iIrq;
 	TUint32 iOffset, iSize, iDirection, iShmBase, iShmSize, iStatus, iEnabled;
 	};
 static SNvmem Nvmems[2];
+TInt HostedNvPersist = -1;		// NVPERSIST: -1 = from the environment at the first attach (kn_board sets it)
 static const TUint32 KSector = 512;
 static const TUint32 KBlockShift = 16, KBlock = 1u << KBlockShift;
 
@@ -324,9 +329,23 @@ static TInt ImageRead(SNvmem& s, TUint64 aPos, TUint8* aBuf, TUint32 aLen)
 	return KErrNone;
 	}
 
+static TInt ImageWrite(SNvmem& s, TUint64 aPos, const TUint8* aBuf, TUint32 aLen)
+	{
+	while (aLen)
+		{
+		TInt r = hsys(181 /* pwrite64 */, s.iFd, aBuf, aLen, 0, (TUint32)aPos, (TUint32)(aPos >> 32));
+		if (r <= 0)
+			return KErrCorrupt;
+		aBuf += r; aPos += r; aLen -= r;
+		}
+	return KErrNone;
+	}
+
 // copy between the drive and a buffer, block by block (overlay first, else the image)
 static TInt NvmemCopy(SNvmem& s, TUint64 aPos, TUint8* aBuf, TUint32 aLen, TBool aWrite)
 	{
+	if (s.iPersist)
+		return aWrite ? ImageWrite(s, aPos, aBuf, aLen) : ImageRead(s, aPos, aBuf, aLen);
 	while (aLen)
 		{
 		TUint32 b = (TUint32)(aPos >> KBlockShift), in = (TUint32)aPos & (KBlock - 1);
@@ -440,7 +459,10 @@ TInt HostedNvmemAttach(TInt aIndex, TUint32 aIoBase, TInt aIrq, const char* aIma
 	if (aImage && aImage[0])
 		{
 		// O_LARGEFILE: a 32-bit process gets EOVERFLOW past 2 GB without it (arm64 does not force it for compat tasks)
-		TInt fd = hsys(SYS_openat, -100, aImage, 0x20000 /* O_LARGEFILE */, 0);
+		if (HostedNvPersist < 0)
+			HostedNvPersist = hgetenv("NVPERSIST") && hgetenv("NVPERSIST")[0] == '1';
+		TBool persist = HostedNvPersist > 0;
+		TInt fd = hsys(SYS_openat, -100, aImage, 0x20000 /* O_LARGEFILE */ | (persist ? 2 /* O_RDWR */ : 0), 0);
 		if (fd < 0)
 			return fd;
 		TUint64 size = 0;
@@ -459,6 +481,9 @@ TInt HostedNvmemAttach(TInt aIndex, TUint32 aIoBase, TInt aIrq, const char* aIma
 		s.iFd = fd;
 		s.iBytes = size;
 		s.iBlocks = (TUint8**)t;
+		s.iPersist = persist;
+		if (persist)
+			Kern::Printf("HOSTED: NVMemory %d: %s read-write (NVPERSIST)", aIndex, aImage);
 		}
 	return HostedIoAttach(aIoBase, 0x1000, &NvmemRead, &NvmemWrite, &s);
 	}

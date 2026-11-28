@@ -202,7 +202,7 @@ For the gdb reader, every offset in [ui-dump.md](ui-dump.md)'s table is per rele
 
 | File | What |
 |---|---|
-| `src/n95apps/uiprobe/` | the probe: `uiprobe.cpp`, ECom `.rss`, entry stub + fault landing (`startup.s`), `build.sh` |
+| `src/n95apps/uiprobe/` | the probe: `uiprobe.cpp`, ECom `.rss`, fault landing (`fault.s`; GCC entry = SDK edll.lib, clang's `startup.s`), `build.sh` |
 | `src/n95apps/devagent/devagent.cpp` | `ui` command, P&S properties 0x7569/0x756a |
 | `tools/sydb/uidump.py` | both backends, tree, summary, labels, `select`/`wait`, CLI |
 | `tools/sydb/icon_names.json` | hand-made picture labels |

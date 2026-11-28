@@ -56,7 +56,20 @@ enum {
     GLCHAN_W_REQ_NPRE = 36, GLCHAN_W_REQ_NPF, GLCHAN_W_WLOG_N, GLCHAN_W_WLOG_BYTES,
     GLCHAN_W_PRE = 40,                      /* GLCHAN_PRE_MAX (reg, value) pairs */
     GLCHAN_W_PF = 96,                       /* GLCHAN_PF_ENTRIES {va, len, offset} */
-    GLCHAN_W_STATS = 64                     /* board: requests, callbacks, bytes (for tests and tuning) */
+    GLCHAN_W_STATS = 64,                    /* board: requests, callbacks, bytes (for tests and tuning) */
+    /* bells (2026-11-28, docs/hosted-eka2/gl-transport-design.md 6.1): shared futexes instead of polling, when both
+       sides run on one Linux kernel (the phone). The board sets FEAT_BOARD bit 0 when a futex wake on this mapping
+       works (not on the test VM's PCI BAR); the server sets FEAT_SERVER bit 0 with --kms (same host). Both bits set:
+       a side that posts (request, callback done / response, callback) bumps the other side's BELL and wakes it
+       if its WAITING word is set; every wait has a timeout (a lost wake is a hiccup). Either bit clear: polling. */
+    GLCHAN_W_FEAT_BOARD = 160, GLCHAN_W_FEAT_SERVER, GLCHAN_W_SRV_BELL, GLCHAN_W_SRV_WAITING, GLCHAN_W_BRD_BELL,
+    GLCHAN_W_BRD_WAITING,
+    /* direct reads (design 5.2): the server reads guest virtual memory with process_vm_readv on the board's process
+       when the process in place is the requester's. AS_SEQ: odd while MM::DoProcessSwitch changes the address space,
+       even after; AS_PID: the process in place (DProcess::iId, as REQ_PID). A read counts only if AS_SEQ was even,
+       AS_PID == REQ_PID and AS_SEQ did not move by its end. BOARD_PID / NONCE / NONCE_VA: the board's Linux pid and a
+       word of its memory holding NONCE, which the server reads once to know it shares the board's kernel. */
+    GLCHAN_W_AS_SEQ = 168, GLCHAN_W_AS_PID, GLCHAN_W_BOARD_PID, GLCHAN_W_NONCE, GLCHAN_W_NONCE_VA
 };
 enum { GLCHAN_REQ_READ = 1, GLCHAN_REQ_WRITE = 2 };
 enum { GLCHAN_CB_READ_VIRT = 1, GLCHAN_CB_WRITE_VIRT, GLCHAN_CB_READ_PHYS, GLCHAN_CB_WRITE_PHYS };

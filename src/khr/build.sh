@@ -78,11 +78,10 @@ SYC=("$GCC-gcc" -c -march=armv6k -marm -mfloat-abi=softfp -mfpu=vfp -O2 -std=gnu
      -fno-common -fno-unwind-tables -fno-asynchronous-unwind-tables -fsingle-precision-constant -ffunction-sections
      -fdata-sections -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I"$SYGEN")
 SYOBJS=()
-for f in gles gles_stubs gles_procs; do
+for f in gles gles_stubs gles_procs gles_arrays gles_query; do
   src="$HERE/$f.c"; [ -f "$SYGEN/$f.c" ] && src="$SYGEN/$f.c"
   "${SYC[@]}" -fvisibility=default -I"$HERE" -o "$OBJ/$f.o" "$src"; SYOBJS+=("$OBJ/$f.o")   # khr1_*/khr2_*
 done
-"$GCC-as" -march=armv6k -o "$OBJ/startup.o" "$HERE/startup.s"
 "$GCC-as" -march=armv6k -o "$OBJ/khr_alias.o" "$OBJ/khr_alias.S"
 LIBGCC="$("$GCC-gcc" -march=armv6k -mfloat-abi=softfp -mfpu=vfp -print-libgcc-file-name)"
 
@@ -101,9 +100,11 @@ dll() {   # name uid3 deffile objs... -- dsos...
   # only the .def's names are dynamic: the RI's API functions are dllexport'ed by the SDK headers,
   # and extra dynamic symbols make elf2e32_next loop
   { echo "KHR { global:"; grep -o "^\s*[A-Za-z_][A-Za-z0-9_]* @" "$def" | grep -v absent_export | sed 's/ @/;/'; echo "local: *; };"; } > "$OBJ/$name.vers"
+  # startup: the SDK's own edll.lib (first in objs) + usrt2_2.lib: _E32Dll, static constructors, the image's
+  # exception descriptor (docs/research/clang-apps.md); startup.s + khr_dll_body are the clang build's
   "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 \
     --version-script "$OBJ/$name.vers" --entry _E32Dll -u _E32Dll -soname "$link" \
-    "${objs[@]}" "${dsos[@]}" "$LIBGCC" -Map "$OBJ/$name.map" -o "$OBJ/$name.elf"
+    "${objs[@]}" "$SDK/release/armv5/urel/usrt2_2.lib" "${dsos[@]}" "$LIBGCC" -Map "$OBJ/$name.map" -o "$OBJ/$name.elf"
   "$E2E" --elfinput="$OBJ/$name.elf" --output="$OUT/$name.dll" --targettype=DLL --linkas="$link" \
     --uid1=0x10000079 --uid2=0x1000008d --uid3=$uid --sid=$uid --vid=0x0 --capability="All-TCB" \
     --fpu=softvfp --definput="$def" --dso="$OUT/$name.dso" --dlldata \
@@ -111,12 +112,12 @@ dll() {   # name uid3 deffile objs... -- dsos...
     || { cat "$OBJ/$name.e2e.log"; exit 1; }
   echo "khr: $OUT/$name.dll $(stat -c %s "$OUT/$name.dll") bytes"
 }
-dll libEGL 0x10281ab8 "$OBJ/libEGL.def" "$OBJ/startup.o" "${VGOBJS[@]}" "$OBJ/eglos.o" "$OBJ/hostgl.o" \
+dll libEGL 0x10281ab8 "$OBJ/libEGL.def" "$SDK/release/armv5/urel/edll.lib" "${VGOBJS[@]}" "$OBJ/eglos.o" "$OBJ/hostgl.o" \
   "${SYOBJS[@]}" "$OBJ/support.o" "$OBJ/khr_alias.o" -- euser ws32 fbscli surfacemanager libm scppnwdl drtaeabi \
   "$OBJ/surfaceupdateclient.dso"
 # forwarders: OpenVG, and OpenGL ES 1.x (libGLES_CM = S60 3rd edition's EGL + GL; libGLESv1_CM = GL)
 for v in libOpenVG:0x10281ab9 libOpenVGU:0x10281c47 libGLES_CM:0x101fcabd libGLESv1_CM:0x102836be libGLESv2:0x10285a7a; do
   n=${v%%:*}
   "$GCC-as" -march=armv6k -o "$OBJ/$n.o" "$OBJ/$n.S"
-  dll $n ${v#*:} "$OBJ/$n.def" "$OBJ/startup.o" "$OBJ/$n.o" "$OBJ/support.o" -- "$OUT/libEGL.dso" euser
+  dll $n ${v#*:} "$OBJ/$n.def" "$SDK/release/armv5/urel/edll.lib" "$OBJ/$n.o" "$OBJ/support.o" -- "$OUT/libEGL.dso" euser
 done

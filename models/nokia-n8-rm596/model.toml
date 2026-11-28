@@ -72,7 +72,9 @@ letter = "C"
 local_drive = 1
 kind = "nvmem"
 image = "nvmemory.img"
-size = "64M"
+size = "256M"       # phone memory on NAND; the real N8's C: is far bigger than the old 64M. 64M left
+                    # only ~4.5 MB free once the CFW filled it, and an N-Gage game install then failed:
+                    # the SWI registry commit on C: hit KErrDiskFull (-14). 256M gives install headroom.
 flags = "FS_FORMAT_CORRUPT,FS_SCANDRIVE"
 
 [[board.drives]]
@@ -382,3 +384,12 @@ role = "uda"
 glob = "RM-596_*_U01.01_*.uda.fpsx"
 drive = "C"
 optional = true
+
+# ---------------------------------------------------------------------------------------------
+# --modem real (sydb): the N8's own modem software ISASW on the n95-cmt probe as a CPU of its own, under the
+# partner-OS host (on the phone it shares the ARM1176 with Symbian): docs/research/n8-cmt-emulation.md.
+# Needs build/n8-cmt/ (tools/cmt/n8img.py, tools/cmt/n8snap.sh, tools/cmt/build-n8host.sh).
+[modem_cpu]
+machine = "n95-cmt"
+map = "tools/cmt/n8-isasw.map"
+args = ["--cpu", "arm1176", "--boot", "map", "--icount", "shift=2,sleep=on"]

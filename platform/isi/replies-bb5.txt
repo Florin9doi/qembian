@@ -142,15 +142,8 @@ reply 19 19 1A 00 00   # on: n8
 # 00 -> 01 server status: [10] svc B1, [11] 00 OK, [13] 11 = start-up completed [I] (TSY default 10).
 reply 8C 00 01 B1 00 00 11 00 00                           # on: 701
 reply 8C 03 04 C5 00 00 00 00 01 00 01 00 08 00 00 00 23   # on: 701
-# 8C 21 {F7} -> 22 (UICC_PWR_CTRL_RESP [I name]) (2026-11-13): nfcserver.exe asks ETel at start-up whether the
-# SIM supports an NFC secure element (etelmm ord1003, synchronous); the TSY sends 8C 21 {F7}. Unanswered,
-# nfcserver never finished starting and Settings -> Phone (gsapp starts NfcServer and waits for its rendezvous)
-# hung for good, on QEMU and hosted. Parser [V: 701 nokiatsy 0x80f7c6ac, same platform release; request builder
-# 0x80f7c3a6 matches the 808's bytes]: [10] service echoed, [11] status (else -> KErrGeneral, nfcserver retries 3x),
-# [15] nsb, sub-block 002A (16-bit id/len) at [16], [sb+7] = 0 no SE / 1 SE present (status 0 without it panics the
-# TSY). The TSY does not subscribe to F0 for UICC: a "not supported" reply is dropped. Answered "no SE": nfcserver
-# logs "No SE support from UICC server" and starts.
-reply 8C 21 22 F7 00 00 00 00 01 00 2A 00 08 00 00 00 00   # on: 808 (701 parser)
+# 8C 21 (UICC power control, the 808's NFC server): answered in code, by service (syborg_modem_core.c
+# modem_request; was a table line answering every service with F7 until 2026-11-28).
 
 # ---- C9 24 -> C9 25 (PN_MODEM_CALL? [I]), Belle (N8 111.040, 701, 808): nokiatsy (channel 7) sends it for
 # emergencyservice.exe's ETel request (fn 23036) as phoneui starts. Unanswered, the request stayed open and

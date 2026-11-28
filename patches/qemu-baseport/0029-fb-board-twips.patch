@@ -1,0 +1,40 @@
+LCD HAL: the panel's twips from the device profile (SYBORG_FB_BOARD_CONFIG)
+
+HAL reported 9638x7370 twips (a landscape-shaped default) on every phone. A real Nokia 603 (Belle FP2, the 701's
+360x640 3.5" panel) reports 2449x4354 (ngprobe, docs/research/ngage-701-black-ui.md); the composition backend's
+display control passes HAL's twips on. Builds with SYBORG_FB_BOARD_CONFIG (the src/standins/lcd mmps) take
+screen 0's twips from the board config keys lcd.twips_w / lcd.twips_h ([board.display] twips in the profile);
+without the keys the default stays.
+
+--- a/baseport/syborg/fb/syborg_fb.cpp	2026-11-26 14:54:50.505511089 +0100
++++ b/baseport/syborg/fb/syborg_fb.cpp	2026-11-26 14:54:50.506037656 +0100
+@@ -19,6 +19,9 @@
+ 
+ #include <syborg_priv.h>
+ #include "syborg_fb.h"
++#ifdef SYBORG_FB_BOARD_CONFIG
++#include "boardconfig.h"	// qembian: device values from the board (lcd.*), set from the profile
++#endif
+ 
+ TPhysAddr Syborg::VideoRamPhys;
+ TPhysAddr Syborg::VideoRamPhysSecure;		// Secure display memory
+@@ -418,6 +421,19 @@
+ 	iVideoInfo.iBitsPerPixel = KConfigBitsPerPixel;
+ 	iVideoInfo.iSizeInTwips.iWidth = KConfigLcdWidthInTwips;
+ 	iVideoInfo.iSizeInTwips.iHeight = KConfigLcdHeightInTwips;
++#ifdef SYBORG_FB_BOARD_CONFIG
++	// qembian: the panel's physical size from the device profile ([board.display] twips -> lcd.twips_w/_h, the
++	// phone's HAL values at rotation 0); without them the Syborg default above
++	if (iScreen == 0)
++		{
++		TInt tw = BoardConfigInt("lcd.twips_w", 0), th = BoardConfigInt("lcd.twips_h", 0);
++		if (tw > 0 && th > 0)
++			{
++			iVideoInfo.iSizeInTwips.iWidth = tw;
++			iVideoInfo.iSizeInTwips.iHeight = th;
++			}
++		}
++#endif
+ 	iVideoInfo.iIsMono = KConfigIsMono;
+ 	iVideoInfo.iVideoAddress = (TInt)pV;
+ 	iVideoInfo.iIsPixelOrderLandscape = KConfigPixelOrderLandscape;

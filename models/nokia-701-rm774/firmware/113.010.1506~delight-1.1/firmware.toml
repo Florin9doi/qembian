@@ -1,0 +1,108 @@
+# Nokia 701 (RM-774) with Delight v1.1, a custom firmware on Belle FP2 113.010.1506. Delight v1.1 for the
+# 701 is the Nokia 808 Belle FP2 image in a 701 shell (equivalent to Delight v1.8 for the 808); its core is
+# modified (191 MB vs the stock 701 core). Extends the stock 113.010.1506 profile (personality sym102); here
+# only what belongs to this firmware (files, identity, the stand-in/khr list that the overlay must repeat).
+extends = "113.010.1506"                  # another firmware of this model
+
+[device]
+id = "nokia-701-rm774-delight"
+model = "701 (Delight v1.1 on Belle FP2)"
+aliases = []
+notes = "Custom firmware Delight v1.1 (core modified), Euro_1 rofs2 01.01, UK rofs3 C07.01. Delight bundles a patched install server (installs unsigned privileged packages, e.g. the N-Gage compat app)."
+
+[firmware]
+version = "113.010.1506"
+store = "RM-774/113.010.1506~delight-1.1"               # the ROM store entry (custom firmware of a stock version)
+obtain = """
+The Delight v1.1 package for RM-774 (modified core, Euro_1 rofs2 01.01, UK rofs3 C07.01, U01.01 uda). Put the
+files in roms/RM-774/113.010.1506~delight-1.1/ (git-ignored).
+"""
+
+[[firmware.files]]
+role = "core"
+glob = "RM-774_113.010.1506_79u_prd.core.fpsx"
+
+[[firmware.files]]
+role = "rofs2"
+glob = "RM-774_113.010.1506_01.01_Euro_1_79u_prd.rofs2.fpsx"
+
+[[firmware.files]]
+role = "rofs3"
+glob = "RM-774_113.010.1506_C07.01_UK_79u_prd.rofs3.fpsx"
+
+[[firmware.files]]
+role = "uda"
+glob = "RM-774_113.010.1506_U01.01_79u.uda.fpsx"
+drive = "C"
+optional = true
+
+[firmware.identity]
+sw = { version = "113.010.1506", date = "2012-10-01", type_code = "RM-774" }   # vpl (Delight keeps the stock version string)
+
+[rom]
+# Firmware-level [[rom.rofs_replace]] REPLACES the model's list (the entries have no name key: tools/device.py
+# _merge), so every entry the model relies on is repeated here, plus the Delight-specific lightpdd guard.
+
+# H-delight-own-drivers: Delight's ROFS1 may carry its own lightpdd.pdd; a ROFS file shadows the core image, so
+# it would replace our LightPdd stand-in and the lights service would leave (lightsaserver, system-permanent).
+# Point that entry back at our stand-in (as on the N8 Delight). If the file is absent in this build, the entry
+# is a no-op the build will report; drop it then.
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/lightpdd.pdd"
+standin = "lightpdd.pdd"
+hack = "H-delight-own-drivers"
+
+# H-khr: our EGL + OpenVG (src/khr/build.sh) in place of Broadcom's forwarders to the VideoCore client
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/libEGL.dll"
+built = "khr/libEGL.dll"
+hack = "H-khr"
+
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/libOpenVG.dll"
+built = "khr/libOpenVG.dll"
+hack = "H-khr"
+
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/libOpenVGU.dll"
+built = "khr/libOpenVGU.dll"
+hack = "H-khr"
+
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/libGLES_CM.dll"
+built = "khr/libGLES_CM.dll"
+hack = "H-khr"
+
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/libGLESv1_CM.dll"
+built = "khr/libGLESv1_CM.dll"
+hack = "H-khr"
+
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/libGLESv2.dll"
+built = "khr/libGLESv2.dll"
+hack = "H-khr"
+
+[status]
+level = "L1-home-screen"
+updated = "2026-11-25"
+notes = """
+Boots to the Belle home screen (Idle/SysAp/Telephone/WidgetUI window groups, composition running) on a fresh
+session; ran a >5 min first-boot soak without a new fatal fault. The known non-fatal Belle boot panics are
+present as on stock (SosPmmHandler -5, radioadaptationserver/RadioHalServer, SplashScreen, mc_useragent,
+locationengineserver, wlanmaintenance, domainsrv) -- do NOT arm --catch-panics for a plain boot or it freezes
+on the benign SosPmmHandler. Delight's own lightpdd.pdd in ROFS1 is redirected to our stand-in
+(H-delight-own-drivers), as on the N8 Delight.
+Delight ships a patched install server: `sydb sis install` of the UNSIGNED, All-TCB N-Gage compat app
+(ngage-installer-symbian3.sis) returns result 0 and lands ngage_touch.exe + ngi*.dll in C:\\sys\\bin and the
+N-Gage private dirs (20007b38, 20003b85). This is the route for privileged unsigned packages that stock
+firmware (even with swipolicy AllowUnsigned) refuses.
+"""
+open = ["radio/wlan/location subsystems not modelled (benign panics)", "N-Gage app launch not yet runtime-tested"]

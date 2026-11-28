@@ -1,0 +1,251 @@
+elf2e32_next: ld.lld output (tools/clang/symbian-clang.sh links guest code with ld.lld and no import libraries;
+docs/research/clang-apps.md). On top of 0001 and 0002:
+- DT_PLTRELSZ is recorded: ld.lld keeps .rel.plt apart from DT_REL (GNU ld's DT_RELSZ covered both), so the
+  R_ARM_JUMP_SLOT imports were never read;
+- the version table is used only with .gnu.version_r (GNU ld's per-import DLL record); a DLL's export version
+  script gives ld.lld output a .gnu.version_d only, which named the DLL itself as every import's source;
+- imports looked up in the --libpath DSOs get the DLL name from the DSO's version definition
+  (euser{000a0000}[100039e5].dll), not its SONAME (euser{000a0000}.dso); the DSOs are read in sorted order, an
+  import two DLLs export and an import no DSO exports are errors (0001 dropped them silently);
+- a JUMP_SLOT's word in place is ld.lld's lazy-binding PLT0 address, not an addend;
+- R_ARM_RELATIVE against symbol 0 (ld.lld; GNU ld names the section symbol) is typed by its target address,
+  text or data by the segments' address ranges (one past a segment's end counts as that segment;
+  Segment() would call it data when there is no data segment): it was KInferredRelocType, which the 9.2
+  loader misapplies (a boot hook's literal pointer pointed into another process: USER 11).
+Tests: tests/clang_toolchain_test.py.
+
+diff --git a/lib/elf/elfparser.cpp b/lib/elf/elfparser.cpp
+index c527b3f..ae5f239 100644
+--- a/lib/elf/elfparser.cpp
++++ b/lib/elf/elfparser.cpp
+@@ -251,7 +251,7 @@ vector<RelocBlock> ElfParser::GetRelocs() const
+ void ElfParser::ProcessDynamicTable()
+ {
+     bool aPltRelTypeSeen = false, aJmpRelSeen = false;
+-    uint32_t iJmpRelOffset = 0, iPltRelType = 0;
++    uint32_t iJmpRelOffset = 0, iPltRelType = 0, aPltRelSz = 0;
+ 
+     uint32_t i = 0, nSymbols = 0;
+     Elf32_Dyn* aDyn = ELF_ENTRY_PTR(Elf32_Dyn, iElfHeader, iDynSegmentHdr->p_offset);
+@@ -277,6 +277,9 @@ void ElfParser::ProcessDynamicTable()
+ 		case DT_SONAME:
+ 			iSONameOffset = aDyn[i].d_val;
+ 			break;
++		case DT_PLTRELSZ: // ld.lld keeps .rel.plt apart from DT_REL (GNU ld's DT_RELSZ covers both)
++			aPltRelSz = aDyn[i].d_val;
++			break;
+ 		case DT_JMPREL:
+ 			aJmpRelSeen = true;
+ 			iJmpRelOffset = aDyn[i].d_val;
+@@ -331,6 +334,7 @@ void ElfParser::ProcessDynamicTable()
+ 		if (iPltRelType == DT_REL)
+ 		{
+ 			iPltRel.rel = ELF_ENTRY_PTR(Elf32_Rel, iElfHeader, iJmpRelOffset);
++			iPltRel.size = aPltRelSz;
+ 			// check to see if PltRels are included in iRel. If they are
+ 			// ignore them since we don't care about the distinction
+ 			if (iRel.rel <= iPltRel.rel && iPltRel.rel < ELF_ENTRY_PTR(Elf32_Rel, iRel.rel, iRel.size))
+@@ -339,6 +343,7 @@ void ElfParser::ProcessDynamicTable()
+ 		else
+ 		{
+ 			iPltRela.rela = ELF_ENTRY_PTR(Elf32_Rela, iElfHeader, iJmpRelOffset);
++			iPltRela.size = aPltRelSz;
+ 			// check to see if PltRels are included in iRel.  If they are
+ 			// ignore them since we don't care about the distinction
+ 			if (iRela.rela <= iPltRela.rela && iPltRela.rela < ELF_ENTRY_PTR(Elf32_Rela, iRela.rela, iRela.size))
+diff --git a/src/relocsprocessor.cpp b/src/relocsprocessor.cpp
+index f50fe90..1ce24ed 100644
+--- a/src/relocsprocessor.cpp
++++ b/src/relocsprocessor.cpp
+@@ -69,7 +69,9 @@ RelocsProcessor::RelocsProcessor(const ElfParser* elf, const Symbols& s, bool sy
+ void RelocsProcessor::Process()
+ {
+     ProcessVerInfo();
+-    iVersionTbl = iElf->VersionTbl();
++    // GNU ld records each import's DLL in .gnu.version_r; ld.lld linked without import libraries has none
++    // (a version script for a DLL's exports gives it only .gnu.version_d): look imports up in the DSOs then
++    iVersionTbl = iElf->GetElf32_Verneed() ? iElf->VersionTbl() : nullptr;
+     if(!iVersionTbl)
+         BuildDsoSymbolMap();
+     std::vector<RelocBlock> r = iElf->GetRelocs();
+@@ -293,7 +295,7 @@ E32Section CreateRelocations(const std::vector<LocalReloc>& aRelocations, E32Sec
+             block = (E32RelocBlock*)data;
+             data = block->iEntry; // now data points to iEntry field
+         }
+-        uint16_t relocType = rp->Fixup(r.iSymbol);
++        uint16_t relocType = r.iFixup ? r.iFixup : rp->Fixup(r.iSymbol);
+         *data++ = (uint16_t)((r.iRela.r_offset & 0xfff) | relocType);
+         pagesize += sizeof(uint16_t);
+ 
+@@ -436,6 +438,9 @@ void RelocsProcessor::ProcessRelocations(const T* elfRel, const RelocBlock& r)
+             tmp.r_offset = elfRel->r_offset;
+             tmp.r_info = elfRel->r_info;
+             tmp.r_addend = iElf->Addend(elfRel);
++            // ld.lld: a .got.plt slot holds the lazy-binding PLT0 address, never an addend
++            if(aType == R_ARM_JUMP_SLOT)
++                tmp.r_addend = 0;
+ 			if(IsImportedSymbol(aSymIdx, iElf))
+ 			{
+ 			    iImportsCount++;
+@@ -448,6 +453,10 @@ void RelocsProcessor::ProcessRelocations(const T* elfRel, const RelocBlock& r)
+ 	}
+ }
+ 
++// An ELF linked without import libraries (ld.lld, imports left undefined): each import is looked up by
++// name in the .dso files of --libpath (the SDK's own, unchanged). The DLL name is the DSO's version
++// definition (e.g. euser{000a0000}[100039e5].dll), as GNU ld records it in .gnu.version_r. A name
++// exported by two different DLLs is an error: --libpath should hold just the libraries linked against.
+ void RelocsProcessor::BuildDsoSymbolMap()
+ {
+     if(!iOpts || iOpts->iLibpath.empty())
+@@ -464,48 +473,55 @@ void RelocsProcessor::BuildDsoSymbolMap()
+ 
+         DIR* d = opendir(dir.c_str());
+         if(!d) continue;
+-
++        std::vector<string> names;
+         struct dirent* entry;
+         while((entry = readdir(d)) != nullptr)
+         {
+             string fname = entry->d_name;
+-            if(fname.size() < 4) continue;
+-            string ext = fname.substr(fname.size() - 4);
+-            if(ext != ".dso") continue;
++            if(fname.size() > 4 && fname.substr(fname.size() - 4) == ".dso")
++                names.push_back(fname);
++        }
++        closedir(d);
++        std::sort(names.begin(), names.end());
+ 
++        for(const auto& fname: names)
++        {
+             string fullpath = dir;
+             if(!fullpath.empty() && fullpath.back() != '/' && fullpath.back() != '\\')
+                 fullpath += "/";
+             fullpath += fname;
+ 
+-            try {
+-                ElfParser dsoParser(fullpath);
+-                dsoParser.GetElfFileLayout();
+-                const char* soname = dsoParser.SOName();
+-                if(!soname) continue;
+-                string soStr(soname);
+-                // linkAs = soname for DSO files
+-                string linkAs = soStr;
+-
+-                // Iterate all symbols
+-                uint32_t nSyms = dsoParser.DynSymCount();
+-                if(nSyms == 0) continue;
+-                for(uint32_t si = 1; si < nSyms; si++)
++            ElfParser dsoParser(fullpath);
++            dsoParser.GetElfFileLayout();
++            string linkAs;
++            for(Elf32_Verdef* def = dsoParser.GetElf32_Verdef(); def; )
++            {
++                if(!(def->vd_flags & 0x1 /* VER_FLG_BASE */))
+                 {
+-                    Elf32_Sym* sym = dsoParser.GetSymbolTableEntity(si);
+-                    if(!sym || sym->st_shndx == SHN_UNDEF) continue;
+-                    const char* symName = dsoParser.GetSymbolNameFromStringTable(si);
+-                    if(!symName || !symName[0]) continue;
+-                    // Only add if not already mapped (first DSO wins)
+-                    string symStr(symName);
+-                    if(iDsoSymbolMap.find(symStr) == iDsoSymbolMap.end())
+-                        iDsoSymbolMap[symStr] = {linkAs, soStr};
++                    Elf32_Verdaux* daux = ELF_ENTRY_PTR(Elf32_Verdaux, def, def->vd_aux);
++                    linkAs = dsoParser.GetNameFromStringTable(daux->vda_name);
++                    break;
+                 }
+-            } catch(...) {
+-                continue;
++                if(!def->vd_next) break;
++                def = ELF_ENTRY_PTR(Elf32_Verdef, def, def->vd_next);
++            }
++            if(linkAs.empty())
++                ReportError(ErrorCodes::ZEROBUFFER, "DSO without a DLL version definition: " + fullpath);
++
++            uint32_t nSyms = dsoParser.DynSymCount();
++            for(uint32_t si = 1; si < nSyms; si++)
++            {
++                Elf32_Sym* sym = dsoParser.GetSymbolTableEntity(si);
++                if(!sym || sym->st_shndx == SHN_UNDEF) continue;
++                const char* symName = dsoParser.GetSymbolNameFromStringTable(si);
++                if(!symName || !symName[0]) continue;
++                auto it = iDsoSymbolMap.find(symName);
++                if(it == iDsoSymbolMap.end())
++                    iDsoSymbolMap[symName] = {linkAs, fullpath};
++                else if(it->second.first != linkAs)
++                    iDsoAmbiguous[symName] = it->second.first + " and " + linkAs;
+             }
+         }
+-        closedir(d);
+     }
+ }
+ 
+@@ -532,17 +548,13 @@ void RelocsProcessor::AddToImports(uint32_t index, Elf32_Rela rela)
+                 SOname = it->second.second;
+             }
+             else
+-            {
+-                // Symbol not found in any DSO — skip
+-                iImportsCount--; // undo the increment
+-                return;
+-            }
++                ReportError(ErrorCodes::ZEROBUFFER, string("import not in any --libpath DSO: ") + symName);
++            auto amb = iDsoAmbiguous.find(string(symName));
++            if(amb != iDsoAmbiguous.end())
++                ReportError(ErrorCodes::ZEROBUFFER, string("import ") + symName + " is exported by " + amb->second);
+         }
+         else
+-        {
+-            iImportsCount--;
+-            return;
+-        }
++            ReportError(ErrorCodes::ZEROBUFFER, "import without a name");
+     }
+ 
+     iImports[linkAs].insert(iImports[linkAs].end(),
+@@ -567,6 +579,23 @@ void RelocsProcessor::AddToLocalRelocations(uint32_t index,
+     loc.iSegmentType = iElf->SegmentType(rela.r_offset);
+     loc.iIntermediates.iSymbolName = iElf->GetSymbolNameFromStringTable(index);
+     loc.iIntermediates.iType = srcname;
++    // ld.lld writes R_ARM_RELATIVE against symbol 0 (GNU ld names the section symbol): the word in place is
++    // the link-time target, so its segment gives the type. KInferredRelocType here is misapplied by the loader.
++    if(relType == R_ARM_RELATIVE && index == 0)
++    {
++        // by address range, one past a segment's end included (a limit symbol, e.g. the exception
++        // descriptor's Image$$ER_RO$$Limit): Segment() compares a missing segment's null header equal to a
++        // missing data segment and calls such a target data
++        uint32_t v = rela.r_addend;
++        Elf32_Phdr* code = iElf->Segment(KTextRelocType);
++        Elf32_Phdr* data = iElf->Segment(KDataRelocType);
++        if(code && v >= code->p_vaddr && v <= code->p_vaddr + code->p_memsz)
++            loc.iFixup = KTextRelocType;
++        else if(data && v >= data->p_vaddr && v <= data->p_vaddr + data->p_memsz)
++            loc.iFixup = KDataRelocType;
++        else
++            ReportError(ErrorCodes::ZEROBUFFER, "R_ARM_RELATIVE target outside code and data");
++    }
+     SortReloc(loc);
+ }
+ 
+diff --git a/src/relocsprocessor.h b/src/relocsprocessor.h
+index f29f502..7519ce7 100644
+--- a/src/relocsprocessor.h
++++ b/src/relocsprocessor.h
+@@ -83,6 +83,7 @@ struct LocalReloc
+     uint8_t	    iRelType      = 0;
+     bool        iDelSym       = false; // true for absent symbols only
+     bool        iVeneerSymbol = false;
++    uint16_t    iFixup        = 0; // E32 relocation type when no symbol names the target (ld.lld R_ARM_RELATIVE)
+     /// TODO (Administrator#1#06/26/20): Use relocation types directly:
+     //      KReservedRelocType, KTextRelocType, KDataRelocType, KInferredRelocType
+     ESegmentType iSegmentType = ESegmentUndefined;
+@@ -141,6 +142,7 @@ class RelocsProcessor
+         bool iSymLook = false;
+         const Args* iOpts = nullptr;
+         std::map<std::string, std::pair<std::string, std::string>> iDsoSymbolMap; // sym_name -> {linkAs, soname}
++        std::map<std::string, std::string> iDsoAmbiguous; // sym_name -> "dllA and dllB"
+         void BuildDsoSymbolMap();
+ 
+     public: //TODO: make them private

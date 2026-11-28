@@ -1,0 +1,408 @@
+Kernel driver ABI chosen by the device's personality, not for every kernel
+
+personalities/sym92/patches/0008 gave every kernel we build the Symbian 9.2 driver-facing layout (DObject 6 slots,
+DLogicalChannel::SendMsg after HandleMsg) and a per-driver shim keyed on "loaded from outside the XIP core". The
+Symbian^3 / Belle kernels (N8, E6, 808, 701: tools/personality/kabi.py against their own ekern) have the EPL layout
+(DObject 8 slots, SendMsg before HandleMsg), so every Belle driver we load but did not build ran against shifted
+slots: RomPatcher+'s patcherS3.ldd faulted the kernel at load (FAULT: Exception 0x10000000, the phone hung), and the
+flexible memory model's own DObject overrides (shared buffers) were bypassed.
+
+Now the 9.2 layout and the shim exist only in kernels built with __KERNEL_ABI_92__, which tools/device.py sets from
+the personality's driver_abi (personalities/<p>/kabi.toml) through the baseport's kabi.mmh; a build outside a
+baseport keeps the 9.2 layout. The drivers that derive from these classes and sit in our kernel images (elocd,
+ecomm, pipelib, esoundsc, rm_debug, exstart: it calls DProcess virtuals) get *_variant.mmp twins, built per baseport (qemu-baseport patch 0031), and
+rm_debug_svr.iby takes the variant's rm_debug. Regression test: tests/kernel_driver_abi_test.py.
+
+--- a/kernel/eka/include/kernel/kernel.h	2026-11-26 15:22:08.689768626 +0100
++++ b/kernel/eka/include/kernel/kernel.h	2026-11-26 15:48:08.557971285 +0100
+@@ -23,6 +23,17 @@
+ #ifndef __K32STD_H__
+ #define __K32STD_H__
+ 
++// qembian: the driver-facing class layout follows the personality the kernel is built for (kernelhwsrv patch 0028):
++// the baseport's kabi.mmh (tools/device.py, from personalities/<p>/kabi.toml driver_abi) defines one of these. A build
++// outside a baseport (the generic kernelhwsrv components) keeps the 9.2 layout; every binary in a Symbian^3 ROM's
++// kernel image that depends on the layout is built per variant (tests/kernel_driver_abi_test.py checks the ROM list)
++#if defined(__KERNEL_ABI_92__) && defined(__KERNEL_ABI_SYMBIAN3__)
++#error "two kernel driver ABIs chosen"
++#endif
++#if !defined(__KERNEL_ABI_92__) && !defined(__KERNEL_ABI_SYMBIAN3__)
++#define __KERNEL_ABI_92__
++#endif
++
+ #include <kernel/klib.h>
+ #include <e32kpan.h>
+ #include <u32std.h>
+@@ -1373,12 +1384,20 @@
+ 	IMPORT_C void CheckedOpen();
+ 	IMPORT_C virtual TInt Close(TAny* aPtr);
+ 	IMPORT_C virtual TInt RequestUserHandle(DThread* aThread, TOwnerType aType);
+-	// N95 hybrid (kernel ABI 9.2, tools/personality/kabi.py): not virtual, so DObject keeps the N95 kernel's
+-	// six vtable slots and drivers built for it line up (only the flexible/win32 memory models'
+-	// shared buffers overrode these; we build the multiple model)
++#ifdef __KERNEL_ABI_92__
++	// Kernel built for a Symbian 9.x personality (driver_abi = "9.2" in personalities/<p>/kabi.toml, the macro from
++	// tools/device.py via the baseport's kabi.mmh): not virtual, so DObject keeps the 9.2 kernel's six vtable slots
++	// and the phone's own drivers line up (only the flexible/win32 memory models' shared buffers overrode these;
++	// 9.x phones run the multiple or moving model)
+ 	IMPORT_C TInt RequestUserHandle(DThread* aThread, TOwnerType aType, TUint aAttr);
+ 	IMPORT_C virtual TInt AddToProcess(DProcess* aProcess);
+ 	IMPORT_C TInt AddToProcess(DProcess* aProcess, TUint aAttr);	// not virtual: see above
++#else
++	// Symbian^3 and later (driver_abi = "symbian3"): the EPL layout, as those phones' own kernels (8 slots)
++	IMPORT_C virtual TInt RequestUserHandle(DThread* aThread, TOwnerType aType, TUint aAttr);
++	IMPORT_C virtual TInt AddToProcess(DProcess* aProcess);
++	IMPORT_C virtual TInt AddToProcess(DProcess* aProcess, TUint aAttr);
++#endif
+ 	IMPORT_C TInt AsyncClose();
+ 	IMPORT_C virtual void DoAppendName(TDes& aName);
+ 	IMPORT_C void DoAppendFullName(TDes& aFullName);
+@@ -1994,6 +2013,9 @@
+ 	IMPORT_C virtual ~DLogicalChannel();
+ 	IMPORT_C virtual TInt Close(TAny*);
+ 	IMPORT_C virtual TInt Request(TInt aReqNo, TAny* a1, TAny* a2);
++#ifndef __KERNEL_ABI_92__
++ 	IMPORT_C virtual TInt SendMsg(TMessageBase* aMsg);	// the EPL (Symbian^3) slot, before HandleMsg
++#endif
+ 
+ 	/**
+ 	Processes a message for this logical channel.
+@@ -2007,9 +2029,11 @@
+ 	                iValue<0, a 'DoRequest' message with function number equal to ~iValue
+ 	*/
+ 	IMPORT_C virtual void HandleMsg(TMessageBase* aMsg)=0;
+-	// N95 hybrid: SendMsg after HandleMsg, so the first nine slots are the N95 kernel's (it has no
+-	// SendMsg); DLogicalChannel::Request calls it non-virtually for drivers built for that kernel
++#ifdef __KERNEL_ABI_92__
++	// 9.2 driver ABI: SendMsg after HandleMsg, so the first nine slots are the 9.2 kernel's (it has no
++	// SendMsg); DLogicalChannel::Request calls it non-virtually for the phone's own drivers
+  	IMPORT_C virtual TInt SendMsg(TMessageBase* aMsg);
++#endif
+ 	IMPORT_C void SetDfcQ(TDfcQue* aDfcQ);
+ public:
+ 	static void MsgQFunc(TAny* aPtr);
+--- a/kernel/eka/kernel/device.cpp	2026-11-26 15:22:08.690330581 +0100
++++ b/kernel/eka/kernel/device.cpp	2026-11-26 15:48:08.560663044 +0100
+@@ -92,13 +92,19 @@
+ 	return r;
+ 	}
+ 
+-// N95 hybrid (kernel ABI 9.2): drivers loaded from C:/E: are third-party ones built for the N95's
+-// kernel; ours are all in ROM (tools/personality/kabi.py compares the two kernels' driver-facing vtables)
++#ifdef __KERNEL_ABI_92__
++// Kernel built for a Symbian 9.x personality (driver_abi = "9.2", personalities/<p>/kabi.toml). Two kinds of driver
++// meet here: ours, built against this kernel's headers (SendMsg after HandleMsg), and the phone's own, built for its
++// 9.2 kernel (no SendMsg slot). By construction of our ROM (tools/device.py build; tests/kernel_driver_abi_test.py)
++// the XIP core holds only our kernel-side binaries and none of the firmware's, so the phone's drivers are exactly the
++// RAM-loaded ones (ROFS, C:, E:). A Symbian^3 / Belle kernel (driver_abi = "symbian3") has the phones' own layout
++// and needs none of this.
+ static TBool Is92Driver(DCodeSeg* aSeg)
+ 	{
+ 	const TRomHeader& rh = Epoc::RomHeader();
+ 	return aSeg && (aSeg->iRunAddress < rh.iRomBase || aSeg->iRunAddress >= rh.iRomBase + rh.iRomSize);
+ 	}
++#endif
+ 
+ TInt DoLogicalDeviceLoad(DCodeSeg* aSeg)
+ 	{
+@@ -222,8 +228,10 @@
+ 	TUint32 uid2=aDeviceType ? KPhysicalDeviceDriverUidValue : KLogicalDeviceDriverUidValue;
+ 	if (TUint32(pS->iUids.iUid[1].iUid)!=uid2)
+ 		return KErrNotSupported;
++#ifdef __KERNEL_ABI_92__
+ 	if (Is92Driver(pS))
+-		Kern::Printf("N95COMPAT: loading %S, a driver built for the N95 kernel (9.2 ABI)", pS->iFileName);
++		Kern::Printf("N95COMPAT: loading %S, the phone's own driver (9.2 driver ABI)", pS->iFileName);
++#endif
+ 
+ 	NKern::ThreadEnterCS();
+ 	TInt r;
+@@ -893,9 +901,11 @@
+ 		}
+ 	else
+ 		m.iArg[1]=a2;
+-	// a driver built for the N95 kernel has no SendMsg slot (its slot 9 is past its vtable)
++#ifdef __KERNEL_ABI_92__
++	// the phone's own 9.2 driver has no SendMsg slot (its slot 9 is past its vtable)
+ 	if (iDevice && Is92Driver(iDevice->iCodeSeg))
+ 		return DLogicalChannel::SendMsg(&m);
++#endif
+ 	return SendMsg(&m);
+ 	}
+ 
+--- a/kernel/eka/rombuild/rm_debug_svr.iby	2026-11-26 15:32:08.267538995 +0100
++++ b/kernel/eka/rombuild/rm_debug_svr.iby	2026-11-26 15:48:08.562662900 +0100
+@@ -25,7 +25,7 @@
+ #ifdef KMAIN
+ 
+ // Debug Device Driver
+-extension[VARID]=  \Epoc32\Release\##KMAIN##\##BUILD##\rm_debug.ldd		\sys\bin\rm_debug.ldd
++extension[VARID]=  \Epoc32\Release\##KMAIN##\##BUILD##\_##VARIANT##_rm_debug.ldd		\sys\bin\rm_debug.ldd
+ 
+ // Debug Security Server
+ file=			\Epoc32\Release\##MAIN##\##BUILD##\rm_debug_svr.exe		\sys\bin\rm_debug_svr.exe
+--- a/kernel/eka/drivers/locmedia/elocd_variant.mmp	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/eka/drivers/locmedia/elocd_variant.mmp	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,49 @@
++// qembian (kernelhwsrv patch 0028): elocd.mmp built per baseport variant (_<variant>_elocd.ldd), so it has the kernel
++// driver ABI of the personalities that baseport serves (variant.mmh -> kabi.mmh). Kept in step with elocd.mmp.
++#include <variant.mmh>
++// Copyright (c) 1998-2009 Nokia Corporation and/or its subsidiary(-ies).
++// All rights reserved.
++// This component and the accompanying materials are made available
++// under the terms of the License "Eclipse Public License v1.0"
++// which accompanies this distribution, and is available
++// at the URL "http://www.eclipse.org/legal/epl-v10.html".
++//
++// Initial Contributors:
++// Nokia Corporation - initial contribution.
++//
++// Contributors:
++//
++// Description:
++// e32/drivers/locmedia/elocd.mmp
++// 
++//
++
++#ifndef WINS
++//macro __CONCURRENT_PAGING_INSTRUMENTATION__
++#endif
++
++#include "elocd.mmh"
++#include "../../kernel/kern_ext.mmh"
++
++USERINCLUDE	../../include/drivers
++USERINCLUDE traces
++target			VariantTarget(elocd,ldd)
++noexportlibrary
++targettype		ldd
++source			locmedia.cpp
++source			dmasupport.cpp
++
++linkas			elocd.ldd
++epocallowdlldata
++
++deffile 		../../~/elocd.def
++
++start wins
++win32_headers
++end
++
++uid				0 0x100000c9
++VENDORID 0x70000001
++capability		all
++
++SMPSAFE
+\ No newline at end of file
+--- a/kernel/eka/drivers/ecomm/ecomm_variant.mmp	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/eka/drivers/ecomm/ecomm_variant.mmp	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,34 @@
++// qembian (kernelhwsrv patch 0028): ecomm.mmp built per baseport variant (_<variant>_ecomm.ldd), so it has the kernel
++// driver ABI of the personalities that baseport serves (variant.mmh -> kabi.mmh). Kept in step with ecomm.mmp.
++#include <variant.mmh>
++// Copyright (c) 1998-2009 Nokia Corporation and/or its subsidiary(-ies).
++// All rights reserved.
++// This component and the accompanying materials are made available
++// under the terms of the License "Eclipse Public License v1.0"
++// which accompanies this distribution, and is available
++// at the URL "http://www.eclipse.org/legal/epl-v10.html".
++//
++// Initial Contributors:
++// Nokia Corporation - initial contribution.
++//
++// Contributors:
++//
++// Description:
++// e32/drivers/ecomm/ecomm.mmp
++// 
++//
++
++#include "../../kernel/kern_ext.mmh"
++
++OS_LAYER_SYSTEMINCLUDE_SYMBIAN
++target			VariantTarget(ecomm,ldd)
++linkas			ecomm.ldd
++noexportlibrary
++targettype		ldd
++source			d_comm.cpp
++
++uid 			0 0x100000c9
++VENDORID 0x70000001
++capability		all
++
++SMPSAFE
+\ No newline at end of file
+--- a/kernel/eka/drivers/pipe/pipe_variant.mmp	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/eka/drivers/pipe/pipe_variant.mmp	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,47 @@
++// qembian (kernelhwsrv patch 0028): pipe.mmp built per baseport variant (_<variant>_pipelib.ldd), so it has the kernel
++// driver ABI of the personalities that baseport serves (variant.mmh -> kabi.mmh). Kept in step with pipe.mmp.
++#include <variant.mmh>
++// Copyright (c) 2006-2009 Nokia Corporation and/or its subsidiary(-ies).
++// All rights reserved.
++// This component and the accompanying materials are made available
++// under the terms of the License "Eclipse Public License v1.0"
++// which accompanies this distribution, and is available
++// at the URL "http://www.eclipse.org/legal/epl-v10.html".
++//
++// Initial Contributors:
++// Nokia Corporation - initial contribution.
++//
++// Contributors:
++//
++// Description:
++// e32/drivers/pipe/pipe.mmp
++// pipelib.ldd 
++// 
++//
++
++/**
++ @file
++*/
++
++
++#include  "../../kernel/kern_ext.mmh"
++
++USERINCLUDE ../../include/drivers
++target			VariantTarget(pipelib,ldd)
++linkas			pipelib.ldd
++noexportlibrary
++targettype		ldd
++source 			dpipe.cpp
++
++uid			 0x100000af
++VENDORID		 0x70000001
++
++
++start wins
++win32_headers
++end
++
++capability  all
++pageddata
++
++SMPSAFE
+--- a/kernel/eka/drivers/soundsc/soundsc_variant.mmp	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/eka/drivers/soundsc/soundsc_variant.mmp	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,44 @@
++// qembian (kernelhwsrv patch 0028): soundsc.mmp built per baseport variant (_<variant>_esoundsc.ldd), so it has the kernel
++// driver ABI of the personalities that baseport serves (variant.mmh -> kabi.mmh). Kept in step with soundsc.mmp.
++#include <variant.mmh>
++// Copyright (c) 2006-2009 Nokia Corporation and/or its subsidiary(-ies).
++// All rights reserved.
++// This component and the accompanying materials are made available
++// under the terms of the License "Eclipse Public License v1.0"
++// which accompanies this distribution, and is available
++// at the URL "http://www.eclipse.org/legal/epl-v10.html".
++//
++// Initial Contributors:
++// Nokia Corporation - initial contribution.
++//
++// Contributors:
++//
++// Description:
++// e32/drivers/soundsc/esoundsc.mmp
++// esoundsc.ldd shared chunk sound logical device driver.
++// 
++//
++
++/**
++ @file
++*/
++
++
++#include "../../kernel/kern_ext.mmh"
++
++systeminclude	../../include/drivers
++target			VariantTarget(esoundsc,ldd)
++linkas			esoundsc.ldd
++noexportlibrary
++targettype		ldd
++source			soundldd.cpp
++
++uid			0 0x100000cb
++VENDORID 0x70000001
++
++start wins
++win32_headers
++end
++
++capability		all
++SMPSAFE
+--- a/kernel/eka/drivers/debug/group/rm_debug_kerneldriver_variant.mmp	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/eka/drivers/debug/group/rm_debug_kerneldriver_variant.mmp	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,23 @@
++// qembian (kernelhwsrv patch 0028): rm_debug_kerneldriver.mmp built per baseport variant (_<variant>_rm_debug.ldd), so it has the kernel
++// driver ABI of the personalities that baseport serves (variant.mmh -> kabi.mmh). Kept in step with rm_debug_kerneldriver.mmp.
++#include <variant.mmh>
++// Copyright (c) 2009 Nokia Corporation and/or its subsidiary(-ies).
++// All rights reserved.
++// This component and the accompanying materials are made available
++// under the terms of the License "Eclipse Public License v1.0"
++// which accompanies this distribution, and is available
++// at the URL "http://www.eclipse.org/legal/epl-v10.html".
++//
++// Initial Contributors:
++// Nokia Corporation - initial contribution.
++//
++// Contributors:
++//
++// Description:
++//
++
++#include "rm_debug_kerneldriver.mmh"
++target			VariantTarget(rm_debug,ldd)
++linkas			rm_debug.ldd
++noexportlibrary
++TARGETTYPE LDD
+--- a/kernel/eka/kernel/exstart_variant.mmp	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/eka/kernel/exstart_variant.mmp	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,48 @@
++// qembian (kernelhwsrv patch 0028): exstart.mmp built per baseport variant (_<variant>_exstart.dll), so it has the kernel
++// driver ABI of the personalities that baseport serves (variant.mmh -> kabi.mmh). Kept in step with exstart.mmp.
++#include <variant.mmh>
++// Copyright (c) 1998-2009 Nokia Corporation and/or its subsidiary(-ies).
++// All rights reserved.
++// This component and the accompanying materials are made available
++// under the terms of the License "Eclipse Public License v1.0"
++// which accompanies this distribution, and is available
++// at the URL "http://www.eclipse.org/legal/epl-v10.html".
++//
++// Initial Contributors:
++// Nokia Corporation - initial contribution.
++//
++// Contributors:
++//
++// Description:
++// e32/kernel/exstart.mmp
++// 
++//
++target				VariantTarget(exstart,dll)
++linkas				exstart.dll
++noexportlibrary
++targettype			kext
++
++#include "kern_ext.mmh"
++
++sourcepath			.
++source				exstart.cpp
++
++
++#ifdef WINS
++library			emulator.lib
++#endif
++
++epocallowdlldata
++
++uid 				0x1000008d 0x10004087
++VENDORID 0x70000001
++
++romtarget			exstart.dll
++
++start wins
++win32_headers
++end
++
++capability		all
++
++SMPSAFE

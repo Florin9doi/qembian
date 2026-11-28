@@ -21,9 +21,29 @@ static void *gles_in(SyborgGlState *s, uint32_t va, size_t n)
     if (!va || n > (64u << 20)) {
         return NULL;
     }
+    if (gl_rp.on) {
+        return (void *)gl_replay_take(va, n);
+    }
+    if (gl_inl.k) {                     /* a draw that did not wait: its reads are in the command, nothing else */
+        const void *d = gl_arr_find(va, n);
+        if (!d) {
+            return NULL;
+        }
+        gl_capture_payload(s, GL_PAY_READ, va, d, n, false);
+        return (void *)d;
+    }
+    if (gl_inl.on) {                    /* the caller did not wait: its array is in the command, nothing else */
+        gl_inl.on = false;
+        if (n > gl_inl.n) {
+            return NULL;
+        }
+        gl_capture_payload(s, GL_PAY_READ, va, gl_inl.p, n, false);
+        return (void *)gl_inl.p;
+    }
     void *d = (void *)user_map_read(s, va, n);
     if (d) {
         s->st_in_direct += n;
+        gl_capture_payload(s, GL_PAY_READ, va, d, n, false);
         return d;
     }
     void *h = gl_tmp(s, n);
@@ -31,6 +51,7 @@ static void *gles_in(SyborgGlState *s, uint32_t va, size_t n)
         return NULL;
     }
     s->st_in_copied += n;
+    gl_capture_payload(s, GL_PAY_READ, va, h, n, false);
     return h;
 }
 
@@ -57,6 +78,11 @@ static char *gles_string(SyborgGlState *s, uint32_t va)
     if (!va) {
         return NULL;
     }
+    if (gl_rp.on) {
+        const char *r = gl_replay_take(va, SIZE_MAX);
+        return r ? g_strdup(r) : NULL;
+    }
+    uint32_t va0 = va;
     GString *g = g_string_new(NULL);
     char b[256];
     while (g->len < (1u << 20)) {
@@ -67,6 +93,7 @@ static char *gles_string(SyborgGlState *s, uint32_t va)
         char *z = memchr(b, 0, chunk);
         if (z) {
             g_string_append_len(g, b, z - b);
+            gl_capture_payload(s, GL_PAY_READ, va0, g->str, g->len + 1, false);
             return g_string_free(g, FALSE);
         }
         g_string_append_len(g, b, chunk);
@@ -320,8 +347,7 @@ static void gles_pointer(Gl2HostCtx *c, int slot, int size, GLenum type, int nor
         return;
     }
     struct GlesArray *r = &c->arr[slot];
-    GLint ab = 0;
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &ab);
+    GLint ab = c->ab;
     r->size = size; r->type = type; r->norm = norm; r->stride = stride;
     r->buf = ab;
     r->va = ab ? 0 : ptr;
@@ -373,8 +399,7 @@ static int gles_draw_arrays(SyborgGlState *s, Gl2HostCtx *c, int lo, int hi, Gle
             return -1;
         }
     }
-    GLint ab = 0;
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &ab);
+    GLint ab = c->ab;
     int bound = 0;
     for (int i = 0; i < 16; i++) {
         struct GlesArray *r = &c->arr[i];
@@ -439,8 +464,7 @@ static void gles_draw(SyborgGlState *s, Gl2HostCtx *c, int elements, const uint3
             return;
         }
         int isz = gl1_type_size(a[2]);
-        GLint eb = 0;
-        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &eb);
+        GLint eb = c->eb;
         uint8_t *idx = NULL;
         size_t ib = (size_t)a[1] * isz;
         if (!eb) {
@@ -1264,8 +1288,51 @@ static int gles_call(SyborgGlState *s, int api, const uint32_t *w, size_t words)
         return 0;
     }
     gl2_use(s, c);
+    uint32_t fn = w[1];
+    size_t nw = words - 2;
+    if (fn & SYGL_GL_INLINE) {          /* fn | flag | nargs << 16, then the input array */
+        size_t na = (fn >> 16) & 0xff;
+        if (na > nw) {
+            return 1;
+        }
+        fn &= 0xffff;
+        gl_inl.p = w + 2 + na;
+        gl_inl.n = (nw - na) * 4;
+        gl_inl.on = true;
+        nw = na;
+    } else if (fn & SYGL_GL_ARRAYS) {   /* fn | flag | nargs << 16, args, k, k x {va, bytes, data} */
+        size_t na = (fn >> 16) & 0xff, at = na + 1;
+        if (na + 1 > nw || w[2 + na] > GL_ARR_MAX) {
+            return 1;
+        }
+        int k = (int)w[2 + na];
+        for (int i = 0; i < k; i++) {
+            if (at + 2 > nw) {
+                return 1;
+            }
+            uint32_t len = w[2 + at + 1];
+            size_t dw = ((size_t)len + 3) / 4;
+            if (dw > nw - at - 2) {
+                return 1;
+            }
+            gl_inl.va[i] = w[2 + at];
+            gl_inl.len[i] = len;
+            gl_inl.data[i] = (const uint8_t *)(w + 2 + at + 2);
+            at += 2 + dw;
+        }
+        fn &= 0xffff;
+        gl_inl.k = k ? k : -1;          /* -1: none carried, still no guest reads (they would be stale) */
+        nw = na;
+    }
     size_t mark = gl_tmp_mark(s);       /* the call's inputs and outputs live until it returns */
-    int r = api == 1 ? gl1_call_1(s, c, w[1], w + 2, words - 2) : gl2_call_1(s, c, w[1], w + 2, words - 2);
+    int r = api == 1 ? gl1_call_1(s, c, fn, w + 2, nw) : gl2_call_1(s, c, fn, w + 2, nw);
+    gl_inl.on = false;
+    gl_inl.k = 0;
+    if (fn == (api == 1 ? GL1_FN_glBindBuffer : GL2_FN_glBindBuffer) ||
+        fn == (api == 1 ? GL1_FN_glDeleteBuffers : GL2_FN_glDeleteBuffers)) {
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &c->ab);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &c->eb);
+    }
     gl_tmp_release(s, mark);
     if (check < 0) {
         check = getenv("SYBORG_GL2_CHECK") && *getenv("SYBORG_GL2_CHECK") == '1';
@@ -1275,7 +1342,7 @@ static int gles_call(SyborgGlState *s, int api, const uint32_t *w, size_t words)
         GLenum e = glGetError();
         if (e != GL_NO_ERROR && logs++ < 200) {
             warn_report("syborg-gl: GL%d %s (ctx %08x): GL error 0x%x", api,
-                        api == 1 ? (w[1] < GL1_FN_COUNT ? n1[w[1]] : "?") : (w[1] < GL2_FN_COUNT ? n2[w[1]] : "?"),
+                        api == 1 ? (fn < GL1_FN_COUNT ? n1[fn] : "?") : (fn < GL2_FN_COUNT ? n2[fn] : "?"),
                         c->id, e);
         }
     }

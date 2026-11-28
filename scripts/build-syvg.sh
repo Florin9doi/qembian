@@ -18,7 +18,10 @@ cp $G/openvg/openvginterface/include/1.1/*.h "$B/inc/VG/1.1/"
 cp $G/openvg/openvginterface/include/1.0/*.h "$B/inc/VG/1.0/"
 mkdir -p "$B/inc/EGL"; cp $G/egl/eglinterface/include/1.4/egl.h $G/egl/eglinterface/include/1.4/eglext.h "$B/inc/EGL/"
 sed -i 's/^typedef VGuint VGHandle;/#include <stdint.h>\ntypedef uintptr_t VGHandle;  \/* host build: pointer-sized *\//' "$B/inc/VG/1.1/openvg.h"
-CXX=(${SYVG_CXX:-g++ -m64} -c -O2 -fPIC -std=gnu++11 -fno-exceptions -Wno-deprecated -D__OPENVGHEADERS_USE_VG_1_1 -DNDEBUG
+# -m64 only where g++ knows it (x86-64); arm64 g++ refuses it (bug 2026-11-27: the build on the Pixel 3a failed with
+# "g++: error: unrecognized command-line option '-m64'"; tests/build_syvg_flags_test.py)
+case "$(uname -m)" in x86_64) DEF_CXX="g++ -m64" ;; *) DEF_CXX="g++" ;; esac
+CXX=(${SYVG_CXX:-$DEF_CXX} -c -O2 -fPIC -std=gnu++11 -fno-exceptions -Wno-deprecated -D__OPENVGHEADERS_USE_VG_1_1 -DNDEBUG -ffp-contract=off
      -I"$B/ri" -I"$B/ri/include" -I"$B/inc" -I"$B/inc/VG" -Isrc/syvg)
 # the RI's own rasteriser is replaced by vgraster.cpp (fills on the GPU); vghost.cpp is the RI's drawables,
 # images and targets on syborg-gl (both ported from the v1 guest code, src/khr)

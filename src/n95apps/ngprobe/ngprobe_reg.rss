@@ -1,0 +1,10 @@
+// ngprobe's entry in the application menu (ngprobe.cpp)
+#include <appinfo.rh>
+
+UID2 KUidAppRegistrationResourceFile
+UID3 0xE0001DCA
+
+RESOURCE APP_REGISTRATION_INFO
+	{
+	app_file = "ngprobe";
+	}

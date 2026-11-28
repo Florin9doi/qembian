@@ -10,6 +10,8 @@ rewritten with LF, patches diffed from it came out LF, and only a fresh epocroot
                                         source, and no hunk only changes line endings. --fix rewrites the
                                         patches (re-diffing the ones with ending-only changes)
   tools/patch_eol.py apply              apply every patch set, in setup order, to clean pinned sources
+  tools/patch_eol.py lint|apply --with-clang
+                                      also check the opt-in clang series after the normal kernel patches
   tools/patch_eol.py epocroot [--fix]   the patched files in build/epocroot still have the pinned
                                         source's line endings (an LF rewrite there makes LF patches)
 
@@ -59,7 +61,7 @@ class PatchSet:
         self.patches = patches    # patch files in apply order
 
 
-def patch_sets(root=ROOT):
+def patch_sets(root=ROOT, with_clang=False):
     """The setup script's apply_patches calls, resolved to checkouts and ordered patch files."""
     text = read_text(os.path.join(root, 'scripts', 'setup-epocroot.sh')).replace('\\\n', ' ')
     revs = {}
@@ -83,6 +85,10 @@ def patch_sets(root=ROOT):
         files.sort(key=os.path.basename)   # file-name order across directories, as apply_patches
         name = srcs[pkg]
         sets.append(PatchSet(pkg, os.path.join(root, 'external', name), revs.get(name, 'HEAD'), files))
+    if with_clang:
+        # Clang syntax is deliberately opt-in, after all normal/personality patches.
+        kernel = next(ps for ps in sets if ps.pkg == 'sf/os/kernelhwsrv')
+        kernel.patches += sorted(glob.glob(os.path.join(root, 'patches/kernelhwsrv/clang/*.patch')))
     return sets
 
 
@@ -373,11 +379,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
     l = sub.add_parser('lint'); l.add_argument('--fix', action='store_true')
-    sub.add_parser('apply')
+    apply = sub.add_parser('apply')
+    for parser in (l, apply):
+        parser.add_argument('--with-clang', action='store_true',
+                            help='also check the opt-in kernel clang patches, after the normal series')
     e = sub.add_parser('epocroot'); e.add_argument('--fix', action='store_true')
     e.add_argument('--root', default=EPOCROOT)
     a = ap.parse_args(argv)
-    sets = patch_sets()
+    sets = patch_sets(with_clang=getattr(a, 'with_clang', False))
     missing = [ps.checkout for ps in sets if ps.patches and not os.path.isdir(os.path.join(ps.checkout, '.git'))]
     if missing:
         print('patch_eol: pinned checkouts missing (scripts/fetch.sh): ' + ', '.join(missing), file=sys.stderr)

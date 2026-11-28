@@ -115,6 +115,15 @@ def device_cpu():
 STANDIN_EXT = {'ldd': 'ldd', 'pdd': 'pdd', 'extension': 'pdd', 'kext': 'dll', 'kext-ldd': 'ldd'}
 
 
+def sync_standins(src=os.path.join(ROOT, 'src/standins'), dst=STANDINS):
+    """refresh the baseport's copy of src/standins (what the hosted build compiles). Bug 2026-11-28: only an ARM
+    build for the syborg baseport (scripts/build-standins.sh on the N95) refreshed it, so a new stand-in (the
+    808's nfcdrv) was missing from the hosted build and an edited one was built stale."""
+    if not os.path.isdir(os.path.dirname(dst.rstrip('/'))):
+        return
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+
+
 def device_standins():
     """the profile's [[standins]] as built-in modules: (module name, ROM file name, .mmp), resolved as the ARM
     ROM build does (tools/device.py standin_mmp / standins_oby). Until 2026-11-12 the list was the N95's,
@@ -127,6 +136,7 @@ def device_standins():
         return []
     sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import device as devmodel
+    sync_standins()
     out = []
     for st in json.loads(raw):
         if st.get('baseport'):          # a baseport binary under another ROM name: no stand-in source
@@ -512,6 +522,23 @@ def cpio(path, entries):
 SEED_SHARE = None
 
 
+def seed_dir(dev):
+    """build/seeds/<dev>; a firmware overlay without its own seed (a device id of the same model, e.g. the 808's
+    resolution experiment nokia-808-res30) uses its model's seed: the same firmware's drives past first boot.
+    Bug 2026-11-27: the res30 bundle for the Pixel came out without drives."""
+    own = os.path.join(ROOT, 'build/seeds', dev)
+    if os.path.isdir(own):
+        return own
+    try:
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import device as devmodel
+        model = devmodel.load(dev).get('_model')
+    except Exception:
+        model = None
+    base = os.path.join(ROOT, 'build/seeds', model) if model else own
+    return base if os.path.isdir(base) else own
+
+
 def hosted_seed(src, dev):
     """the device's drive seed with every SQLite log checkpointed (tools/hosted/cleanseed.py: hosted boots replay
     the logs a running QEMU phone left, and the 808's SQL server took those databases for corrupt); rebuilt when
@@ -531,12 +558,11 @@ def hosted_seed(src, dev):
     return out
 
 
-# Fake-modem replies the hosted board holds back for now (QEMU keeps them):
-# - 8C 21 (UICC power control, NFC secure element; 2026-11-13): with it nfcserver finishes starting, and right after
-#   it the state manager's command thread panics USER 11 (a descriptor overflow in TDes16::AppendFormatList) while
-#   running dcmostartupcustcmd.dll, on the hosted kernel only: system state 117, the modem resets the phone. Without
-#   it Settings -> Phone hangs (as before). Open: docs/hosted-eka2/roadmap.md.
-HOSTED_HOLD_REPLIES = ('8C 21 ',)
+# Fake-modem table replies the hosted board holds back (QEMU keeps them); none today. 8C 21 (UICC power control, the
+# 808's NFC server) was held 2026-11-13..28: with it the state manager's command thread panicked USER 11 on hosted
+# only. Cause: no ROM DLL's entry point ran on hosted (DataInit flag dropped, mcodeseg.cpp), so dscstore.dll formatted
+# its SQL into a zero-length buffer. Fixed; 8C 21 is now answered in code (syborg_modem_core.c), by service.
+HOSTED_HOLD_REPLIES = ()
 
 
 def rom_setup(dev):
@@ -582,6 +608,11 @@ def rom_setup(dev):
         pass
     args = 'rom /rom/%s\nbase %x\nsize %x\neuser_expdir %x\nstubs %x %x\npersonality %x\n' % (
         os.path.basename(real), idx['base'], len(img), im['expdir'], lo, hi, pers)
+    # the phone's RAM (profile board.ram_mb, as QEMU's -m): the kernel's default is 128 MB (bug 2026-11-28)
+    ram = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/device.py'), 'get', 'board.ram_mb'], env=env,
+                         capture_output=True, text=True).stdout.strip()
+    if ram.isdigit() and int(ram) > 0:
+        args += 'ram_mb %d\n' % int(ram)
     try:
         qa = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/device.py'), 'qemu-args'], env=env,
                             capture_output=True, text=True, check=True).stdout.split()
@@ -610,7 +641,7 @@ def rom_setup(dev):
         args += 'rofs /rom/%s.rofs\n' % os.path.basename(real)      # the flash window (medrofs)
     # the drives past first boot (C: and E: NVMemory images), shared read-only; tests map them private
     global SEED_SHARE
-    seed = hosted_seed(os.path.join(ROOT, 'build/seeds', dev), dev)
+    seed = hosted_seed(seed_dir(dev), dev)
     if os.path.exists(os.path.join(seed, 'nvmemory.img')):
         SEED_SHARE = seed
         args += 'nvmem /seed/nvmemory.img\n'

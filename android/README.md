@@ -23,6 +23,38 @@ Then start "qembian" on the phone, unlocked and in front: the first start copies
 seconds) and boots. `adb logcat -s qembian` shows QEMU's output; the phone's serial log is
 `adb shell run-as org.qembian.phone cat files/devices/nokia-808-rm807/serial.log`.
 
+Drives (C:, E:) live in `files/devices/DEVICE_ID/` and survive app and bundle updates. For a factory-fresh phone:
+`adb shell run-as org.qembian.phone rm -rf files/devices/nokia-808-rm807` (the next start copies the seed again).
+
+## State of the build (2026-11-28, evening)
+
+Built from the tree of 2026-11-28 (APK + `libqemu-syborg.so` + the 808 bundle in `build/android/bundles/`):
+- The GL work of the Pixel 3a night (docs/hosted-eka2/pixel-3a-night-2026-11-28.md) is in: everything in the
+  OpenVG library and `syborg_gl.c` (blit/clear fast paths, no read-back for whole-image writes, vgImageSubData straight
+  into textures, image render targets without copies, attribute lists in one read, reused call buffers). On Android
+  OpenVG runs on the vCPU thread, so this is emulated-phone time saved. Not in (hosted-only): the GL channel's bells
+  and direct reads, CPU pinning, the governor.
+- MSAA stays 4x (`syborg-gl.msaa=4` in the bundle): the stock 360x640 808, scaled up to the panel.
+- The 808 ROM has the NFC chip stand-in (docs/hacks.md H-nfc-pn544): Bounce Boing Battle and other NFC clients start.
+- Multitouch (2026-11-28): the app sends every finger with its own number (`Native.touch(finger, x, y, state)`,
+  state 1 down / 0 up / 2 cancelled; a finger keeps its number until it lifts), the JNI calls the touch device
+  directly (`syborg_pointer_touch`, hw/arm/syborg_input.c: per-finger press state and move merging), and the
+  808's exyin reports 2 pointers to the window server (docs/hacks.md H-touch-mt). Before, only the first finger
+  of a gesture was followed. The device test: `tests/syborg_pointer_mt_test.py`.
+- Also in (shared with the hosted Pixel build): the guest GL library's no-wait draws, inline uniforms, location
+  cache, and no exec calls per GL/VG call (docs/hosted-eka2/gl-speedup-plan.md, Status). On Android these save
+  emulated-CPU time (every exec call is an emulated kernel entry): the GL probe in QEMU on the PC went from 50-85 to
+  145-333 fps.
+- Not measured on Android yet. What to compare with the 2026-11-13 build (the plan's checklist,
+  docs/research/android-port.md section 5): boot time to the home screen (`101f8766/41 = 110` in serial.log), home
+  swipes and list scrolling by eye, `top -H` of the app (vCPU vs GL worker). The app passes no environment to QEMU,
+  so `SYBORG_GL_STATS` (per-function GL times) is not available on the phone yet.
+
+Build traps found 2026-11-28 (`tests/android_build_sync_test.py` keeps them closed): `native/build.sh` must copy every
+`src/qemu-syborg` file the desktop build copies (`scripts/build-qemu-modern.sh`): `ui/avrec.c` (QEMU's meson build
+needs it after patch 0010; there is no ffmpeg to spawn on a phone, so recording does nothing) and the generated
+`hw/arm/syborg*.inc`.
+
 ## Layout
 
 | Path | What |

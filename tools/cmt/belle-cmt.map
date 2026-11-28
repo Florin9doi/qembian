@@ -1,0 +1,9 @@
+# The Belle FP2 RAPUYAMA phones (701 RM-774, 808 RM-807): the N8's boot chain (n8-cmt.map) with their own images
+# (tools/cmt/n8img.py --device ID --out build/cmt-ID; probe.py --map-dir build/n8-cmt=build/cmt-ID).
+include n8-cmt.map
+# ASIC id: their NLoader (SDRAM 0x10010000..) wants RAPUYAMA v2.1 ("HW / SW version mismatch (1.1 <-> 2.1)" and a halt
+# with the N8's 0x1107) [V: 701 NLoader's XTI line]. ADA and ISASW keep the N8's 0x1107: for a v2.x chip both take
+# a TrustZone path (ADA 0x30000554..: SMC into the boot ROM via 0x2040005x; ISASW's secure-call gate: SMC #0 at
+# 0xc628d8d8 on the 701, an undefined-instruction fault here) and the boot-ROM stand-in has no secure world; with
+# 0x1107 they make the non-secure ROM calls (fn 0x1f) the N8's do [V]
+valpc 0x20030300 0x00002107 0x10010000 0x10100000

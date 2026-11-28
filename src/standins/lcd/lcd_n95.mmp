@@ -12,6 +12,8 @@ MACRO			SYBORG_FB_NUM_MODES=2
 MACRO			SYBORG_FB_N95
 SYSTEMINCLUDE	AsspNKernIncludePath
 SYSTEMINCLUDE	../../fb
+USERINCLUDE		../_shared ../../specific	// boardconfig.h: device values from the board (lcd.twips_w/_h)
+MACRO			SYBORG_FB_BOARD_CONFIG
 SOURCEPATH		../../fb
 SOURCE			syborg_fb.cpp
 LIBRARY			PlatformLib

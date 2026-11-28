@@ -60,10 +60,10 @@ Extracted copies (git-ignored): `build/n95-cmt/` (MCUSW as a NOR image from 0x20
 
 ### 2.3 Flashing: who does what [V from the owner's research, re-checked]
 
-Owner's material: `~/work/symbian-clang/n958gb-flash/` (STATUS.md, BB5_FLASH_ORCHESTRATION.md,
-bb5-security-analysis.md, pcap captures, `RM-320/ups_cmt.bin`, `ups_ape.bin`), `~/work/nokia-phoenix/`
+Owner's material: `~/work/symbian-clang/n958gb-flash/` (pcap captures, `RM-320/ups_cmt.bin`, `ups_ape.bin`; its notes
+STATUS.md, BB5_FLASH_ORCHESTRATION.md, bb5-security-analysis.md are now in `~/work/nokia_flash/docs/n95/`), `~/work/nokia-phoenix/`
 (bb5-ups-internals.md, bb5-adl-wire-format.md, fg-file-format.md, decompiled Phoenix DLLs), the Zig flasher
-`~/work/symbian-clang/nokia_flash/` (fiasco/fbus/phonet/usb, `flash`, `nand-read` commands).
+`~/work/nokia_flash/` (fiasco/fbus/phonet/usb, `flash`, `nand-read` commands).
 
 - The PC first uploads two Update Servers (the "flash-time receivers"). Verified byte for byte today:
   `ups_cmt.bin` = 1024-byte header + the C0R's **UPDAPP** partition (213 888 bytes); `ups_ape.bin` =

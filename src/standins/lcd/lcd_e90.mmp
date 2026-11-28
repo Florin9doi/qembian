@@ -14,6 +14,8 @@ MACRO			SYBORG_FB_SCREEN1_W=240
 MACRO			SYBORG_FB_SCREEN1_H=320
 SYSTEMINCLUDE	AsspNKernIncludePath
 SYSTEMINCLUDE	../../fb
+USERINCLUDE		../_shared ../../specific	// boardconfig.h: device values from the board (lcd.twips_w/_h)
+MACRO			SYBORG_FB_BOARD_CONFIG
 SOURCEPATH		../../fb
 SOURCE			syborg_fb.cpp
 LIBRARY			PlatformLib

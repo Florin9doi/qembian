@@ -14,3 +14,10 @@
 fmradioaudiocontrol.dll+0x126  0bd0  0be0   # fmradioaudiocontrol.dll+0x126 ConstructL: connect failure not fatal  [H-fmradio-none]
 fmradioaudiocontrol.dll+0x422  10b5fff7  0420c043   # fmradioaudiocontrol.dll+0x422 send helper -> KErrNotSupported  [H-fmradio-none]
 fmradioaudiocontrol.dll+0x426  70ee  7047   # (continued: bx lr)  [H-fmradio-none]
+
+# H-808-protected-uid: installserver.exe refuses a protected-range package UID from an untrusted (unsigned)
+# controller (installationplanner.cpp:405, IsPackageUidProtected = (uid & 0x80000000)?no:yes). The N-Gage
+# compat app and other Nokia-UID packages trip this (-10254 UIDPackageViolation) even with AllowUnsigned on.
+# The gate: `cmp valstatus,#0x32; bge skip; <uid sign test>; beq skip; DisplayError(18); Leave`. Make the
+# first branch unconditional so the whole gate is skipped. Pairs with H-808-allow-unsigned (swipolicy.ini).
+installserver.exe+0x67e6  0eda  0ee0   # bge skip -> b skip: accept protected-UID unsigned packages  [H-808-protected-uid]

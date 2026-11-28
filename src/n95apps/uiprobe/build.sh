@@ -38,15 +38,17 @@ for _ in $(seq 60); do
   [ -n "$hit" ] || { cat "$OBJ/cc.log"; exit 1; }
   mkdir -p "$SHIM/$(dirname "$miss")"; ln -sfn "$hit" "$SHIM/$miss"
 done
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/startup.s"
+"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/fault.o" "$HERE/fault.s"
 LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 LIBS="$OBJ/lib"; rm -rf "$LIBS"; mkdir -p "$LIBS"; ln -s "$LIBDIR"/* "$LIBS/"
 LINK="uiprobe{000a0000}[e0001dd0].dll"
 DSOS=(); for d in euser ws32 cone eikcore eikcoctl avkon ecom fbscli egul eikctl scppnwdl drtaeabi dfpaeabi; do DSOS+=("$LIBDIR/$d.dso"); done
 echo "UIPROBE { global: _Z24ImplementationGroupProxyRi; local: *; };" > "$OBJ/uiprobe.vers"
+# startup: the SDK's own edll.lib + usrt2_2.lib (static constructors, the image's exception descriptor;
+# docs/research/clang-apps.md)
 "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 \
   --version-script "$OBJ/uiprobe.vers" --entry _E32Dll -u _E32Dll -soname "$LINK" \
-  "$OBJ/startup.o" "$OBJ/uiprobe.o" "${DSOS[@]}" "$LIBGCC" -Map "$OBJ/uiprobe.map" -o "$OBJ/uiprobe.elf"
+  "$SDK/release/armv5/urel/edll.lib" "$OBJ/uiprobe.o" "$OBJ/fault.o" "$SDK/release/armv5/urel/usrt2_2.lib" "${DSOS[@]}" "$LIBGCC" -Map "$OBJ/uiprobe.map" -o "$OBJ/uiprobe.elf"
 "$E2E" --elfinput="$OBJ/uiprobe.elf" --output="$OUT/uiprobe.dll" --targettype=PLUGIN --linkas="$LINK" \
   --uid1=0x10000079 --uid2=0x10009D8D --uid3=0xE0001DD0 --sid=0xE0001DD0 --vid=0x0 --capability=All-TCB \
   --fpu=softvfp --definput="$HERE/uiprobe.def" --dso="$OBJ/uiprobe.dso" \

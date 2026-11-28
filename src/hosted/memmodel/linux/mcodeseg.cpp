@@ -118,8 +118,15 @@ TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, T
 	{
 	if (iAttr & ECodeSegAttKernel)
 		{
-		Kern::Printf("HOSTED: RAM-loaded kernel module %S not supported", &iRootName);
-		return KErrNotSupported;
+		// a kernel-side module loaded from ROFS (the N8 Delight's lightpdd.pdd): served by the built-in module of the
+		// same file name as a ROM one is (DoCreate); the loader still copies the ARM image into the RAM code area,
+		// which is never run. Bug 2026-11-28: refused, the light server panicked (-5) and the N8 faulted (KERN 102).
+		iModule = HostedFindModule(iRootName);
+		if (iModule < 0)
+			{
+			Kern::Printf("HOSTED: RAM-loaded kernel module %S has no hosted build", &iRootName);
+			return KErrNotSupported;
+			}
 		}
 	if (aInfo.iCodeSize <= 0)
 		return KErrCorrupt;
@@ -171,6 +178,8 @@ TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, T
 	aInfo.iExceptionDescriptor = iRamExceptionDescriptor;
 	iRunAddress = code;
 	iSize = map;
+	if (iModule >= 0)
+		aInfo.iFileEntryPoint = (TLinAddr)ModuleEntryThunk(iModule);	// the built-in module (see above)
 	if (total)
 		iMark |= EMarkData | EMarkDataPresent | (aExe ? 0 : EMarkDataInit);
 	__KTRACE_OPT(KDLL,Kern::Printf("DWin32CodeSeg %C RAM: code %08x+%x data run %08x load %08x size %x+%x",
@@ -237,6 +246,12 @@ TInt DWin32CodeSeg::DoCreate(TCodeSegCreateInfo& aInfo, DProcess* aProcess)
 	aInfo.iDataLoadAddress = h.iDataAddress;
 	aInfo.iDataRunAddress = h.iDataBssLinearBase;
 	aInfo.iExceptionDescriptor = h.iExceptionDescriptor;
+	// the ROM builder's data flags, as DEpocCodeSeg::DoCreate (XIP): DataInit says this image or a non-EXE
+	// dependency needs its entry point called at attach (static constructors), and the flags cover the whole
+	// dependency graph (EMarkRecursiveFlagsValid). Bug 2026-11-28: hosted set Data/DataPresent only, so no ROM DLL's
+	// entry point ran; the 808's dscstore.dll kept its zero-initialised query length and the state manager's
+	// command thread panicked USER 11 formatting its SQL (state 117, reset), hosted only. Regression: kn_efile.
+	iMark |= (h.iFlags & (KRomImageFlagData | KRomImageFlagDataInit | KRomImageFlagDataPresent)) | EMarkRecursiveFlagsValid;
 	if (iRealDataSize)
 		{
 		// the initial .data is in the ROM at iDataAddress: keep a copy as the template for each process

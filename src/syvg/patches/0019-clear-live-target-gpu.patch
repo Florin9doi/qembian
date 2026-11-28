@@ -1,0 +1,23 @@
+qembian: Image::clear of an image that is a live render target clears its target surface on the GPU
+(src/syvg/vghost.cpp khrHostImageClear) instead of a read-back, a CPU clear and an upload.
+
+--- a/riImage.cpp	2026-11-28 01:06:39.219266747 +0100
++++ b/riImage.cpp	2026-11-28 01:06:39.239832040 +0100
+@@ -620,10 +620,17 @@
+ //the texture; 2026-11-28, docs/hosted-eka2/gl-transport-design.md 7.1. Bit-exact with the per-pixel loop (the same
+ //Color::pack): tests/vg_clear_fast_test.py. riClearFastOff (tests) forces the old loop.
+ int riClearFastOff = 0;
++bool khrHostImageClear(Image* img, const Color& c, int x, int y, int w, int h);	//qembian (src/syvg/vghost.cpp)
+ void Image::clear(const Color& clearColor, int x, int y, int w, int h)
+ {
+ 	RI_ASSERT(m_data);
+ 	RI_ASSERT(m_referenceCount > 0);
++	//qembian: an image that is a live render target is cleared on its target on the GPU (no read-back, no upload)
++	if(!riClearFastOff && khrHostImageClear(this, clearColor, x, y, w, h))
++	{
++		m_mipmapsValid = false;
++		return;
++	}
+ 
+ 	//intersect clear region with image bounds
+ 	Rectangle r(0,0,m_width,m_height);

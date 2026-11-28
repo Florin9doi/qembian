@@ -11,7 +11,6 @@ E2E="${ELF2E32:-$HOME/work/elf2e32_next/elf2e32_next_release}"
 OUT="$ROOT/build/n95apps"; OBJ="$OUT/obj-glprobe1"
 mkdir -p "$OUT" "$OBJ"
 sed 's#"\.\.\\symcpp\.h"#<symcpp.h>#' "$SDK/include/gcce/gcce.h" > "$OBJ/gcce_fixed.h"
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/../devagent/startup.s"
 "$GCC-g++" -c -march=armv5t -marm -mthumb-interwork -mfloat-abi=soft -O2 -std=gnu++98 \
   -nostdinc -fno-exceptions -fno-rtti -fno-threadsafe-statics -fshort-wchar -fno-strict-aliasing -fno-builtin \
   -Wno-attributes -Wno-narrowing -D__SYMBIAN32__ -D__EPOC32__ -D__MARM__ -D__MARM_ARMV5__ -D__EABI__ -D__GCCE__ \
@@ -23,8 +22,10 @@ ln -s "$SDK/release/armv5/lib"/* "$LIBS/"
 LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 LINK="glprobe1{000a0000}[e0001dc1].exe"
 L="$SDK/release/armv5/lib"
+# startup: the SDK's own eexe.lib + usrt2_2.lib (RunThread, C++ exception globals, the image's exception
+# descriptor, without which a Leave dies USER-EXEC 3; docs/research/clang-apps.md)
 "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 --default-symver \
-  --entry _E32Startup -u _E32Startup -soname "$LINK" "$OBJ/startup.o" "$OBJ/glprobe1.o" \
+  --entry _E32Startup -u _E32Startup -soname "$LINK" "$SDK/release/armv5/urel/eexe.lib" "$OBJ/glprobe1.o" "$SDK/release/armv5/urel/usrt2_2.lib" \
   "$L/euser.dso" "$L/efsrv.dso" "$L/ws32.dso" "$L/scppnwdl.dso" "$L/drtaeabi.dso" "$L/dfpaeabi.dso" \
   "$L/libgles_cm.dso" "$LIBGCC" -o "$OBJ/glprobe1.elf"
 "$E2E" --elfinput="$OBJ/glprobe1.elf" --output="$OUT/glprobe1.exe" --targettype=EXE --linkas="$LINK" \

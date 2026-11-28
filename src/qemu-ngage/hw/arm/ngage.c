@@ -47,12 +47,17 @@
 #include "hw/core/irq.h"
 #include "ngage_mmc.h"
 #include "ngage_keys.h"
+#include "ngage_dsp.h"
+#include "ngage_sim.h"
+#include "ngage_mbus.h"
 #include "ngage_lprf.h"
 #include "accel/tcg/cpu-loop.h"
 #include "tcg/insn-start-words.h"
 #include "exec/target_page.h"
 #include "chardev/char-fe.h"
 #include "system/system.h"
+#include "system/runstate.h"
+#include "system/reset.h"
 #include "qemu/cutils.h"
 #include "ui/console.h"
 #include "exec/cpu-common.h"
@@ -86,6 +91,7 @@ typedef struct {
     NgageRomRange rom_map[3];
     unsigned nrom_map;
     uint32_t nos_alias;             /* virtual address of physical flash 0 (the NOS's view, Q19) */
+    uint32_t nos_start;             /* flash offset where the scrambled NOS begins (nos_descramble.py ranges), 0 = unknown */
     const uint8_t *stub;            /* NOS stand-in stub, copied at stub_va (H-nos-standin) */
     size_t stub_len;
     uint32_t stub_va;
@@ -189,8 +195,16 @@ static const struct {
     uint32_t set;
     const char *why;
 } ngage_known[] = {
-    { 0x0c120020, 0x0c000000, "Q9: clock status; bit 26 after 0xC, bit 27 after 3 to +4: PLL locked [I]" },
-    { 0x0c149000, 0x00000001, "Q10: written 0x2210, bootstrap 0x37fc waits for bit 0: ready/ack [I]" },
+    { 0x0c120020, 0x0e000000, "Q9: clock status; bit 26 after 0xC, bit 27 after 3 to +4: PLL locked [I]; bit 25: the real NOS's clock after 0x20 (6600 0x52889e84 polls it, nos=real) [I]" },
+    { 0x0c149000, 0x00000001, "Q10: written 0x2210, bootstrap 0x37fc waits for bit 0: ready/ack [I]; one of the NOS's three PLLs (Hw_pll.c) [V]" },
+    /*
+     * The real NOS's PLLs (CORESW\\HWDRV\\Hw_pll.c, 6600 0x52987814: only 0x0C148000/9000/A000 accepted [V]):
+     * 0x2000 | mult << 7 | div << 5 | 0x10 (0x11 when 0x50000176 bit 15), then 0x52a56620 polls bit 0 = locked [V]
+     */
+    { 0x0c148000, 0x00000001, "H-nos-pll: NOS PLL 0x0C148000 bit 0 locked (6600 0x52a566a2 polls it, nos=real) [V code, I value]" },
+    { 0x0c14a000, 0x00000001, "H-nos-pll: NOS PLL 0x0C14A000 bit 0 locked [I]" },
+    /* the real NOS's FBUS UART (Fbus_drv.c): data 0x0C150500, status 0x0C150504 (6600 0x52a569fc maps bit 8 to its flag 8) */
+    { 0x0c150504, 0x00000100, "H-nos-fbus: FBUS status bit 8 = transmit buffer empty (Fbus_drv.c:502 asserts it, nos=real) [V code]" },
     /*
      * Nokia 3230: BC02_UART1.pdd (the CSR BlueCore on a UPP UART) polls the 16-bit register at 0x0C150572
      * for bit 7 before each byte (0x5041385C, no timeout): BTTestServer spun there for ever and starved
@@ -208,6 +222,8 @@ static const struct {
  * cold start.
  */
 static bool ngage_nos_entered;
+static bool ngage_nos_real;           /* -M ngage,nos=real: run the phone's own NOS (a descrambled ROM.bin,
+                                         eka1/tools/nos_descramble.py) instead of the stand-in stub */
 
 static uint32_t ngage_startup_handover(hwaddr word, uint32_t w)
 {
@@ -227,6 +243,184 @@ static uint32_t ngage_startup_handover(hwaddr word, uint32_t w)
     return w;
 }
 
+/*
+ * Sleep-clock counter, H-nos-sleepclk (DCT4 NOS): the real NOS's calibration (6600 0x5289d3bc) reads the period at
+ * 0x0C150114 and the counter at 0x0C150112, counts its 0x20-unit delays over half a period and divides by the
+ * ticks gone (EUser divide 0x50389204). The counter counts down and wraps at the period [V, the code's elapsed
+ * arithmetic]; 32768 Hz and the period 0x1000 when none was written [I]. Unanswered (0, 0) gave 0/0: a
+ * USER-EXEC 3 panic in the Supervisor and the board's fatal loop.
+ */
+#define NGAGE_IROM_SIZE 0x2000          /* H-nos-irom: offsets seen up to 0xF38 */
+#define NGAGE_SLEEPCLK_HZ 32768
+#define NGAGE_SLEEPCLK_PERIOD 0x1000
+
+/*
+ * The OS timer on the sleep clock, H-nos-ostimer (nos=real): the prescaler 0x0C150112 counts down over the period
+ * 0x0C150114 (the NOS writes 0x9F after its calibration); each wrap steps the 16-bit up-counter 0x0C150116; when
+ * it reaches the compare 0x0C150118 CTSI status 1 bit 7 is raised (the CTSI IRQ line, source 25). The NOS sets the
+ * next compare from 0x0C150116 (0x52892034, after waiting for a non-zero prescaler); its tick 0x528921d0 is
+ * registered for that bit (0x52891b3c) [V code; I rate].
+ */
+
+static struct {
+    QEMUTimer *t;
+    uint32_t period;                /* 0x0C150114; 0 = not written */
+    int64_t t0;                     /* sleep ticks at the last period change */
+    uint32_t c0;                    /* the up-counter then */
+} ngage_ostimer;
+
+static int64_t ngage_sleep_ticks(void)
+{
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), NGAGE_SLEEPCLK_HZ, NANOSECONDS_PER_SECOND);
+}
+
+static uint32_t ngage_ostimer_period(void)
+{
+    return ngage_ostimer.period ? ngage_ostimer.period : NGAGE_SLEEPCLK_PERIOD;
+}
+
+static uint32_t ngage_ostimer_count(void)
+{
+    return (ngage_ostimer.c0 + (ngage_sleep_ticks() - ngage_ostimer.t0) / ngage_ostimer_period()) & 0xffff;
+}
+
+static void ngage_ostimer_expire(void *opaque)
+{
+    static uint16_t n;
+
+    if (ngage_log_hot(&n)) {
+        qemu_log_mask(LOG_UNIMP, "ngage-ostimer: compare %04x reached\n", ngage_ostimer_count());
+    }
+    ngage_ctsi_raise(0x0080);
+}
+
+static void ngage_ostimer_write(hwaddr addr, uint32_t val)
+{
+    if (addr == 0x0c150114) {                       /* new period: the up-counter goes on from where it is */
+        ngage_ostimer.c0 = ngage_ostimer_count();
+        ngage_ostimer.t0 = ngage_sleep_ticks();
+        ngage_ostimer.period = val & 0xffff;
+    } else if (addr == 0x0c150118) {                /* compare: expire when the up-counter reaches it */
+        int64_t p = ngage_ostimer_period(), k = (ngage_sleep_ticks() - ngage_ostimer.t0) / p;
+        uint32_t delta = ((val & 0xffff) - ngage_ostimer_count()) & 0xffff;
+
+        if (!ngage_ostimer.t) {
+            ngage_ostimer.t = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_ostimer_expire, NULL);
+        }
+        timer_mod(ngage_ostimer.t, muldiv64(ngage_ostimer.t0 + (k + (delta ? delta : 0x10000)) * p,
+                                            NANOSECONDS_PER_SECOND, NGAGE_SLEEPCLK_HZ) + 1);
+    }
+}
+
+/*
+ * CTSI interrupt enables, H-nos-ctsi-en: five set/clear pairs, (0x0C150010 clear, 0x0C150012 set) for status 1
+ * (0x0C150100), (0x14, 0x16) for status 2, (0x18, 0x1A) for status 3 [V: the NOS's source table 0x52AB6160 lists
+ * (status, 0x10, 0x12, bit); its CTSI ISR 0x5289c244 reads status & the +0x12 register, so the set register reads
+ * the enabled bits]. Answered as the catch-all: a plain register returned the last write and the NOS's FIQ handler
+ * never found its OS-timer bit (an FIQ storm).
+ * The clear register reads the mask (the disabled bits) [I]: its only reader is the MBUS driver, whose sole enable
+ * of bit 5 (0x529897ba) runs when that read shows bit 5, i.e. "re-arm if masked"; read as the enabled bits it could
+ * never run, and the MBUS sleep voter (0x5289e54c via 0x529897d4) wanted bit 5 "on" for ever (H-nos-mbus-sleep).
+ * The FIQ group (status 0x0C1500B8 with (0x08, 0x0A), 0x0C1500BA with (0x0C, 0x0E); the NOS's RAM table 0x80003734
+ * from ROM 0x52afc1dc) has the same layout; its status bits are write-1-to-clear [V: the FBUS TX handler 0x52989bc0
+ * writes its own bit 0x2 to 0x0C1500BA first; init 0x5298af80 clears them through 0x5289c094] and they drive intc
+ * source 26 (bank 3: the NOS enables FIQ bit 26) [V live].
+ * Index: 0 = FIQ 0xB8, 1 = FIQ 0xBA, 2..4 = status 1..3.
+ */
+static uint16_t ngage_ctsi_en[5];
+static uint16_t ngage_fiq_st[2];                    /* 0x0C1500B8, 0x0C1500BA */
+static qemu_irq ngage_fiq_group_irq;
+static QEMUTimer *ngage_fbus_tx_timer;
+static uint32_t ngage_fbus_tx_words;
+
+static bool ngage_ctsi_en_reg(hwaddr addr, int *group, bool *set)
+{
+    if (addr < 0x0c150008 || addr > 0x0c15001a || (addr & 1)) {
+        return false;
+    }
+    *group = (addr - 0x0c150008) / 4;
+    *set = (addr & 2) != 0;
+    return true;
+}
+
+static uint16_t ngage_fiq_lv[2];                    /* level sources (the SIM UART), not cleared by writes */
+
+static void ngage_fiq_group_update(void)
+{
+    if (ngage_fiq_group_irq) {
+        qemu_set_irq(ngage_fiq_group_irq, (((ngage_fiq_st[0] | ngage_fiq_lv[0]) & ngage_ctsi_en[0]) |
+                                           ((ngage_fiq_st[1] | ngage_fiq_lv[1]) & ngage_ctsi_en[1])) != 0);
+    }
+}
+
+void ngage_fiq_level(unsigned group, uint16_t bit, bool on)
+{
+    ngage_fiq_lv[group & 1] = on ? ngage_fiq_lv[group & 1] | bit : ngage_fiq_lv[group & 1] & ~bit;
+    ngage_fiq_group_update();
+}
+
+/*
+ * H-nos-fbus-tx: the FBUS UART (data 0x0C150500) raises 0x0C1500BA bit 0x2 when a halfword it was given has gone
+ * out; the NOS's FBUS driver writes a frame's first word itself (0x5298a970) and every later one from that interrupt
+ * (0x52989bc0), counting frames in 0x800C26F8. Without it the first frame never finished and the FBUS sleep voter
+ * (0x5289e9b0 -> 0x5298ae60) vetoed sleep for ever. One word = 2 bytes at 115200 baud, 8N1 [I: the rate the NOS
+ * sets, 0x5298d7ac(0, 0x1c200)]. The words go nowhere (no FBUS peer).
+ */
+#define NGAGE_FBUS_WORD_NS (20 * NANOSECONDS_PER_SECOND / 115200)
+
+static void ngage_fbus_tx_done(void *opaque)
+{
+    ngage_fiq_st[1] |= 0x0002;
+    ngage_fiq_group_update();
+}
+
+static void ngage_fbus_tx(void)
+{
+    if (!ngage_fbus_tx_timer) {
+        ngage_fbus_tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_fbus_tx_done, NULL);
+    }
+    if (ngage_fbus_tx_words++ == 0) {
+        qemu_log_mask(LOG_UNIMP, "ngage: nos=real: first FBUS word sent (H-nos-fbus-tx)\n");
+    } else if (ngage_fbus_tx_words == 2) {          /* written from the TX interrupt: FIQ group served */
+        qemu_log_mask(LOG_UNIMP, "ngage: nos=real: FBUS TX interrupt served (second word)\n");
+    }
+    timer_mod(ngage_fbus_tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NGAGE_FBUS_WORD_NS);
+}
+
+static void ngage_nos_hw_reset(void *opaque)
+{
+    memset(ngage_ctsi_en, 0, sizeof(ngage_ctsi_en));
+    memset(ngage_fiq_st, 0, sizeof(ngage_fiq_st));
+    if (ngage_fbus_tx_timer) {
+        timer_del(ngage_fbus_tx_timer);
+    }
+    ngage_fiq_group_update();
+    if (ngage_ostimer.t) {
+        timer_del(ngage_ostimer.t);
+    }
+}
+
+uint16_t ngage_ctsi_enabled(int group)
+{
+    return ngage_ctsi_en[group + 2];
+}
+
+/* 0x0C150110: +0x112 = the prescaler; 0x0C150114: low half = the period, high half (+0x116) = the up-counter */
+static uint32_t ngage_sleepclk(hwaddr word, uint32_t w)
+{
+    uint32_t p = ngage_ostimer_period();
+
+    if (word == 0x0c150110) {
+        return (w & 0xffffu) | (p - 1 - (uint32_t)((ngage_sleep_ticks() - ngage_ostimer.t0) % p)) << 16;
+    }
+    if (word == 0x0c150114) {
+        return p | ngage_ostimer_count() << 16;
+    }
+    return w;
+}
+
+static bool ngage_intc_level(int n);
+
 static uint64_t ngage_unknown_read(void *opaque, hwaddr addr, unsigned size)
 {
     NgageUnknown *u = opaque;
@@ -234,6 +428,35 @@ static uint64_t ngage_unknown_read(void *opaque, hwaddr addr, unsigned size)
                                   GUINT_TO_POINTER((guint)(addr & ~3u))));
 
     w = ngage_startup_handover(addr & ~3u, w);
+    w = ngage_sleepclk(addr & ~3u, w);
+    if ((addr & ~3u) == 0x0c14b000 && ngage_nos_real) {
+        /*
+         * H-nos-selftest: the UPP version; ST_UPP_REGISTER_VER_TEST (0x52a7d085) wants bits 7:4 = 8; 0x0080 keeps the
+         * NOS's other branches on version 0x80 (0x52964974: < 0x82, as with 0 before) [V test, I the real value]
+         */
+        w = (w & ~0xffffu) | 0x0080;
+    }
+    if ((addr & ~3u) >= 0x0c150010 && (addr & ~3u) <= 0x0c150018) {
+        unsigned g = ((addr & ~3u) - 0x0c150008) / 4;   /* clear half: the mask; set half: the enables */
+        w = (ngage_nos_real ? (uint16_t)~ngage_ctsi_en[g] : ngage_ctsi_en[g]) | (uint32_t)ngage_ctsi_en[g] << 16;
+    }
+    if (ngage_nos_real && ((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c)) {
+        unsigned g = ((addr & ~3u) - 0x0c150008) / 4;
+        w = (uint16_t)~ngage_ctsi_en[g] | (uint32_t)ngage_ctsi_en[g] << 16;
+    }
+    if (ngage_nos_real && (addr & ~3u) == 0x0c1500b8) {
+        w = (ngage_fiq_st[0] | ngage_fiq_lv[0]) | (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1]) << 16;
+    }
+    if (ngage_nos_real && (addr & ~3u) == 0x0c120050) {
+        /*
+         * H-nos-fiq-status: the kernel's FIQ handler (0x503112b4) reads this write-1-to-clear status first; bit 1
+         * sends it to the flash driver's timer-3 callback (0x50311250) and back, otherwise it services intc bank 3
+         * (0x0C1201D4) through the bound ISRs. The catch-all kept the kernel's init write (7), so every FIQ took the
+         * timer-3 branch and the NOS's FIQ source 26 (the CTSI FIQ group) stormed unserviced. Bit 1 = timer 3's
+         * interrupt pending [I: the only FIQ the stand-in boards ever raise, served the same way as before].
+         */
+        w = ngage_intc_level(3) ? 2 : 0;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(ngage_known); i++) {
         if (ngage_known[i].addr == (addr & ~3u)) {
             w |= ngage_known[i].set;
@@ -253,7 +476,74 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
     unsigned sh = (addr & 3) * 8;
     uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (size * 8)) - 1) << sh;
 
+    if (addr == 0x0c150002 && size == 2) {
+        /*
+         * H-nos-systype: the real NOS keeps its system type (1..6) in bits 3-6 of 0x0C150002 (6600 0x5289d058
+         * writes (old & 0xFF87) | type; 0x5289cfc4 decodes it, hw_mbus_bitrate_set asserts on 0), then
+         * 0x5289cd4c stores a plain 0x0002 there. A plain register would lose the type on every phone: writes
+         * here OR in [I].
+         */
+        val |= w >> 16;
+    }
     w = (w & ~mask) | (((uint32_t)val << sh) & mask);
+    if ((addr == 0x0c150114 || addr == 0x0c150118) && size == 2) {
+        ngage_ostimer_write(addr, val);
+    }
+    if ((addr & ~0xfu) == 0x0c14b000) {
+        ngage_dsp_ctl_write(addr, val, size);
+    }
+    if (addr == 0x0c150000 && size == 2 && (val & 0x000c) && ngage_nos_real) {
+        /*
+         * H-nos-reset: the NOS's hw_reset_generate (6600 0x5289caf8) writes 4 (SW reset) or 8 here and waits for the
+         * reset. The machine resets; this register keeps the bit, which the next boot reads as its reset source
+         * (0x5289cc74: bit 2 -> SW_RESET, bit 3 -> ST_RESET, bit 1 -> WD_RESET), and internal SRAM (the catch-all)
+         * keeps the start-up code the NOS left at 0x0C00420E for ecust's reset path [V code, I that the bits
+         * survive as on the chip]. On a cold power-on the NOS restarts this way into its chosen mode.
+         */
+        qemu_log_mask(LOG_UNIMP, "ngage: nos=real: reset generate (0x0C150000 = %04x, pc %08x): machine reset\n",
+                      (unsigned)val, ngage_pc());
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+    {
+        int g;
+        bool set;
+
+        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_nos_real)) {
+            ngage_ctsi_en[g] = set ? ngage_ctsi_en[g] | val : ngage_ctsi_en[g] & ~val;
+            if (g < 2) {
+                ngage_fiq_group_update();
+            } else {
+                ngage_ctsi_raise(0);                /* the IRQ line follows the enables */
+                ngage_dsp_kick();
+            }
+        }
+    }
+    if (ngage_nos_real && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status: write 1 to clear */
+        uint32_t clr = ((uint32_t)val << sh) & mask;
+
+        ngage_fiq_st[0] &= ~clr;
+        ngage_fiq_st[1] &= ~(clr >> 16);
+        ngage_fiq_group_update();
+    }
+    if (ngage_nos_real && addr == 0x0c150500 && size == 2) {
+        ngage_fbus_tx();
+    }
+    if (ngage_nos_real && (addr & ~3u) == 0x0c120014 && ((((uint32_t)val << sh) & mask) & 0x02000000) && current_cpu) {
+        /*
+         * H-nos-sleep: the NOS's light sleep (0x52893148) programs the kernel timer for the next event, puts SDRAM in
+         * self-refresh (0x0DE00004, 0x52892d84), then writes bit 25 to 0x0C120018 and 0x0C120014 (a clear/set pair
+         * of the clock block: nothing else ever writes bit 25 [V log]) and continues with the SDRAM wake-up: on the
+         * chip that set stops the ARM clock until an interrupt [I]. Halted as QEMU's PXA power modes do; any
+         * interrupt line wakes it, masked or not (the NOS sleeps with I and F set).
+         */
+        static bool said;
+
+        if (!said) {
+            said = true;
+            qemu_log_mask(LOG_UNIMP, "ngage: nos=real: light sleep: CPU halted until an interrupt (H-nos-sleep)\n");
+        }
+        cpu_interrupt(current_cpu, CPU_INTERRUPT_HALT);
+    }
     g_hash_table_insert(u->mem, k, GUINT_TO_POINTER(w));
     ngage_unknown_log(u, addr, true, val, size);
 }
@@ -289,6 +579,14 @@ typedef struct {
     bool written[256];
 } NgageCbus;
 
+static NgageCbus *ngage_cbus;
+
+/* the UEM's (CBus device 1) physical register as last written: the self-test loops depend on its enable bits */
+uint32_t ngage_cbus_uem(unsigned reg)
+{
+    return ngage_cbus ? ngage_cbus->regs[1 << 5 | (reg & 0x1f)] : 0;
+}
+
 /* Status registers: a read returns this value whatever was written. */
 static const struct {
     uint8_t dev, reg;
@@ -299,6 +597,8 @@ static const struct {
                        "the variant's start-up mode decoder (0x50343b64) gives mode 4 for bit 4, "
                        "else 9, and Starter then starts only its minimal list: bit 4 = power key "
                        "[I]" },
+    { 1, 0x1f, 0x0800, "H-nos-selftest: backup battery status; the NOS's ST_BACKUP_BATT_TEST (0x52a7e4e4) needs "
+                       "bit 11 = 1 and bit 5 = 0 (present, not low) [V test, I meaning]" },
     { 4, 0x00, 0x0400, "Q15: ASIC id; cbus.dll 0x5037e064 requires (val & 0xff00) == 0x0400 "
                        "or faults 'CBus 25'" },
     { 1, 0x1a, 480, "Q35: ADC result (conversion started by reg 0x19). cbus.dll 0x5037e270 "
@@ -365,6 +665,9 @@ static void ngage_cbus_commit_write(NgageCbus *c)
 
     static uint16_t count[256];
 
+    if (r == (1 << 5 | 0x08) && ngage_nos_real) {
+        ngage_sim_uem08(c->regs[r], c->lo);                 /* H-nos-sim: card supply / reset */
+    }
     c->regs[r] = (uint32_t)c->hi << 16 | c->lo;
     c->written[r] = true;
     if (r >> 5 == NGAGE_CBUS_LPRF) {
@@ -543,6 +846,24 @@ static void ngage_intc_write(void *opaque, hwaddr addr, uint64_t val, unsigned s
     ngage_intc_update(c);
 }
 
+/* a machine reset (nos=real: the NOS's hw_reset_generate) clears the enables; the sources keep their levels */
+static NgageIntc *ngage_intc_dev;
+
+static bool ngage_intc_level(int n)
+{
+    return ngage_intc_dev && (ngage_intc_dev->level[n >> 5] & (1u << (n & 31)));
+}
+
+static void ngage_intc_reset(void *opaque)
+{
+    NgageIntc *c = opaque;
+
+    memset(c->enable, 0, sizeof(c->enable));
+    memset(c->other, 0, sizeof(c->other));
+    memcpy(c->pending, c->level, sizeof(c->pending));
+    ngage_intc_update(c);
+}
+
 static const MemoryRegionOps ngage_intc_ops = {
     .read = ngage_intc_read, .write = ngage_intc_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
@@ -626,6 +947,18 @@ static void ngage_timer_expire(void *opaque)
     }
 }
 
+/* a machine reset stops every timer and lowers its interrupt */
+static void ngage_timers_reset(void *opaque)
+{
+    NgageTimers *ts = opaque;
+
+    for (int i = 0; i < NGAGE_TIMERS; i++) {
+        timer_del(ts->t[i].t);
+        memset(ts->t[i].regs, 0, sizeof(ts->t[i].regs));
+        qemu_set_irq(ts->t[i].irq, 0);
+    }
+}
+
 static uint64_t ngage_timer_read(void *opaque, hwaddr addr, unsigned size)
 {
     NgageTimers *ts = opaque;
@@ -676,7 +1009,12 @@ static void ngage_timer_write(void *opaque, hwaddr addr, uint64_t val, unsigned 
     case 0x10:                  /* (re)start the countdown; written after the mode [V] */
         qemu_set_irq(s->irq, 0);
         /* medint.pdd starts timer 3 by writing the count without a mode (Q46): one-shot */
-        if (val) {
+        if (val || s->regs[0x04 >> 2]) {
+            /*
+             * count 0 in a running mode expires at once: the 6600 kernel's busy wait 0x5031b950(0) queues a
+             * 0-tick one-shot on timer 1 and spins on its callback (the real NOS's init ends with it); as
+             * "stopped" it never came. With mode 0 (the bootstrap's stop: mode, reload, count = 0) it stays off.
+             */
             ngage_timer_arm(s, val);
         } else {
             timer_del(s->t);
@@ -1000,6 +1338,56 @@ static const MemoryRegionOps ngage_dbg_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 1 },
+};
+
+/* ---- the real NOS's trace windows (nos=real) ------------------------------ */
+/*
+ * The 6600 NOS prints per task to a window of its own: 0x0D000000 + (channel << 16), channel = task + 0x40, or
+ * 0xEF / 0xEE outside a task (0x52904b20 -> 0x5289c354: a byte 0xC3 opens a message, then the text in words and
+ * bytes, a NUL ends it) [V]. Channels 0xE0-0xFF fall in the stand-in debug port (0x0DE00000, so "MTC:SU:main()"
+ * reached the serial); this device takes 0x0D000000-0x0DDFFFFF and logs "ngage-nostrace: [chNN] TEXT".
+ */
+#define NGAGE_NOSTRACE_BASE 0x0d000000
+#define NGAGE_NOSTRACE_SIZE 0x00e00000
+
+typedef struct {
+    MemoryRegion mr;
+    GString *line[NGAGE_NOSTRACE_SIZE >> 16];
+} NgageNosTrace;
+
+static uint64_t ngage_nostrace_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static void ngage_nostrace_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    NgageNosTrace *t = opaque;
+    unsigned ch = addr >> 16;
+    GString *l = t->line[ch];
+
+    for (unsigned i = 0; i < size; i++) {
+        uint8_t c = val >> (8 * i);
+
+        if (c == 0xc3 && l->len == 0) {
+            continue;                               /* message opener */
+        }
+        if (c == 0 || l->len > 400) {
+            qemu_log_mask(LOG_UNIMP, "ngage-nostrace: [ch%02x] %s\n", ch, l->str);
+            g_string_truncate(l, 0);
+        } else if (c >= 0x20 && c < 0x7f) {
+            g_string_append_c(l, c);
+        } else {
+            g_string_append_printf(l, "\\x%02x", c);
+        }
+    }
+}
+
+static const MemoryRegionOps ngage_nostrace_ops = {
+    .read = ngage_nostrace_read, .write = ngage_nostrace_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
 /* ---- NOS stand-in (H-nos-standin, Q20, Q21) ------------------------------ */
@@ -1445,6 +1833,8 @@ static void ngage_fix_md5_table(uint8_t *img, size_t len)
  */
 static char *ngage_ppm_dir;
 static char *ngage_isi_file;         /* -M ngage,isi=FILE: the ISI reply table (Q50) */
+static char *ngage_sim_state;        /* -M nokia6600,nos=real,sim=FILE|none: the SIM card (H-nos-sim) */
+static char *ngage_dsp_file;         /* -M nokia6600,nos=real,dsp=FILE: the DSP stand-in's reply table (H-nos-dsp) */
 static char *ngage_flash_file;       /* -M ngage,flash=FILE: the phone's own flash (Q55) */
 static char *ngage_mmc_file;         /* -M ngage,mmc=FILE: the memory card image (ngage_mmc.c) */
 
@@ -1547,6 +1937,13 @@ static void ngage_load_segments(uint8_t *img, size_t len)
             error_report("ngage: cannot read %s", path);
             exit(1);
         }
+        if (img && ngage_nos_real && ngm->nos_start && fa < ngm->nos_start && fa + n > ngm->nos_start) {
+            /*
+             * nos=real: the boot-block segment (6600: 0x164..0xFFFF) carries the flash's scrambled NOS head;
+             * keep the descrambled image's bytes from nos_start up (they differ from ROM.bin only below 0x8F18)
+             */
+            n = ngm->nos_start - fa;
+        }
         if (img && fa + n <= boot_end && fa + n <= len) {
             memcpy(img + fa, buf, n);
             info_report("ngage: ppm: %s -> flash %08" PRIx64 " (%zu bytes, boot block)", name, fa, n);
@@ -1587,6 +1984,7 @@ static const NgageModel ngage_rh29 = {
     .rom_map = { { 0, 0x00f00000, 0 }, { 0x00f00000, 0x01100000, 1 } },
     .nrom_map = 2,
     .nos_alias = 0x51400000,
+    .nos_start = 0xa000,                /* the bootstrap's NOS start; descrambled image verified [V] */
     .stub = ngage_nos_stub, .stub_len = sizeof(ngage_nos_stub), .stub_va = NGAGE_NOS_STUB_VA,
     .nos_exports = ngage_rh29_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_rh29_nos_exports),
     .screen_chunk_ptr = 0x800066ec,     /* Q38 */
@@ -1657,6 +2055,7 @@ static const NgageModel ngage_nhl10 = {
     .rom_map = { { 0, 0x00800000, 0 }, { 0x00800000, 0x00700000, 2 }, { 0x00f00000, 0x00800000, 3 } },
     .nrom_map = 3,
     .nos_alias = 0x52800000,
+    .nos_start = 0xa000,                /* the bootstrap's NOS start; descrambled image verified [V] */
     .stub = ngage_nhl10_nos_stub, .stub_len = sizeof(ngage_nhl10_nos_stub),
     .stub_va = NGAGE_NHL10_NOS_STUB_VA,
     /* the screen chunk object (export 65 stores it there, Plat screen info reads +24) [V];
@@ -1746,16 +2145,65 @@ static void ngage_init(MachineState *machine)
             exit(1);
         }
     }
+    if (ngage_nos_real && getenv("NGAGE_NOS_COLD") == NULL) {
+        /*
+         * H-nos-warmstart: start as the second boot of a power-on. On a cold start ecust can only report mode 4 or 9
+         * (bootstrap flag +0x1C is always 0) and the NOS powers off on the mismatch (NOS_EPOC_STARTUP_CONFLICT); the
+         * NOS reaches NORMAL by its own SW reset with its mode byte in SRAM. So: 0x0C150000 bit 2 (SW reset, as
+         * hw_reset_generate writes it) and SRAM 0x0C00420E = 1 (the NOS's NORMAL, which ecust's reset path maps to
+         * mode 0) [I: the real power-on sequence; V: both readers]. NGAGE_NOS_COLD=1 starts cold.
+         */
+        g_hash_table_insert(u->mem, GUINT_TO_POINTER(0x0c150000u), GUINT_TO_POINTER(0x0004u));
+        g_hash_table_insert(u->mem, GUINT_TO_POINTER(0x0c00420cu), GUINT_TO_POINTER(0x00010000u));
+    }
     ngage_load_segments((uint8_t *)data, len);     /* PPM boot block (Q28) */
     ngage_apply_patches((uint8_t *)data, len);
-    /* H-nos-standin: the stub over the NOS entry (virtual nos_alias + flash offset, Q19) */
-    memcpy(data + (ngm->stub_va - ngm->nos_alias), ngm->stub, ngm->stub_len);
-    info_report("%s: H-nos-standin: NOS entry %08x replaced by the stand-in stub (%zu bytes)",
-                ngm->name, ngm->stub_va, ngm->stub_len);
-    for (unsigned i = 0; i < ngm->nnos_exports; i++) {
-        uint8_t *p = (uint8_t *)data + (ngm->nos_exports[i][0] - ngm->nos_alias);
-        stl_le_p(p, 0xe51ff004);                /* ldr pc, [pc, #-4] */
-        stl_le_p(p + 4, ngm->nos_exports[i][1]);
+    if (ngage_nos_real) {
+        /* the phone's own NOS: nosstarter.ext calls its entry; the image must be descrambled (Q20) */
+        info_report("%s: nos=real: NOS entry %08x runs the phone's own code (stand-in not installed)",
+                    ngm->name, ngm->stub_va);
+        /*
+         * H-nos-irom: the UPP's internal mask ROM at 0x0C000000 (virtual 0x58000000) is not in the flash
+         * file. The 6600 NOS calls it at 0x58000001 + a per-ASIC-version offset (table 0x52AC3230, version
+         * from the chip ID at 0x52964974: 0x3DE/0x260 for version 0) for a crypto step that transforms a
+         * 0x28-byte block with an 8-byte key (0x52964e54); a block whose checksum fails is replaced by 0xFF
+         * and the start-up goes on [V code]. Every Thumb entry here is "bx lr" (the routine does nothing).
+         */
+        {
+            MemoryRegion *irom = g_new(MemoryRegion, 1);
+            uint16_t *p;
+
+            memory_region_init_rom(irom, NULL, "ngage.irom", NGAGE_IROM_SIZE, &error_fatal);
+            p = memory_region_get_ram_ptr(irom);
+            for (unsigned i = 0; i < NGAGE_IROM_SIZE / 2; i++) {
+                p[i] = cpu_to_le16(0x4770);     /* Thumb bx lr */
+            }
+            memory_region_add_subregion_overlap(sys, 0x0c000000, irom, 0);
+        }
+        ngage_dsp_init(sys, ngage_dsp_file);                                /* H-nos-dsp */
+        ngage_sim_init(sys, ngage_sim_state);                               /* H-nos-sim */
+        ngage_mbus_init(sys);                                               /* H-nos-mbus-uart */
+        qemu_register_reset(ngage_nos_hw_reset, NULL);                      /* H-nos-reset */
+        ngage_keys_nos_real(true);                                          /* H-nos-selftest, H-nos-softirq */
+        {
+            NgageNosTrace *t = g_new0(NgageNosTrace, 1);
+
+            for (unsigned i = 0; i < ARRAY_SIZE(t->line); i++) {
+                t->line[i] = g_string_new(NULL);
+            }
+            memory_region_init_io(&t->mr, NULL, &ngage_nostrace_ops, t, "ngage.nostrace", NGAGE_NOSTRACE_SIZE);
+            memory_region_add_subregion(sys, NGAGE_NOSTRACE_BASE, &t->mr);
+        }
+    } else {
+        /* H-nos-standin: the stub over the NOS entry (virtual nos_alias + flash offset, Q19) */
+        memcpy(data + (ngm->stub_va - ngm->nos_alias), ngm->stub, ngm->stub_len);
+        info_report("%s: H-nos-standin: NOS entry %08x replaced by the stand-in stub (%zu bytes)",
+                    ngm->name, ngm->stub_va, ngm->stub_len);
+        for (unsigned i = 0; i < ngm->nnos_exports; i++) {
+            uint8_t *p = (uint8_t *)data + (ngm->nos_exports[i][0] - ngm->nos_alias);
+            stl_le_p(p, 0xe51ff004);                /* ldr pc, [pc, #-4] */
+            stl_le_p(p + 4, ngm->nos_exports[i][1]);
+        }
     }
     if (ngm->trace_mask_or && len >= 0xdc) {
         /* H-nhl10-trace: the kernel copies the header's trace mask to the superpage (Q18) */
@@ -1794,12 +2242,14 @@ static void ngage_init(MachineState *machine)
 
     {
         NgageCbus *c = g_new0(NgageCbus, 1);
+        ngage_cbus = c;
         memory_region_init_io(&c->mr, NULL, &ngage_cbus_ops, c, "ngage.cbus", 0x8);
         memory_region_add_subregion(sys, NGAGE_CBUS_BASE, &c->mr);       /* Q11 */
     }
 
     {
         NgageIntc *ic = g_new0(NgageIntc, 1);
+        ngage_intc_dev = ic;
         NgageTimers *t = g_new0(NgageTimers, 1);
         qemu_irq *in;
 
@@ -1808,6 +2258,8 @@ static void ngage_init(MachineState *machine)
         memory_region_init_io(&ic->mr, NULL, &ngage_intc_ops, ic, "ngage.intc", 0x100);
         memory_region_add_subregion(sys, NGAGE_INTC_BASE, &ic->mr);       /* Q16 */
         in = qemu_allocate_irqs(ngage_intc_set, ic, 128);
+        qemu_register_reset(ngage_intc_reset, ic);
+        qemu_register_reset(ngage_timers_reset, t);
 
         for (int i = 0; i < NGAGE_TIMERS; i++) {
             t->t[i].owner = t;
@@ -1815,6 +2267,7 @@ static void ngage_init(MachineState *machine)
             t->t[i].t = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_timer_expire, &t->t[i]);
             t->t[i].irq = in[i];                                         /* IrqTimer<i> */
         }
+        ngage_fiq_group_irq = in[26];                       /* the CTSI FIQ group (H-nos-fbus-tx) */
         ngage_keys_init(sys, in[25], ngm == &ngage_rm51 ? NGAGE_KPD_RM51 : (ngm == &ngage_nhl10 || ngm == &ngage_nhl2) ? NGAGE_KPD_NHL10 : NGAGE_KPD_NGAGE);  /* 7650: the 6600's ekeyb (94% same code, same key lists) [V] */                       /* keypad, IrqCTSI_IRQ (Q53) */
         ngage_lprf_setup();                                 /* Bluetooth, CBus dev 5, CTSI 2 */
         ngage_mmc_init(sys, in, ngage_mmc_file);            /* MMC 21-24, DMA channels 6.. [I] */
@@ -1872,10 +2325,48 @@ static char *ngage_get_isi(Object *obj, Error **errp)
     return g_strdup(ngage_isi_file ? ngage_isi_file : "");
 }
 
+static char *ngage_get_sim(Object *obj, Error **errp)
+{
+    return g_strdup(ngage_sim_state ? ngage_sim_state : "");
+}
+
+static void ngage_set_sim(Object *obj, const char *value, Error **errp)
+{
+    g_free(ngage_sim_state);
+    ngage_sim_state = *value ? g_strdup(value) : NULL;
+}
+
+static char *ngage_get_dsp(Object *obj, Error **errp)
+{
+    return g_strdup(ngage_dsp_file ? ngage_dsp_file : "");
+}
+
+static void ngage_set_dsp(Object *obj, const char *value, Error **errp)
+{
+    g_free(ngage_dsp_file);
+    ngage_dsp_file = *value ? g_strdup(value) : NULL;
+}
+
 static void ngage_set_isi(Object *obj, const char *value, Error **errp)
 {
     g_free(ngage_isi_file);
     ngage_isi_file = *value ? g_strdup(value) : NULL;
+}
+
+static char *ngage_get_nos(Object *obj, Error **errp)
+{
+    return g_strdup(ngage_nos_real ? "real" : "standin");
+}
+
+static void ngage_set_nos(Object *obj, const char *value, Error **errp)
+{
+    if (!strcmp(value, "real")) {
+        ngage_nos_real = true;
+    } else if (!strcmp(value, "standin") || !*value) {
+        ngage_nos_real = false;
+    } else {
+        error_setg(errp, "nos must be 'standin' or 'real'");
+    }
 }
 
 static char *ngage_get_flash(Object *obj, Error **errp)
@@ -1936,6 +2427,16 @@ static void ngage_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "flash",
         "the phone's own flash: changed blocks saved here at exit and applied at start");
 
+    object_class_property_add_str(oc, "nos", ngage_get_nos, ngage_set_nos);
+    object_class_property_set_description(oc, "nos",
+        "standin (default: the NOS stand-in stub) or real (the phone's own NOS from a descrambled ROM.bin)");
+
+    object_class_property_add_str(oc, "sim", ngage_get_sim, ngage_set_sim);
+    object_class_property_set_description(oc, "sim",
+        "nos=real: the SIM card: none (empty slot) or a file of EF contents, kept (default: a test card)");
+    object_class_property_add_str(oc, "dsp", ngage_get_dsp, ngage_set_dsp);
+    object_class_property_set_description(oc, "dsp",
+        "nos=real: the DSP stand-in's reply table (boot / on PREFIX : FRAME lines, ngage_dsp.c)");
     object_class_property_add_str(oc, "isi", ngage_get_isi, ngage_set_isi);
     object_class_property_set_description(oc, "isi",
         "ISI reply table for the NOSDRIVER channels (reply RES REQ RESP BYTES...)");

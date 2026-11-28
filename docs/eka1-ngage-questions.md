@@ -67,6 +67,10 @@ Addresses are physical unless marked virtual. ROM offsets equal physical address
     flash copy of the entry (the file on disk is unchanged, and a warning names it on every
     boot).
 - **Q20. Can the NOS run? Its code is scrambled in the flash file.**
+  - [V] 2026-11-26, 6600 (NHL-10): descrambled with our own tool, `eka1/tools/nos_descramble.py`. The result
+    matches the bootstrap's stored MD5 (so Q12's digest is over the descrambled image). Method and constants:
+    docs/research/dct4-nos-descrambling.md. N-Gage QD: the same constants, range 0xA000..0x2AD000 (`--device rh29`);
+    its digest matches as well. Running the real NOS on the board is still open (needs its hardware, H-nos-standin).
   - [V] ROM.bin 0x00C000-0x2AC000 (2.6 MB, the NOS code: nosstarter's entry 0x5149E4C4 maps
     to offset 0x9E4C4) has 7.95 bits/byte of entropy. The bootstrap, the NOS strings and data
     (0x2AC000-0x31B000) and the whole Symbian ROM are plain.

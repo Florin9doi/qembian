@@ -144,8 +144,12 @@ EXPORT_C EGLBoolean eglBindTexImage(EGLDisplay d, EGLSurface s, EGLint b) { A((u
 EXPORT_C EGLBoolean eglReleaseTexImage(EGLDisplay d, EGLSurface s, EGLint b) { A((unsigned int)d, (unsigned int)s, (unsigned int)b); return CALL(ReleaseTexImage); }
 EXPORT_C EGLBoolean eglSwapInterval(EGLDisplay d, EGLint i) { A((unsigned int)d, (unsigned int)i); return CALL(SwapInterval); }
 EXPORT_C EGLContext eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share, const EGLint *at) { A((unsigned int)d, (unsigned int)c, (unsigned int)share, (unsigned int)at); return (EGLContext)CALL(CreateContext); }
-EXPORT_C EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext c) { khrVgShadowForget(); A((unsigned int)d, (unsigned int)c); return CALL(DestroyContext); }
-EXPORT_C EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) { khrVgShadowForget(); A((unsigned int)d, (unsigned int)dr, (unsigned int)rd, (unsigned int)c); return CALL(MakeCurrent); }
+/* the guest's OpenGL ES array state follows the current context (src/khr/gles_arrays.c) */
+extern "C" void khr_arr_current(unsigned aCtx);
+extern "C" void khr_arr_forget(unsigned aCtx);
+EXPORT_C EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext c) { khrVgShadowForget(); A((unsigned int)d, (unsigned int)c); EGLBoolean r = CALL(DestroyContext); if (r) khr_arr_forget((unsigned int)c); return r; }
+extern "C" void khr_thread_refresh(void);
+EXPORT_C EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) { khr_thread_refresh(); khrVgShadowForget(); A((unsigned int)d, (unsigned int)dr, (unsigned int)rd, (unsigned int)c); EGLBoolean r = CALL(MakeCurrent); if (r) khr_arr_current((unsigned int)c); return r; }
 EXPORT_C EGLContext eglGetCurrentContext(void) { return (EGLContext)CALL0(GetCurrentContext); }
 EXPORT_C EGLSurface eglGetCurrentSurface(EGLint rd) { A((unsigned int)rd); return (EGLSurface)CALL(GetCurrentSurface); }
 EXPORT_C EGLDisplay eglGetCurrentDisplay(void) { return (EGLDisplay)CALL0(GetCurrentDisplay); }

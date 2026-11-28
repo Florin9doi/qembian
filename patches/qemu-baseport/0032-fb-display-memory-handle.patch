@@ -1,0 +1,84 @@
+LCD HAL: EDisplayMemoryHandle (a handle to the display memory as a shared chunk)
+
+Belle FP2 scdv opens its screen device through HAL EDisplayMemoryHandle; our LCD HAL answered KErrNotSupported, so
+the window server could not create a DSA screen device for any mode and every CDirectScreenAccess::NewL failed with
+-5 (ONE 1.25 on the 701 Delight: ngibackbuffer DSA -5, then its error path crashed). The chunk is the existing video
+RAM (same physical pages), committed into an ESharedKernelMultiple chunk; the handle is owned by the caller.
+
+--- a/baseport/syborg/fb/syborg_fb.h
++++ b/baseport/syborg/fb/syborg_fb.h
+@@ -95,6 +95,7 @@
+   TBool iDisplayOn;
+   DPlatChunkHw* iChunk;
+   DPlatChunkHw* iSecureChunk;
++  DChunk* iMemoryChunk;			// qembian: the video RAM as a shared chunk, for HAL EDisplayMemoryHandle
+   TBool iWsSwitchOnScreen;
+   TBool iSecureDisplay;
+ 
+--- a/baseport/syborg/fb/syborg_fb.cpp
++++ b/baseport/syborg/fb/syborg_fb.cpp
+@@ -361,6 +361,36 @@
+ 
+ 	TUint* pV = (TUint*)iChunk->LinearAddress();
+ 
++	// qembian: HAL EDisplayMemoryHandle (Symbian^3 and later) gives clients a handle to the display memory as a
++	// chunk. Belle FP2's screen driver (scdv) opens the screen device through it, which the window server needs for
++	// direct screen access (without it every DSA failed with KErrNotSupported). The same video RAM, not a copy.
++	{
++	TChunkCreateInfo info;
++	info.iType = TChunkCreateInfo::ESharedKernelMultiple;
++	info.iMaxSize = vSize;
++	info.iMapAttr = EMapAttrUserRw|EMapAttrBufferedC;
++	info.iOwnsMemory = EFalse;
++	info.iDestroyedDfc = NULL;
++	TLinAddr kernAddr;
++	TUint32 mapAttr;
++	NKern::ThreadEnterCS();
++	TInt rc = Kern::ChunkCreate(info, iMemoryChunk, kernAddr, mapAttr);
++	if (rc == KErrNone)
++		{
++		rc = Kern::ChunkCommitPhysical(iMemoryChunk, 0, vSize, ivRamPhys);
++		if (rc != KErrNone)
++			{
++			Kern::ChunkClose(iMemoryChunk);
++			iMemoryChunk = NULL;
++			}
++		}
++	else
++		iMemoryChunk = NULL;
++	NKern::ThreadLeaveCS();
++	if (rc != KErrNone)
++		Kern::Printf("SYBLCD: display memory chunk %d (HAL EDisplayMemoryHandle unavailable)", rc);
++	}
++
+ 	// Allocate physical RAM for secure display
+ 	NKern::ThreadEnterCS();
+ #ifdef SYBORG_FB_SCREEN1_W
+@@ -568,6 +598,27 @@
+ 		  Kern::InfoCopy(*(TDes8*)a2,vPckg);
+ 		break;
+ 	  }	
++	case EDisplayHalGetDisplayMemoryHandle:
++	  {
++		// qembian: a handle to the display memory chunk, owned by the calling thread (HAL::Get(EDisplayMemoryHandle);
++		// the caller closes it)
++		TInt h = 0;
++		if (!iMemoryChunk)
++			r = KErrNotSupported;
++		else
++			{
++			NKern::ThreadEnterCS();
++			h = Kern::MakeHandleAndOpen(NULL, iMemoryChunk);
++			NKern::ThreadLeaveCS();
++			if (h < 0)
++				{
++				r = h;
++				h = 0;
++				}
++			}
++		kumemput32(a1, &h, sizeof(h));
++		break;
++	  }
+ 	case EDisplayHalSecure:
+ 	  {
+ 		kumemput32(a1, &iSecureDisplay, sizeof(TBool));

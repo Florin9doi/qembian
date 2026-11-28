@@ -127,6 +127,39 @@ int main(int, char**)
 	HCHECK(T2((TUint32)(bigSize / 512), 1) == 0xffffffffu, "the sector after the end fails");
 	}
 
+	// NVPERSIST (the phone's own drives): writes go into the image file. Bug 2026-11-28: on the Pixel 3a the language
+	// set to English was Russian again after the restart it asked for (every write lived in the overlay only)
+	{
+	const char* pimg = "/tmp/kn_board_persist.img";
+	TInt pfd = hsys(SYS_openat, -100, pimg, 0x42 | 0x200, 0644);
+	TUint8 z[512];
+	memset(z, 0, sizeof z);
+	for (TInt i = 0; i < 8; ++i)
+		hsys(SYS_write, pfd, z, sizeof z);
+	hsys(SYS_close, pfd);
+	extern TInt HostedNvPersist;
+	HostedNvPersist = 1;
+	const TUint32 nv2 = KIo + 0x0d * 0x1000;
+	HCHECK(HostedNvmemAttach(1, nv2, 14, pimg) == KErrNone, "a drive image attaches read-write (NVPERSIST)");
+	HostedNvPersist = 0;
+	auto T3 = [&](TUint32 aSec, TUint32 aDir) {
+		HostedIoWrite(nv2 + (ROff << 2), aSec); HostedIoWrite(nv2 + (RSize << 2), 1); HostedIoWrite(nv2 + (RDir << 2), aDir);
+		HostedIoWrite(nv2 + (RShm << 2), a); HostedIoWrite(nv2 + (RShmSize << 2), 0x40000); HostedIoWrite(nv2 + (RExec << 2), aDir);
+		return HostedIoRead(nv2 + (RStatus << 2)); };
+	memset(shm, 0x6b, 512);
+	HCHECK(T3(5, 2) == 1, "a write to sector 5");
+	memset(shm, 0, 512);
+	HCHECK(T3(5, 1) == 1 && shm[0] == 0x6b && shm[511] == 0x6b, "reads back");
+	pfd = hsys(SYS_openat, -100, pimg, 0, 0);
+	hsys(19 /* lseek */, pfd, 5 * 512, 0);
+	TUint8 y[2] = {0, 0};
+	hsys(SYS_read, pfd, y, 1);
+	hsys(19 /* lseek */, pfd, 6 * 512, 0);
+	hsys(SYS_read, pfd, y + 1, 1);
+	hsys(SYS_close, pfd);
+	HCHECK(y[0] == 0x6b && y[1] == 0, "the write is in the image file, its neighbour untouched (%02x %02x)", y[0], y[1]);
+	}
+
 	// syborg-snd sink: a ring drains at its playback rate, watermark and end-of-stream interrupts
 	extern TInt HostedSndAttach();
 	HCHECK(HostedSndAttach() == KErrNone, "sound device attached");
@@ -205,6 +238,7 @@ int main(int, char**)
 	{
 	extern TInt HostedPtrAttach();
 	extern void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons);
+	extern void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons, TUint32 aSlot, TBool aCancel);
 	const TUint32 pt = KIo + 0x04 * 0x1000;
 	HCHECK(HostedPtrAttach() == KErrNone && HostedIoRead(pt) == 0xc51d0006u && HostedIoRead(pt + 9 * 4) == 2,
 	       "touch screen: ID SYBORG_ID_TOUCHSCREEN, version 2");
@@ -244,6 +278,51 @@ int main(int, char**)
 	TUint32 f2 = HostedIoRead(pt + 14 * 4), x2 = HostedIoRead(pt + 3 * 4);
 	HCHECK(n == 3 && f0 == 1 && f1 == 4 && x1 == 13 && f2 == 2 && x2 == 14,
 	       "ring -> touch: down, the last of three moves, up (%u entries; %x %x/%u %x/%u)", n, f0, f1, x1, f2, x2);
+	// multitouch (2026-11-28): two fingers keep their own press state and slot; a palm ends with a cancel
+	HostedPtrPush(10, 10, 1, 0, EFalse);
+	HostedPtrPush(50, 50, 1, 1, EFalse);
+	HostedPtrPush(60, 60, 1, 1, EFalse);
+	HostedPtrPush(10, 10, 0, 0, EFalse);
+	HostedPtrPush(60, 60, 0, 1, ETrue);
+	TUint32 mf[5], ms[5], mx[5];
+	TUint32 mn = HostedIoRead(pt + 2 * 4);
+	for (TInt i = 0; i < 5; ++i)
+		{
+		HostedIoWrite(pt + 1 * 4, 1);
+		mf[i] = HostedIoRead(pt + 14 * 4);
+		ms[i] = HostedIoRead(pt + 11 * 4);
+		mx[i] = HostedIoRead(pt + 3 * 4);
+		}
+	HCHECK(mn == 5 && mf[0] == 1 && ms[0] == 0 && mf[1] == 1 && ms[1] == 1 && mf[2] == 4 && ms[2] == 1 && mx[2] == 60 &&
+	       mf[3] == 2 && ms[3] == 0 && mf[4] == (2 | 16) && ms[4] == 1,
+	       "two fingers: D0 D1 M1 U0 U1+cancel (%u; %x/%u %x/%u %x/%u %x/%u %x/%u)", mn, mf[0], ms[0], mf[1], ms[1],
+	       mf[2], ms[2], mf[3], ms[3], mf[4], ms[4]);
+	HCHECK((HostedIoRead(pt + 10 * 4) >> 8) >= 2, "the device reports several slots (caps %x)", HostedIoRead(pt + 10 * 4));
+	// the ring: finger 1's moves merged among finger 0's edges, every edge kept, slot and cancel bits read
+	ph = ring[0x400 / 4];
+	TUint32 mt[7][2] = { { 100 | 100 << 16, 1 }, { 200 | 200 << 16, 1 | 1 << 8 }, { 101 | 101 << 16, 1 },
+	                     { 201 | 201 << 16, 1 | 1 << 8 }, { 202 | 202 << 16, 1 | 1 << 8 },
+	                     { 202 | 202 << 16, 0 | 1 << 8 | 1 << 16 }, { 102 | 102 << 16, 0 } };
+	for (TInt i = 0; i < 7; ++i)
+		{
+		ring[0x408 / 4 + 2 * ((ph + i) % 64)] = mt[i][0];
+		ring[0x408 / 4 + 2 * ((ph + i) % 64) + 1] = mt[i][1];
+		}
+	ring[0x400 / 4] = ph + 7;
+	for (TInt i = 0; i < 50 && ring[0x404 / 4] != ph + 7; ++i)
+		hsleep_us(5000);
+	TUint32 rn = HostedIoRead(pt + 2 * 4), rf[8] = { 0 }, rs[8] = { 0 }, rx[8] = { 0 };
+	for (TUint32 i = 0; i < rn && i < 8; ++i)
+		{
+		HostedIoWrite(pt + 1 * 4, 1);
+		rf[i] = HostedIoRead(pt + 14 * 4);
+		rs[i] = HostedIoRead(pt + 11 * 4);
+		rx[i] = HostedIoRead(pt + 3 * 4);
+		}
+	// D0 D1, then finger 1's last move (202) and its cancelled release, then finger 0's last move (101) and release
+	HCHECK(rn == 6 && rf[0] == 1 && rs[0] == 0 && rf[1] == 1 && rs[1] == 1 && rf[2] == 4 && rs[2] == 1 && rx[2] == 202 &&
+	       rf[3] == (2 | 16) && rs[3] == 1 && rf[4] == 4 && rs[4] == 0 && rx[4] == 101 && rf[5] == 2 && rs[5] == 0,
+	       "ring, two fingers: D0 D1 M1(202) U1+cancel M0(101) U0 (%u entries)", rn);
 	HostedIoWrite(pt + 7 * 4, 0);
 	}
 	// a modelled device page is not mapped for user mode (stores would bypass the model)

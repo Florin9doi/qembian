@@ -1,0 +1,18 @@
+# qembian: the hosted Symbian phone as the Pixel 3a's system (docs/hosted-eka2/pixel-3a-native-plan.md, P3).
+# Installed by tools/hosted/pixel/install.sh; switched on/off with `qembian-mode symbian|phosh`.
+# KMS=1: the GL server draws on the panel (P1). No touch/keys before P2 (evdev input).
+[Unit]
+Description=qembian hosted Symbian phone
+Conflicts=greetd.service
+After=local-fs.target systemd-modules-load.service systemd-udev-settle.service
+
+[Service]
+Type=simple
+Environment=RUN=/run/qembian
+Environment=KMS=1
+ExecStart=/opt/qembian/current/run.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

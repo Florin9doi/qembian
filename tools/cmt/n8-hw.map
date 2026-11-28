@@ -1,0 +1,172 @@
+# The N8 (RM-596) RAPUYAMA hardware the modem side's code has been found to need, shared by n8-cmt.map (the boot
+# chain: ADA -> RAP3NAND) and n8-isasw.map (the partner OS ISASW on its own). Format: syborg_cmtprobe.c.
+# Notes: docs/research/n8-cmt-emulation.md. [V] = seen in the code or a run, [I] = inferred.
+
+# SDRAM at 0x10000000 [V: RAP3NAND's scatter table copies its data from 0x10024b10 (= its own image, linked at
+# 0x10010000) to 0x10007000 and 0x30001800; ISASW's header names load address 0x10480000, DSP0's 0x10200000].
+# 256 MB on the phone (shared with the APE) [I: size].
+ram  0x10000000 0x10000000 cmt.sdram
+# Boot chain [V]: (boot ROM, PRIMAPP [I]) -> ADA ("RAMSET SW", in SRAM: sdram_init, fills the hardware block at
+# 0x30003e80 (SDRAM size at +4: RAP3NAND maps only 1 MB of SDRAM without it), reads the TOC from the OneNAND,
+# copies "NLoader" RAP3NAND to 0x10010000, authenticates and starts it) -> RAP3NAND (linked at 0x100103d0:
+# record +0x3d0, the 0x3d0 at record +0x148) -> ISASW / DSP0 / the APE core. The probe starts at ADA: its
+# partition record at 0x30000000, entry +0x3d0 (tools/cmt/n8img.py writes ADA.part) [I: where the boot ROM
+# puts it; its literals 0x300003e0 / 0x300004e0 fit]. (load line after the SRAM's ram line below)
+
+# internal SRAM: stacks (sp 0x30003e00 in two modes) and copied data at 0x30001800 [V: RAP3NAND reset code];
+# size [I]
+ram 0x30000000 0x00040000 cmt.sram
+# (plain RAM, not the logging memory: the learning region faults on the loader's stack accesses, DFAR 0x30003d50)
+
+# trace port (XTI class), as on the N95 [V: RAP3NAND literals 0x40100000, 0x401fd800]
+stream 0x40100000 0x100000
+
+# 0x20500700 block [I: unknown, cache/bus control?]: 0x205007fc written 0xff, then polled until the low byte reads 0;
+# 0x20500730 written 1, polled until bit 0 reads 0 (RAP3NAND 0x1001681c..0x10016838, called from its reset path):
+# self-clearing operation bits
+val 0x205007fc 0
+val 0x20500730 0
+# The block's offsets are those of an ARM L210/L220 L2 cache controller [I]: 0x730 cache sync, 0x77c invalidate by
+# way, 0x7bc clean by way, 0x7fc clean and invalidate by way (operations finish at once here). The flash algorithm
+# (RAPUv11_XSR17_alg 0x1001c19a) writes 0xff to 0x77c and polls it [V]
+val 0x2050077c 0
+val 0x205007bc 0
+
+# ASIC id (write a selector, read; selector 0x0a: [3:0] type, [19:8] version; selector 9: [19:16] = 3 -> "E"S
+# else "P"A) [V: RAP3NAND 0x10016c5e]. Types (table 0x100249ec): 0 3G, 1 GSM, 2 CDMA, 3 IDO, 4 U, 5 IDO2G, 7 UYAMA
+# ("HW : RAP%sv%d.%d%d %cA"). ISASW's secure-call gate knows 0x1004 / 0x1104 (RAPU) and 0x2007 / 0x2107 / 0x2108
+# (RAPUYAMA) under mask 0xff1f [V: ISASW 0xc6364770..0xc6364794, FUN_c6364380]. RAP3NAND insists on version
+# field 0x11 for type 7 (0x20 is remapped to 0x10, then "HW / SW version mismatch (1.0 <-> 1.1)" and a halt)
+# [V: 0x10016cc4..0x10016cf8]: 0x1107 = RAPUYAMA v1.1 [the N8's own value is not known; this is what its loader
+# accepts].
+val 0x20030300 0x00001107
+
+# CBUS controller, the N95's layout [V: RAP3NAND 0x10016162: +0x04 enable, +0x2c bit count, +0x18 read command
+# (dev << 6 | reg | 0x20), +0x08 busy, +0x20 data]. Device 1 = the EM ASIC (power chip): reg 0 [12:8] type
+# (0x0c Gazoo, rev [7:4] > 4 Slate; 0x10 Pearl, rev > 4 Pearl-J; else "No EM ASIC" and a halt) [V: RAP3NAND
+# 0x100153d2]. ISASW has Gazoo drivers (hw_gazoo.c, hal_light_phy_gazoo.c) [V strings]: Gazoo rev 2 [I].
+cbus    0x20030700
+cbusreg 1 0x00 0x0c20
+
+# PLLs: config at 0x20032644/48, control 0x2003264c written 0x9480/0x9400/0xf400/0xf480, then polled until bit 4
+# (locked) [V: RAP3NAND's SRAM routine 0x300018c4 (copied from 0x10024bd4): ldr; lsls #27; bpl]. The N95's PLL
+# pattern (there at 0x20032d24..) at new addresses.
+orbits 0x2003264c 0x10
+orbits 0x2003260c 0x10
+orbits 0x2003262c 0x10
+orbits 0x2003266c 0x10
+orbits 0x2003268c 0x10
+
+# I2C bus 2 ("init IC2_2 controller done"), TI OMAP2 layout as on the N95 [V: RAP3NAND 0x100173c0..0x100174de:
+# CON +0x24 = 0x8683 (EN MST TRX STP STT), CNT +0x18, SA +0x2c = 0x6b, polls STAT +0x08]; interrupt number [I]
+# (the loader polls). Interrupt 0xd3: the line ISASW binds for this bus [V: sos 0x00 bind(0xd3, FUN_c63edabd =
+# hal_i2c bus 3's handler); bug fixed: 0x8a [I] never reached the handler, so MTC_CTRL_TASK's first charger read
+# (FUN_c6323e72, during em_boot_primary_init) waited forever and no task after it was started].
+# Device 0x6b: the charger, TI bq2415x [V: ISASW FUN_c6326250 reads register 3 and checks it as bq2415x's
+# vendor/part/revision register: vendor bits 7:5 = 2, part bits 4:3, revision 2:0 = 1..3]. 0x41 = vendor 2, part 0
+# (bq24150), revision 1 [I: the part the N8 carries is not read from a phone]
+i2c 0x20032500 0xd3
+i2cdev 0 0x6b 3=0x41
+# start-up reason (RAP3NAND 0x10015542) [V]; register fields are (reg << 16 | mask), reg >= 0x20 = CBUS device 2:
+#  dev 2 reg 0x02 bit 0x800: battery (BSI) in range; clear -> "BSI out of range" and, without a charger, power
+#  off through dev 1 reg 0x17 = 0 (0x100154b6, then a halt)
+#  dev 1 reg 0x16 bit 0x400 -> reason bit 0x400 (the N95's Retu power-key bit) [I: power key]
+cbusreg 2 0x02 0x0800
+cbusreg 1 0x16 0x0400
+
+# EM ASIC ADC (dev 1 reg 0x08, the N95 Retu model: channel in [14:10], 10-bit result) [V: RAP3NAND writes channels
+# 1, 2, 3 and 0x10..0x13 there and reads back; "Vbat : 0 (limits w/o charger 340)", then "EM charging: Power off
+# (bsi 0, temp 0)" with all channels 0]. Which channel is Vbat / BSI / temperature is not known yet [I]: every
+# used channel 0x200 for now. RAP3NAND 0x10015580: ch 1 in 0x38..0x95 -> reason bit 8, 0x96..0xe5 -> 0x20.
+# Channel 0x13: the USB charger's VBUS [V: RAP3NAND FUN_10015542 ORs start-up reason 0x4004 when its ADC reading
+# "9" is above 0xcc ("USB Host Charger detected"); with 0x13 at 0x40 the reason is 0x400 (power key) alone]. Bug
+# fixed: at 0x200 the loader started the modem for charging (reason 0x4404), ISASW's MTC chose CHARGING (state 2)
+# instead of NORMAL. 0x40: no charger [I: the level]
+# Channel 3: the battery's BSI (size resistor) [V: RAP3NAND stores its reading in hw_conf record 0x1e (raw 0x200 with
+# 0x200 on channel 3 alone, 0x280 with 0x280); ISASW's em_boot (FUN_c63209f8 / FUN_c6320ac6) calibrates it and takes
+# 0x1c4..0x577 as a normal battery (type 0), else type 0xff]. Bug fixed: at 0x200 the calibrated BSI was 0x1bb, battery
+# type 0xff, the battery monitor (em_batmon4) set parameter error 0x10 and forced "low": PN_EM 17 0B reported 1 bar of
+# 7 and the linked N8 asked "Battery low. Activate power saving mode?" at every start. 0x280 -> BSI 0x263, 7 bars
+# (H-cmt-n8-bsi). The snapshot (tools/cmt/n8snap.sh) holds the loader's reading: re-run it after changing this
+retuadc 1 0x200
+retuadc 2 0x200
+retuadc 3 0x280
+retuadc 16 0x200
+retuadc 17 0x200
+retuadc 18 0x200
+retuadc 19 0x40
+
+# OneNAND, the N8's flash, at physical 0 [V: RAP3NAND reads manufacturer/device/version at 0x1e000/2/4 and
+# writes start-address 2 (0x1e202); its BML then fails "BML Open error: 80090000" with nothing there]. The
+# image is the core .fpsx at its locations (tools/cmt/n8img.py). Ids [I]: Samsung (0xec); the driver takes the
+# size from device id [7:4] (16 MB << n, RAP3NAND 0x100168ba): 0x50 = 512 MB (the N8's 4 Gbit), one die.
+onenand 0x00000000 0xec 0x0050 0x0031 build/n8-cmt/onenand.img
+
+# SDRAM controller at 0x09000000 (ADA's sdram_init, FUN_30001020) [V]: +0x10 = 2, then polls +0x14 bit 0 (ready);
+# later +0x60 bit 2 set -> waits for +0x64 bit 2 clear, bit 2 cleared -> waits for +0x64 bit 2 set: +0x64 bit 2
+# reads as the inverse of +0x60 bit 2 [I: an acknowledge that follows the request]
+orbits 0x09000014 0x1
+loop 0x09000064 0x4 m:0x09000060:0x4=0
+
+# boot ROM security service for chip 0x1107 [V: ADA FUN_300016d4: chips 0x1004/0x2007/0x1104/0x2107 (mask 0xff1f)
+# go through the secure-call path at 0x300013a0, every other one calls 0xfffd1209 + 4]: authenticate NLoader
+# (function 0x14) answered OK by the stand-in (syborg_cmtprobe.c bootrom_call)
+bootrom 0xfffd120d 0xfffd1209
+# 0xfffd1209: the same ROM's N95-form entry (r0 = 16-byte service id, function at +14): the N8 bootstrap authenticates the
+# partner OS ISASW at 0x10480000 with function 0x14 (FUN_10902aa8; a failure ends in its fault loop 0x10901ad8)
+
+# SHA-1/MD5 hash accelerator, the N95's block at the same address [V: RAP3NAND 0x10016dbf polls 0x20024418 while
+# checking the hash of SOS+CORE's pageable part ("Check hash : ...")]
+sham 0x20024400
+
+# free-running counter: base 0x20033340, +0x14 written 0 before each read of +0x10 [V: RAP3NAND FUN_1001814e /
+# FUN_10018184: elapsed ms = ticks * 1000 >> 15, so 32.768 kHz; elapsed 0 = -0x14 and the loader skips its jump into
+# the system ("Total bootup time", "Start SOS at"), returns from main and falls into address 4]
+counter 0x20033350 32768
+
+
+# hardware semaphores at 0x20040204 + 4 n, the N95's model [V: ISASW 0xc63dad58 polls VA 0xc6040200 + 4 + 4 n until
+# it reads >= 1 (taken), 0xc63dad70 writes -1 (release)]; free at start (the host freed them before starting ISASW [I])
+hwsem 0x20040204 0x7c free
+# the same timer block at +0x0c: a 38.4 MHz count [V: ISASW's microsecond delay FUN_c63da32e waits n * 384 / 10
+# ticks of it]. Bug fixed: read as 32.768 kHz every 1 ms delay took 1.2 s, a task spun, the MTC watchdog task
+# never ran its check and the HI ASIC timer fired ("MTC:ASIC WD reset is about to happen")
+counter 0x2003334c 38400000
+
+# I2C at 0x20032300 (and 0x20032200), the N95's buses 1/2 [V: ISASW 0xc63ece4f.. soft-resets +0x20 and polls SYSS
+# +0x10]; interrupt for 0x20032300: 0x99 [V: sos 0x00 bind(0x99, FUN_c63eda91 = hal_i2c bus 2's handler)];
+# 0x20032200's [I]
+i2c 0x20032200 0x87
+i2c 0x20032300 0x99
+
+# OS timer at 0x20033600, interrupt 0xf6: the N95's one-shot layout at a new base [V: ISASW FUN_c63ca3a0 writes the
+# count to +0x28 (0xa666) after +0x68 reads 0 and adjusts with +0x48; the handler FUN_c63ca5f4, bound to 0xf6 through
+# sos slot 0x00, reprograms it and acknowledges with 4 to +0xa0 (bug fixed: without the ack the line stayed high:
+# 262144 handler calls in 0.5 s, no task ever ran)]. 40.96 kHz [V: os_timer.c passes ms * 5000 to os_hw_timer_gpt.c
+# FUN_c63ca336, which counts value * 8192 / 1000000 (FUN_c66804dc(v << 13, v >> 19, 1000000)): 40.96 ticks per ms;
+# measured with gdb: 200 ms = 8192 ticks]
+oneshot 0x20033600 40960 0xf6 0xa0 0x4
+
+
+# the hal_timer.c microsecond timer at 0x20040180, interrupt 0x24: the N95's one-shot at the same base, 38.4 MHz
+# [V: ISASW FUN_c63d9960 loads +0x28 with us * 384 / 10 / (+0x08 prescaler + 1), binds 0x24 to FUN_c63d98c7
+# through sos slot 0x00; MTC_CTRL_TASK's charger set-up waits on it (em_hal_cha_usb.c FUN_c6324c54 -> FUN_c631e6be);
+# bug fixed: undeclared, that wait never ended and no ISA task after the charger set-up was started]
+oneshot 0x20040180 38400000 0x24
+
+# start-up self-test st_sim_clk_loop_test (hal_st.c FUN_c63e9224) [V sequence, I wiring]: the board loops a pin
+# driven through the set / clear latch 0x200319d4 / 0x200319d8 (bit 16; ISASW's hal_st connection table
+# 0xc66b1d30: pin 4) back to input 0x20033508 bit 5 (table entry 3) while Gazoo reg 0x0e bit 13 is set; the test
+# also checks that clearing that bit breaks the loop. Bug fixed: without it "HW_ST_NO_SIGNAL", SELFTEST_FAIL:FATAL
+# and MTC start-up reason 8 (MTC_SELFTEST_FAIL), as on the N95 before its loop lines
+setclr 0x200319d4 0x200319d8
+loop 0x20033508 0x20 m:0x200319d4:0x10000 r:0x0e:0x2000
+
+# module reset/ready handshakes of three blocks ISASW's CORE_HI_TASK seeds its random pool from [V: FUN_c636160c
+# -> FUN_c6361910 / FUN_c6361938 / FUN_c6361c08: clock on through 0x20033184 (4 / 2 / 1), set bit 1 of a control
+# word (0x20024348, 0x20024030, 0x20024460), poll bit 0 of the next word, then set bit 0]; what the blocks are
+# (hash / RNG engines) is [I]. Bug fixed: unanswered, CORE_HI_TASK spun at 0xc6361920 for ever, the tasks below
+# it never ran and MTC's start-up stopped in group BASIC_SERVERS_1
+orbits 0x2002434c 0x1
+orbits 0x20024034 0x1
+orbits 0x20024464 0x1

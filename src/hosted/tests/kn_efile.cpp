@@ -25,6 +25,7 @@ extern void HostedSetKernelConfig(TUint32 aSet);
 extern TInt HostedExecTrapInit(TLinAddr aLo, TLinAddr aHi);
 extern volatile TUint32 HostedExecTraps;
 extern volatile TUint32 HostedExeDataSwitches;
+extern volatile TUint32 HostedExeDataMaps;
 extern TInt HostedTraceExecs;
 TInt Exstart_KernelModuleEntry(TInt aReason);
 
@@ -203,6 +204,11 @@ static void ProbeFn(TAny*)
 	       HostedIoAccesses(0xC6005000u));
 	HCHECK(WasSeen("C_info"), "mobilecrashstarter started mc_info.exe (a RAM-loaded EXE from ROFS)");
 	HCHECK(HostedExeDataSwitches > 0, "EXE data areas were switched on process switch (%u)", HostedExeDataSwitches);
+	// 2026-11-28: large EXE data is mapped at a switch, not copied (re3: megabytes per switch). EXEMAPMIN=0 maps
+	// every EXE's (htest --append 'htest.env.EXEMAPMIN=0'): the whole boot runs on that path
+	if (hgetenv_hex("EXEMAPMIN", 0x4000) == 0)
+		HCHECK(HostedExeDataMaps > 0 && HostedExeDataMaps == HostedExeDataSwitches,
+		       "with EXEMAPMIN=0 every EXE data switch mapped (%u of %u)", HostedExeDataMaps, HostedExeDataSwitches);
 	HCHECK((isc && iscext) || iad, "the modem stand-ins installed: NokiaISCDriver and NokiaISCDriverExtension (%d %d), or IADDriver (%d)",
 	       isc, iscext, iad);
 	HCHECK(alive >= 6, "%d processes alive (EStart starts the system servers)", alive);
@@ -228,6 +234,26 @@ static void ProbeFn(TAny*)
 	DCodeSeg::Signal();
 	HCHECK(wrong == 0 && plain > 0, "ordinal 0 is NULL for images without named exports (%d of %d wrong; %d have them)",
 	       wrong, plain, named);
+	}
+	// regression 2026-11-28: ROM code segments lacked the ROM builder's DataInit flag, so no ROM DLL's entry point
+	// (static constructors) ran; the 808's dscstore.dll formatted its SQL into a zero-length buffer and the state
+	// manager panicked USER 11 (state 117, reset)
+	{
+	TInt init = 0, missing = 0;
+	DCodeSeg::Wait();
+	for (SDblQueLink* l = DCodeSeg::GlobalList.First(); l != &DCodeSeg::GlobalList.iA; l = l->iNext)
+		{
+		DWin32CodeSeg* cs = (DWin32CodeSeg*)_LOFF(l, DCodeSeg, iLink);
+		if (!cs->iRomImage || cs->iModule >= 0)
+			continue;					// RAM-loaded or a built-in kernel module
+		if (!(((const TRomImageHeader*)cs->iRomImage)->iFlags & KRomImageFlagDataInit))
+			continue;
+		++init;
+		if (!(cs->iMark & DCodeSeg::EMarkDataInit))
+			++missing;
+		}
+	DCodeSeg::Signal();
+	HCHECK(missing == 0, "ROM images flagged DataInit get their entry points run (%d of %d not marked)", missing, init);
 	}
 	extern TUint32 HostedBTraceFast, HostedBTraceFastAsm;
 	HCHECK(HostedBTraceFast > 0 && HostedBTraceFastAsm > 0, "filtered BTraceOut calls answered without entering the kernel "
@@ -510,6 +536,24 @@ static void LocalWindowTest()
 			}
 	HCHECK(failed == 0 && (TUint64)made * 0x2200000 > (0x3f000000 - 0x01000000),
 	       "%d local chunks of 34 MB (%u MB in all) created, %d failed", made, (TUint32)(((TUint64)made * 0x2200000) >> 20), failed);
+	// regression 2026-11-28: placement on shared addresses split a process's free space (any position allowed); the
+	// N8 Delight's widgetui (544 MB heap + 34 MB chunk) had no room left for 256 MB of its 992 MB window (state 117).
+	// Now a placement that would leave less than half the window in one run goes to an edge: with the window full of
+	// others' chunks, after 400 + 34 MB the largest free run still holds 256 MB and the chunk fits
+	{
+	extern void HostedLocalFree(DProcess* aProcess, TInt& aFree, TInt& aLargest);
+	DProcess* p = user[n - 1];
+	DChunk* h = MakeLocal(p, 0x19000000, 0x1000);
+	DChunk* m = MakeLocal(p, 0x2200000, 0x1000);
+	TInt fr = 0, lg = 0;
+	HostedLocalFree(p, fr, lg);
+	DChunk* q = MakeLocal(p, 0x10000000, 0x1000);
+	HCHECK(h && m && lg >= 0x1000 && q, "a process's largest free run keeps 256 MB (%d of %d free units in it): "
+	       "400 MB + 34 MB, then 256 MB fits (%d %d %d)", lg, fr, h != NULL, m != NULL, q != NULL);
+	if (q) q->Close(NULL);
+	if (m) m->Close(NULL);
+	if (h) h->Close(NULL);
+	}
 	for (TInt i = 0; i < made; ++i)
 		big[i]->Close(NULL);
 	NKern::ThreadLeaveCS();
@@ -962,6 +1006,10 @@ int main(int, char**)
 		hexit(77);
 		}
 	HCHECK(RomLoad(a), "core ROM loaded at %08x", a.iBase);
+	extern TUint HostedRamBytes;
+	if (a.iRamMb && a.iRamMb < 2048)
+		HostedRamBytes = a.iRamMb << 20;		// the phone's RAM (profile board.ram_mb)
+	htest_note("RAM %u MB", HostedRamBytes >> 20);
 	LxInit();
 	HCHECK(HostedExecTrapInit(a.iStubLo, a.iStubHi) == 0, "exec trap on EUSER's stubs %08x..%08x", a.iStubLo, a.iStubHi);
 	extern TInt HostedBoardInit(const char* aBoardConfig, const char* aRofsImage);

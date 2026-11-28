@@ -135,15 +135,16 @@ JNIEXPORT void JNICALL Java_org_qembian_phone_Native_start(JNIEnv *env, jclass c
 typedef struct { int kind, id, a, b, c; } InEv;
 enum { EV_TOUCH, EV_KEY, EV_QUIT };
 
+void syborg_pointer_touch(int slot, int x, int y, int down, int cancel);   /* hw/arm/syborg_input.c */
+
 static void in_bh(void *opaque)
 {
     InEv *e = opaque;
     switch (e->kind) {
-    case EV_TOUCH:                      /* a = x, b = y (0..0x7fff of the picture), c = down */
-        qemu_input_queue_abs(NULL, INPUT_AXIS_X, e->a, 0, 0x7fff);
-        qemu_input_queue_abs(NULL, INPUT_AXIS_Y, e->b, 0, 0x7fff);
-        qemu_input_queue_btn(NULL, INPUT_BUTTON_LEFT, e->c);
-        qemu_input_event_sync();
+    case EV_TOUCH:                      /* id = finger, a = x, b = y (0..0x7fff of the picture), c = 1 down, 0 up,
+                                           2 cancelled: straight to the touch device, per finger (QEMU's input
+                                           layer has no finger number; 2026-11-28 multitouch) */
+        syborg_pointer_touch(e->id, e->a, e->b, e->c == 1, e->c == 2);
         break;
     case EV_KEY:                        /* a = QKeyCode, b = down: as a Linux key code (QEMU 11) */
         if ((guint)e->a < qemu_input_map_qcode_to_linux_len) {
@@ -165,9 +166,9 @@ static void in_post(int kind, int id, int a, int b, int c)
 }
 
 JNIEXPORT void JNICALL Java_org_qembian_phone_Native_touch(JNIEnv *env, jclass cls, jint id, jint x, jint y,
-                                                           jboolean down)
+                                                           jint state)
 {
-    in_post(EV_TOUCH, id, x, y, down);
+    in_post(EV_TOUCH, id, x, y, state);
 }
 
 /* qcode: a QKeyCode name ("f8", "volumeup"), as the bundle's key list gives them */

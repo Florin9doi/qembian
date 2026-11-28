@@ -2,6 +2,8 @@
  * Drives src/qemu-syborg/hw/arm/syborg_cmt_sham.h the way the N95 modem firmware's driver does (FUN_f012ef30 /
  * FUN_f012eeaa / FUN_f012f06a): full 64-byte blocks, then a close block with the remainder (0..64 bytes).
  *   cmt_sham_harness sha1|md5 HEXDATA  ->  prints the digest in hex
+ *   cmt_sham_harness sha1s|md5s HEXDATA: the N8 loader's way instead (RAP3NAND 0x10016d94..0x10016dde): one control
+ *   word with the whole length (> 64), then the message in 64-byte blocks (the last one shorter if need be)
  * Used by tests/cmt_probe_test.py (ShamModel), which compares with Python's hashlib.
  */
 #include <stdio.h>
@@ -41,6 +43,25 @@ int main(int argc, char **argv)
     CmtSham s = { 0 };
     size_t off = 0;
     bool first = true;
+    if (argv[1][strlen(argv[1]) - 1] == 's' && n > 64) {
+        sham_write(&s, 0x14, 0);
+        sham_write(&s, 0x18, (sha1 ? SHAM_CTRL_SHA1 : 0) | SHAM_CTRL_FIRST | SHAM_CTRL_CLOSE | (uint32_t)n << 5);
+        for (; off < n; off += 64) {
+            if (!(sham_read(&s, 0x18) & SHAM_CTRL_IN_READY) || (sham_read(&s, 0x18) & SHAM_CTRL_OUT_READY)) {
+                fprintf(stderr, "streaming: not ready for block at %zu\n", off);
+                return 1;
+            }
+            for (unsigned i = 0; i < 16 && off + 4 * i < n; i++) {
+                uint32_t w = 0;
+                for (unsigned k = 0; k < 4 && off + 4 * i + k < n; k++) {
+                    w |= (uint32_t)m[off + 4 * i + k] << (8 * k);
+                }
+                sham_write(&s, 0x1c + 4 * i, w);
+            }
+        }
+        off = n;
+        goto out;
+    }
     while (n - off > 64) {      /* the driver keeps up to 64 bytes for the close block */
         block(&s, m + off, 64, off, first, sha1, false);
         if (!(sham_read(&s, 0x18) & SHAM_CTRL_OUT_READY)) {
@@ -51,6 +72,7 @@ int main(int argc, char **argv)
         off += 64;
     }
     block(&s, m + off, n - off, off, first, sha1, true);
+out:
     if (!(sham_read(&s, 0x18) & SHAM_CTRL_OUT_READY)) {
         fprintf(stderr, "close block not done\n");
         return 1;

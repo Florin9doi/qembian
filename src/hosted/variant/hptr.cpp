@@ -15,14 +15,15 @@ extern void HostedLowerIrq(TInt aIrq);
 static const TUint32 KPtrIo = 0xC6000000u + 0x04 * 0x1000;		// KHwBaseKmiPointer
 static const TInt KPtrIrq = 3;										// EIntPointer
 static const TUint32 KPtrId = 0xc51d0006u;							// SYBORG_ID_TOUCHSCREEN
-enum { KDown = 1, KUp = 2, KMove = 4, KCoalesced = 8 };
+enum { KDown = 1, KUp = 2, KMove = 4, KCoalesced = 8, KCancel = 16 };
+static const TInt KSlots = 8;										// fingers (exyin: pointer = slot)
 static const TInt KFifo = 256;
 
-struct SPtrEvent { TUint32 iX, iY, iButtons, iFlags; TUint64 iTs; };
+struct SPtrEvent { TUint32 iX, iY, iButtons, iFlags; TUint64 iTs; TUint32 iSlot; };
 static SPtrEvent Fifo[KFifo];
 static SPtrEvent Cur;
 static TInt Head, Count;
-static TUint32 IntEnable, Dropped, Coalesced, SyncedButtons;
+static TUint32 IntEnable, Dropped, Coalesced, SyncedButtons[KSlots];
 static volatile TInt Lock;
 static TBool Attached;
 
@@ -73,7 +74,8 @@ static TUint32 PtrRead(TAny*, TUint32 aOff)
 	case 7: v = IntEnable; break;
 	case 8: v = KFifo; break;
 	case 9: v = 2; break;
-	case 10: v = 3 | 1 << 8; break;				// timestamps, typed events; one slot
+	case 10: v = 3 | KSlots << 8; break;		// timestamps, typed events; slots
+	case 11: v = Cur.iSlot; break;
 	case 12: v = (TUint32)Cur.iTs; break;
 	case 13: v = (TUint32)(Cur.iTs >> 32); break;
 	case 14: v = Cur.iFlags; break;
@@ -105,17 +107,27 @@ static void PtrWrite(TAny*, TUint32 aOff, TUint32 aValue)
 	Leave(irq);
 	}
 
-// one sample from the host (any thread): absolute 0..32767, left button in bit 0. A press or a release is
-// never dropped; with the FIFO nearly full a move replaces the newest queued move (as QEMU).
+// one sample from the host (any thread): absolute 0..32767, left button in bit 0, the finger's slot (0: the
+// first), aCancel: the contact ended without a release (a palm). A press or a release is never dropped; with
+// the FIFO nearly full a move replaces the newest queued move of the same finger.
+void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons, TUint32 aSlot, TBool aCancel);
 void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons)
 	{
-	if (!Attached)
+	HostedPtrPush(aX, aY, aButtons, 0, EFalse);
+	}
+
+void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons, TUint32 aSlot, TBool aCancel)
+	{
+	if (!Attached || aSlot >= (TUint32)KSlots)
 		return;
 	TInt irq = Enter();
-	TUint32 was = SyncedButtons & 1, now = aButtons & 1;
-	SPtrEvent e = { aX & 0x7fff, aY & 0x7fff, aButtons, now && !was ? (TUint32)KDown : !now && was ? (TUint32)KUp : (TUint32)KMove, NowUs() };
+	TUint32 was = SyncedButtons[aSlot] & 1, now = aButtons & 1;
+	TUint32 fl = now && !was ? (TUint32)KDown : !now && was ? (TUint32)KUp : (TUint32)KMove;
+	if (fl == KUp && aCancel)
+		fl |= KCancel;
+	SPtrEvent e = { aX & 0x7fff, aY & 0x7fff, aButtons, fl, NowUs(), aSlot };
 	SPtrEvent* last = Count ? &Fifo[(Head + Count - 1) % KFifo] : NULL;
-	if ((e.iFlags & KMove) && last && (last->iFlags & KMove) && Count >= KFifo - 8)
+	if ((e.iFlags & KMove) && last && (last->iFlags & KMove) && last->iSlot == aSlot && Count >= KFifo - 8)
 		{
 		*last = e;
 		last->iFlags |= KCoalesced;
@@ -126,12 +138,14 @@ void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons)
 		Fifo[(Head + Count) % KFifo] = e;
 		++Count;
 		}
+	else if (last && (e.iFlags & KMove))
+		++Dropped;							// a full FIFO: this move is lost (never an edge)
 	else if (last)
 		{
-		*last = e;
+		*last = e;							// a full FIFO and an edge: the newest entry gives way
 		++Dropped;
 		}
-	SyncedButtons = aButtons;
+	SyncedButtons[aSlot] = aButtons;
 	UpdateIrq();
 	Leave(irq);
 	}

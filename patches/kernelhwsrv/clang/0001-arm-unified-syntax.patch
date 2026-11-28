@@ -1,0 +1,3266 @@
+EKA2: use unified ARM syntax for clang integrated assembly
+
+Apply with -p1 at the kernelhwsrv package root, after the normal patch series.
+This is opt-in: GCCE 4.4.1 assembler defaults do not accept these spellings.
+Preserve instructions, operands, conditions and flag updates; change only
+assembler spelling and stringized condition placement. Export cpudefs.h
+after applying. See docs/research/clang-kernel-spike.md.
+
+--- a/kernel/eka/common/arm/atomic_64_v6_v5.h
++++ b/kernel/eka/common/arm/atomic_64_v6_v5.h
+@@ -154,9 +154,9 @@
+ 	asm("ldmia r0, {r6-r7} ");
+ 	asm("cmp r6, r4 ");
+ 	asm("cmpeq r7, r5 ");
+-	asm("stmeqia r0, {r2-r3} ");
++	asm("stmiaeq r0, {r2-r3} ");
+ 	__RESTORE_INTERRUPTS__(r12);	// flags preserved
+-	asm("stmneia r1, {r6-r7} ");
++	asm("stmiane r1, {r6-r7} ");
+ 	asm("ldmfd sp!, {r4-r7} ");
+ 	asm("moveq r0, #1 ");
+ 	asm("movne r0, #0 ");
+--- a/kernel/eka/common/arm/atomic_64_v6k.h
++++ b/kernel/eka/common/arm/atomic_64_v6k.h
+@@ -192,7 +192,7 @@
+ 	asm("cmp r12, #0 ");			\
+ 	asm("bne 1b ");					\
+ 	asm("2: ");						\
+-	asm("stmneia r1, {r4-r5} ");	\
++	asm("stmiane r1, {r4-r5} ");	\
+ 	asm("movne r0, #0 ");			\
+ 	asm("moveq r0, #1 ");
+ 
+--- a/kernel/eka/common/arm/atomic_ops.h
++++ b/kernel/eka/common/arm/atomic_ops.h
+@@ -91,9 +91,9 @@
+ #define	__STREX_INST__(Rd,Rm,Rn)	STREXB(Rd,Rm,Rn)
+ #endif
+ #define	__SIGN_EXTEND__(reg)		asm("mov "#reg ", "#reg ", lsl #24 "); asm("mov "#reg ", "#reg ", asr #24 ");
+-#define	__LDR_INST__(cc,args)		asm("ldr"#cc "b " args)
+-#define	__LDRS_INST__(cc,args)		asm("ldr"#cc "sb " args)
+-#define	__STR_INST__(cc,args)		asm("str"#cc "b " args)
++#define	__LDR_INST__(cc,args)		asm("ldrb" #cc " " args)
++#define	__LDRS_INST__(cc,args)		asm("ldrsb" #cc " " args)
++#define	__STR_INST__(cc,args)		asm("strb" #cc " " args)
+ #ifdef	__OP_SIGNED__
+ #define	__TYPE__					TInt8
+ #else
+@@ -107,9 +107,9 @@
+ #define	__STREX_INST__(Rd,Rm,Rn)	STREXH(Rd,Rm,Rn)
+ #endif
+ #define	__SIGN_EXTEND__(reg)		asm("mov "#reg ", "#reg ", lsl #16 "); asm("mov "#reg ", "#reg ", asr #16 ");
+-#define	__LDR_INST__(cc,args)		asm("ldr"#cc "h " args)
+-#define	__LDRS_INST__(cc,args)		asm("ldr"#cc "sh " args)
+-#define	__STR_INST__(cc,args)		asm("str"#cc "h " args)
++#define	__LDR_INST__(cc,args)		asm("ldrh" #cc " " args)
++#define	__LDRS_INST__(cc,args)		asm("ldrsh" #cc " " args)
++#define	__STR_INST__(cc,args)		asm("strh" #cc " " args)
+ #ifdef	__OP_SIGNED__
+ #define	__TYPE__					TInt16
+ #else
+--- a/kernel/eka/common/arm/atomics.cia
++++ b/kernel/eka/common/arm/atomics.cia
+@@ -221,7 +221,7 @@
+ #else
+ 	asm("cmp	r1, #1 ");					// r1>=1 ?
+ 	asm("movcs	r0, #63 ");					// if so r0=63
+-	asm("movccs	r1, r0 ");					// else r1=r0, test for zero (C unaffected)
++	asm("movscc	r1, r0 ");					// else r1=r0, test for zero (C unaffected)
+ 	asm("beq	0f ");
+ 	asm("movcc	r0, #31 ");					// if r1=0 and r0!=0, r1=original r0 and r0=31
+ 	asm("cmp	r1, #0x00010000 ");
+--- a/kernel/eka/common/arm/carray.cia
++++ b/kernel/eka/common/arm/carray.cia
+@@ -155,7 +155,7 @@
+ 	asm("bgt 1b ");						// r0 = 0 when loop terminates
+ 	asm("0: ");
+ 	asm("tst r3, #1 ");					// test not found flag
+-	asm("mvnnes r0, #0 ");				// if set r0=-1 = KErrNotFound
++	asm("mvnsne r0, #0 ");				// if set r0=-1 = KErrNotFound
+ 	__JUMP(,lr);
+ 	asm("2: ");
+ 	asm("bics r3, r3, #1 ");			// clear NOT FOUND flag, test for find mode ANY (Z set if so)
+@@ -213,7 +213,7 @@
+ 	asm("bgt 1b ");						// r0 = 0 when loop terminates
+ 	asm("0: ");
+ 	asm("tst r3, #1 ");					// test not found flag
+-	asm("mvnnes r0, #0 ");				// if set r0=-1 = KErrNotFound
++	asm("mvnsne r0, #0 ");				// if set r0=-1 = KErrNotFound
+ 	__JUMP(,lr);
+ 	asm("2: ");							// N=0 Z=1 C=1 V=0 r0=0 here
+ 	asm("bics r3, r3, #1 ");			// clear NOT FOUND flag, test for find mode ANY (Z set if so)
+@@ -274,7 +274,7 @@
+ 	__JUMPL(7);							// call ordering function (match, entry)
+ 	asm("cmp r0, #0 ");
+ 	asm("biceq r11, r11, #1 ");			// if match clear NOT FOUND flag
+-	asm("addeqs r0, r0, r11 ");			// and add match mode to r0 (>0 if LAST, <0 if FIRST, 0 if ANY)
++	asm("addseq r0, r0, r11 ");			// and add match mode to r0 (>0 if LAST, <0 if FIRST, 0 if ANY)
+ 	asm("beq 2f ");						// branch out if match and ANY
+ 	asm("addgt r10, r8, #1 ");			// else if match > entry, left = mid + 1
+ 	asm("movlt r5, r8 ");				// else if match < entry, right = mid
+@@ -282,7 +282,7 @@
+ 	asm("bgt 1b ");						// finish loop with r0 = 0
+ 	asm("0: ");
+ 	asm("tst r11, #1 ");				// test not found flag
+-	asm("mvnnes r0, #0 ");				// if set r0=-1 = KErrNotFound
++	asm("mvnsne r0, #0 ");				// if set r0=-1 = KErrNotFound
+ 	__JUMP(,r9);
+ 	asm("2: ");
+ 	asm("mov r5, r8 ");					// if ANY, r8 = mid
+@@ -405,7 +405,7 @@
+ 	asm("cmp r8, r4 ");
+ 	asm("bgt hss_loop_inner_end ");
+ 	asm("add r0, r5, r8, lsl #2 ");
+-	asm("ldmneda r0, {r1,r2} ");
++	asm("ldmdane r0, {r1,r2} ");
+ 	asm("ldreq r1, [r0, #-4] ");
+ 	asm("subeq r8, r8, #1 ");
+ 	asm("beq hss_loop_inner2 ");
+@@ -473,7 +473,7 @@
+ 	asm("cmp r8, r4 ");
+ 	asm("bgt hsu_loop_inner_end ");
+ 	asm("add r0, r5, r8, lsl #2 ");
+-	asm("ldmneda r0, {r1,r2} ");
++	asm("ldmdane r0, {r1,r2} ");
+ 	asm("ldreq r1, [r0, #-4] ");
+ 	asm("subeq r8, r8, #1 ");
+ 	asm("beq hsu_loop_inner2 ");
+@@ -716,7 +716,7 @@
+ 	asm("bgt 1b ");						// r0 = 0 when loop terminates
+ 	asm("0: ");
+ 	asm("tst r3, #1 ");					// test not found flag
+-	asm("mvnnes r0, #0 ");				// if set r0=-1 = KErrNotFound
++	asm("mvnsne r0, #0 ");				// if set r0=-1 = KErrNotFound
+ 	__JUMP(,lr);
+ 	asm("2: ");
+ 	asm("bics r3, r3, #1 ");			// clear NOT FOUND flag, test for find mode ANY (Z set if so)
+@@ -782,7 +782,7 @@
+ 	asm("bgt 1b ");						// r0 = 0 when loop terminates
+ 	asm("0: ");
+ 	asm("tst r3, #1 ");					// test not found flag
+-	asm("mvnnes r0, #0 ");				// if set r0=-1 = KErrNotFound
++	asm("mvnsne r0, #0 ");				// if set r0=-1 = KErrNotFound
+ 	__JUMP(,lr);
+ 	asm("2: ");							// N=0 Z=1 C=1 V=0 r0=0 here
+ 	asm("bics r3, r3, #1 ");			// clear NOT FOUND flag, test for find mode ANY (Z set if so)
+@@ -840,7 +840,7 @@
+ 	__JUMPL(7);							// call ordering function (match, entry)
+ 	asm("cmp r0, #0 ");
+ 	asm("biceq r9, r9, #1 ");			// if match clear NOT FOUND flag
+-	asm("addeqs r0, r0, r9 ");			// and add match mode to r0 (>0 if LAST, <0 if FIRST, 0 if ANY)
++	asm("addseq r0, r0, r9 ");			// and add match mode to r0 (>0 if LAST, <0 if FIRST, 0 if ANY)
+ 	asm("beq 2f ");						// branch out if match and ANY
+ 	asm("addgt r10, r8, #1 ");			// else if match > entry, left = mid + 1
+ 	asm("movlt r5, r8 ");				// else if match < entry, right = mid
+@@ -848,7 +848,7 @@
+ 	asm("bgt 1b ");						// finish loop with r0 = 0
+ 	asm("0: ");
+ 	asm("tst r9, #1 ");					// test not found flag
+-	asm("mvnnes r0, #0 ");				// if set r0=-1 = KErrNotFound
++	asm("mvnsne r0, #0 ");				// if set r0=-1 = KErrNotFound
+ 	__POPRET("r2,");
+ 	asm("2: ");
+ 	asm("mov r5, r8 ");					// if ANY, r8 = mid
+--- a/kernel/eka/common/arm/cdes16.cia
++++ b/kernel/eka/common/arm/cdes16.cia
+@@ -42,7 +42,7 @@
+ 	asm("cmp r1, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r1, r1, r1, lsr #1 ");
+-	asm("msr cpsr_flg, r1 ");
++	asm("msr cpsr_f, r1 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");
+@@ -72,7 +72,7 @@
+ 	asm("cmp r2, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");		// r1 = aDes.Ptr()
+@@ -121,7 +121,7 @@
+ 	asm("cmp r2, #0 ");
+ 	asm("movpl r3, r1 ");
+ 	asm("movpl r1, #0x20000000 ");	// length=0, EPtr
+-	asm("stmplia r0, {r1,r2,r3} ");
++	asm("stmiapl r0, {r1,r2,r3} ");
+ 	__JUMP(pl,lr);
+ 	asm("b  " CSM_Z27Des16PanicMaxLengthNegativev);
+ 	}
+@@ -135,7 +135,7 @@
+ 	asm("cmpge r3, r2 ");			// if so, check maxlength>=length
+ 	asm("movge r12, r1 ");
+ 	asm("orrge r2, r2, #0x20000000 ");	// r2 = length + EPtr
+-	asm("stmgeia r0, {r2,r3,r12} ");
++	asm("stmiage r0, {r2,r3,r12} ");
+ 	__JUMP(ge,lr);
+ 	asm("cmp r2, #0 ");
+ 	asm("bmi  " CSM_Z24Des16PanicLengthNegativev);
+@@ -154,7 +154,7 @@
+ 	asm("bic r1, r1, #0xF0000000 ");		// r1=aLcb.Length()
+ 	asm("cmp r1, r2 ");						// check against maxlength
+ 	asm("orrle r1, r1, #0x40000000 ");		// r1=aLcb.Length() + EBufCPtr
+-	asm("stmleia r0, {r1,r2,r3} ");
++	asm("stmiale r0, {r1,r2,r3} ");
+ 	__JUMP(le,lr);
+ 	asm("b  " CSM_Z26Des16PanicLengthOutOfRangev);
+ 	}
+@@ -204,7 +204,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+@@ -249,7 +249,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+@@ -272,7 +272,7 @@
+ 	asm("cmp r1, #0 ");					// check length>=0
+ 	asm("cmpge r2, r1 ");				// if so, check maxlength>=length
+ 	asm("orrge r1, r1, #0x30000000 ");	// r1=length + EBuf
+-	asm("stmgeia r0, {r1,r2} ");		// store length/type and maxlength fields
++	asm("stmiage r0, {r1,r2} ");		// store length/type and maxlength fields
+ 	__JUMP(ge,lr);
+ 	asm("cmp r2, #0 ");
+ 	asm("bmi  " CSM_Z27Des16PanicMaxLengthNegativev);
+@@ -310,7 +310,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+@@ -380,7 +380,7 @@
+ 	asm("orr r3, r3, r2 ");				// r3=new type/length
+ 	asm("str r3, [r0], #4 ");			// store it
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("streq r2, [r0], #4 ");			// if EBufCPtr, update length of TBufCBase, r0=Ptr()
+@@ -403,7 +403,7 @@
+ 	asm("orr r3, r3, r2 ");				// r3=new type/length
+ 	asm("str r3, [r0], #4 ");			// store it
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("streq r2, [r0], #4 ");			// if EBufCPtr, update length of TBufCBase, r0=Ptr()
+@@ -429,12 +429,12 @@
+ 	asm("orr r2, r12, r2 ");			// r2=new type/length of this
+ 	asm("str r2, [r0], #4 ");			// store it
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("streq r12, [r0], #4 ");		// if EBufCPtr, update length of TBufCBase, r0=Ptr()
+@@ -458,7 +458,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -484,7 +484,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r0=this.Ptr()
+@@ -510,7 +510,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r0=this.Ptr()
+@@ -534,7 +534,7 @@
+ 	asm("cmp r12, #0x50000000 ");			// check valid descriptor type
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("ldr r12, [r1, #-4] ");
+ 	asm("addcs r4, r4, #4 ");
+ 	asm("ldrle r4, [r4] ");
+@@ -546,7 +546,7 @@
+ 	asm("orrge r1, r3, #0x20000000 ");		// if so, r0 = aLength + EPtr
+ 	asm("addge r3, r4, r2, lsl #1 ");		// and r2=this.Ptr()+aPos*2 
+ 	asm("bicge r2, r1, #0xF0000000 ");		// and r1=aLength
+-	asm("stmgeia r0, {r1-r3} ");
++	asm("stmiage r0, {r1-r3} ");
+ 	asm("ldrge r4, [sp], #4 ");
+ 	__JUMP(ge,lr);
+ 	asm("b " CSM_Z23Des16PanicPosOutOfRangev);
+@@ -562,7 +562,7 @@
+ 	asm("cmp r2, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+@@ -586,7 +586,7 @@
+ 	asm("mvneq r0, #0 ");				// if length=0, not found
+ 	__JUMP(eq,lr);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+@@ -616,7 +616,7 @@
+ 	asm("mvneq r0, #0 ");				// if length=0, not found
+ 	__JUMP(eq,lr);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+@@ -671,7 +671,7 @@
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("bic r1, r3, #0xF0000000 ");		// r1=this.Length()
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -679,7 +679,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("ldr r3, [r2, #-4] ");
+ 	asm("bic r3, r3, #0xF0000000 ");		// r3=aDes.Length()
+ 	asm("addcs r2, r2, #4 ");
+@@ -718,7 +718,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -744,7 +744,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -769,7 +769,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -790,7 +790,7 @@
+ 	asm("cmp r12, #0x50000000 ");			// check valid descriptor type
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("ldr r12, [r0, #-4] ");
+ 	asm("bic r12, r12, #0xF0000000 ");		// r12=Length()
+ 	asm("addcs r0, r0, #4 ");
+@@ -827,7 +827,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -853,7 +853,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -879,7 +879,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r3=this.Ptr()
+@@ -901,7 +901,7 @@
+ 	asm("cmp r12, #0x50000000 ");				// check valid descriptor type
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("ldr r12, [r1, #-4] ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+@@ -912,7 +912,7 @@
+ 	asm("cmpge r12, r3 ");					// and check Length()-aPos>=aLength
+ 	asm("addge r2, r1, r2, lsl #1 ");			// if so r2=this.Ptr()+aPos*2 
+ 	asm("orrge r1, r3, #0x10000000 ");			// and r1 = aLength + EPtrC
+-	asm("stmgeia r0, {r1,r2} ");
++	asm("stmiage r0, {r1,r2} ");
+ 	__JUMP(ge,lr);
+ 	asm("b " CSM_Z23Des16PanicPosOutOfRangev);
+ 	}
+@@ -957,7 +957,7 @@
+ 	asm("cmp r1, #0x50000000 ");
+ 	asm("bcs " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("eor r1, r1, r1, lsr #1 ");
+-	asm("msr cpsr_flg, r1 ");
++	asm("msr cpsr_f, r1 ");
+ 	asm("add r0, r0, #4 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+@@ -983,7 +983,7 @@
+ 	asm("add r2, r2, #1 ");				// increment length by 1
+ 	asm("str r2, [r0] ");				// store new length
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("add r2, r0, #4 ");				// r2=this+4
+ 	asm("addcs r2, r2, #4 ");
+ 	asm("ldrle r2, [r2] ");
+@@ -1006,7 +1006,7 @@
+ 	asm("bics r2, r3, #0xF0000000 ");	// r2=aDes.Length()
+ 	__JUMP(eq,lr);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1=aDes.Ptr()
+@@ -1033,7 +1033,7 @@
+ 	asm("add r12, r12, r2 ");			// new length/type field
+ 	asm("str r12, [r0], #4 ");			// store it
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("ldreq r12, [r0] ");			// fetch length from TBufCBase
+@@ -1054,7 +1054,7 @@
+ 	asm("bcs  " CSM_Z20Des16PanicBadDesTypev);
+ 	asm("bic r1, r2, #0xF0000000 ");	// r1=Length()
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("add r0, r0, #4 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+@@ -1077,13 +1077,13 @@
+ 	__JUMP(eq,lr);						// if length is zero, finished
+ 	asm("stmfd sp!, {r0,lr} ");			// save registers for function call
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("add r0, r0, #4 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=Ptr()
+ 	asm("tst r0, #2 ");					// check alignment of Ptr()
+-	asm("strneh r1, [r0], #2 ");		// if not aligned, fill first location
++	asm("strhne r1, [r0], #2 ");		// if not aligned, fill first location
+ 	asm("subne r2, r2, #1 ");			// and decrement length
+ 	asm("mov r1, r1, lsl #16 ");
+ 	asm("orr r1, r1, r1, lsr #16 ");	// r1=fill char repeated
+@@ -1099,11 +1099,11 @@
+ 	asm("bge 1b ");						// loop if more
+ 	asm("add r2, r2, #16 ");			// now r1=number of chars remaining, 0<=r1<16
+ 	asm("mov r2, r2, lsl #28 ");		// move into bits 28-31
+-	asm("msr cpsr_flg, r2 ");			// and into NZCV flags
+-	asm("stmmiia r0!, {r1,r3,r12,r14} ");	// fill a block of 16 bytes if needed
+-	asm("stmeqia r0!, {r1,r3} ");		// fill a block of 8 bytes if needed
+-	asm("stmcsia r0!, {r1} ");			// fill a block of 4 bytes if needed
+-	asm("strvsh r1, [r0], #2 ");		// fill last char if needed
++	asm("msr cpsr_f, r2 ");			// and into NZCV flags
++	asm("stmiami r0!, {r1,r3,r12,r14} ");	// fill a block of 16 bytes if needed
++	asm("stmiaeq r0!, {r1,r3} ");		// fill a block of 8 bytes if needed
++	asm("stmiacs r0!, {r1} ");			// fill a block of 4 bytes if needed
++	asm("strhvs r1, [r0], #2 ");		// fill last char if needed
+ 	__POPRET("r0,");
+ 	}
+ #endif
+--- a/kernel/eka/common/arm/cdes8.cia
++++ b/kernel/eka/common/arm/cdes8.cia
+@@ -44,7 +44,7 @@
+ 	asm("cmp r1, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r1, r1, r1, lsr #1 ");
+-	asm("msr cpsr_flg, r1 ");
++	asm("msr cpsr_f, r1 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");
+@@ -74,7 +74,7 @@
+ 	asm("cmp r2, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");		// r1 = aDes.Ptr()
+@@ -120,7 +120,7 @@
+ 	asm("cmp r2, #0 ");
+ 	asm("movpl r3, r1 ");
+ 	asm("movpl r1, #0x20000000 ");	// length=0, EPtr
+-	asm("stmplia r0, {r1,r2,r3} ");
++	asm("stmiapl r0, {r1,r2,r3} ");
+ 	__JUMP(pl,lr);
+ 	asm("b  " CSM_Z26Des8PanicMaxLengthNegativev);
+ 	}
+@@ -134,7 +134,7 @@
+ 	asm("cmpge r3, r2 ");			// if so, check maxlength>=length
+ 	asm("movge r12, r1 ");
+ 	asm("orrge r2, r2, #0x20000000 ");	// r2 = length + EPtr
+-	asm("stmgeia r0, {r2,r3,r12} ");
++	asm("stmiage r0, {r2,r3,r12} ");
+ 	__JUMP(ge,lr);
+ 	asm("cmp r2, #0 ");
+ 	asm("bmi  " CSM_Z23Des8PanicLengthNegativev);
+@@ -153,7 +153,7 @@
+ 	asm("bic r1, r1, #0xF0000000 ");		// r1=aLcb.Length()
+ 	asm("cmp r1, r2 ");						// check against maxlength
+ 	asm("orrle r1, r1, #0x40000000 ");		// r1=aLcb.Length() + EBufCPtr
+-	asm("stmleia r0, {r1,r2,r3} ");
++	asm("stmiale r0, {r1,r2,r3} ");
+ 	__JUMP(le,lr);
+ 	asm("b  " CSM_Z25Des8PanicLengthOutOfRangev);
+ 	}
+@@ -201,7 +201,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+@@ -244,7 +244,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+@@ -267,7 +267,7 @@
+ 	asm("cmp r1, #0 ");					// check length>=0
+ 	asm("cmpge r2, r1 ");				// if so, check maxlength>=length
+ 	asm("orrge r1, r1, #0x30000000 ");	// r1=length + EBuf
+-	asm("stmgeia r0, {r1,r2} ");		// store length/type and maxlength fields
++	asm("stmiage r0, {r1,r2} ");		// store length/type and maxlength fields
+ 	__JUMP(ge,lr);
+ 	asm("cmp r2, #0 ");
+ 	asm("bmi  " CSM_Z26Des8PanicMaxLengthNegativev);
+@@ -303,7 +303,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");		// r1 = aDes.Ptr()
+@@ -372,7 +372,7 @@
+ 	asm("orr r3, r3, r2 ");				// r3=new type/length
+ 	asm("str r3, [r0], #4 ");			// store it
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("streq r2, [r0], #4 ");			// if EBufCPtr, update length of TBufCBase, r0=Ptr()
+@@ -393,7 +393,7 @@
+ 	asm("orr r3, r3, r2 ");				// r3=new type/length
+ 	asm("str r3, [r0], #4 ");			// store it
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("streq r2, [r0], #4 ");			// if EBufCPtr, update length of TBufCBase, r0=Ptr()
+@@ -418,12 +418,12 @@
+ 	asm("orr r2, r12, r2 ");			// r2=new type/length of this
+ 	asm("str r2, [r0], #4 ");			// store it
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1 = aDes.Ptr()
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("streq r12, [r0], #4 ");		// if EBufCPtr, update length of TBufCBase, r0=Ptr()
+@@ -448,7 +448,7 @@
+ 	asm("cmp r3, #0x50000000 ");			// check type() <= 4
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);	// if not, panic
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -474,7 +474,7 @@
+ 	asm("cmp r3, #0x50000000 ");			// check type() <= 4
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -500,7 +500,7 @@
+ 	asm("cmp r3, #0x50000000 ");			// check type() <= 4
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -524,7 +524,7 @@
+ 	asm("cmp r12, #0x50000000 ");			// check valid descriptor type
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("ldr r12, [r1, #-4] ");
+ 	asm("addcs r4, r4, #4 ");
+ 	asm("ldrle r4, [r4] ");
+@@ -536,7 +536,7 @@
+ 	asm("orrge r1, r3, #0x20000000 ");		// if so, r1=aLength + EPtr
+ 	asm("addge r3, r4, r2 ");				// and r3=this.Ptr()+aPos
+ 	asm("bicge r2, r1, #0xF0000000 ");		// and r2=aLength
+-	asm("stmgeia r0, {r1-r3} ");
++	asm("stmiage r0, {r1-r3} ");
+ 	asm("ldrge r4, [sp], #4 ");
+ 	__JUMP(ge,lr);
+ 	asm("b " CSM_Z27Des8PanicDesIndexOutOfRangev);
+@@ -553,7 +553,7 @@
+ 	asm("cmp r2, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+@@ -576,7 +576,7 @@
+ 	asm("mvneq r0, #0 ");				// if length=0, not found
+ 	__JUMP(eq,lr);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+@@ -605,7 +605,7 @@
+ 	asm("mvneq r0, #0 ");				// if length=0, not found
+ 	__JUMP(eq,lr);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+@@ -613,7 +613,7 @@
+ 	asm("1: ");
+ 	asm("ldrb r2, [r0, r3] ");			// r2=Ptr[r3-1]
+ 	asm("cmp r1, r2 ");					// is r1=match char?
+-	asm("subnes r3, r3, #1 ");			// if not, decrement char count
++	asm("subsne r3, r3, #1 ");			// if not, decrement char count
+ 	asm("bne 1b ");
+ 	asm("cmp r1, r2 ");					// did we find match char?
+ 	asm("subeq r0, r3, #1 ");			// if we did, return value = r3-1
+@@ -658,7 +658,7 @@
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("bic r1, r3, #0xF0000000 ");		// r1=this.Length()
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -666,7 +666,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("ldr r3, [r2, #-4] ");
+ 	asm("bic r3, r3, #0xF0000000 ");		// r3=aDes.Length()
+ 	asm("addcs r2, r2, #4 ");
+@@ -696,7 +696,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -722,7 +722,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -747,7 +747,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");				// r0=this.Ptr()
+@@ -768,7 +768,7 @@
+ 	asm("cmp r12, #0x50000000 ");			// check valid descriptor type
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("ldr r12, [r0, #-4] ");
+ 	asm("bic r12, r12, #0xF0000000 ");		// r12=Length()
+ 	asm("addcs r0, r0, #4 ");
+@@ -805,7 +805,7 @@
+ 	asm("cmp r3, #0x50000000 ");				// check type() <= 4
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);			// if not, panic
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -831,7 +831,7 @@
+ 	asm("cmp r3, #0x50000000 ");				// check type() <= 4
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r3=this.Ptr()
+@@ -857,7 +857,7 @@
+ 	asm("cmp r3, #0x50000000 ");				// check type() <= 4
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");				// r1=this.Ptr()
+@@ -879,7 +879,7 @@
+ 	asm("cmp r12, #0x50000000 ");			// check valid descriptor type
+ 	asm("bcs " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("ldr r12, [r1, #-4] ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+@@ -890,7 +890,7 @@
+ 	asm("cmpge r12, r3 ");					// and check Length()-aPos>=aLength
+ 	asm("addge r2, r1, r2 ");				// if so r2=this.Ptr()+aPos
+ 	asm("orrge r1, r3, #0x10000000 ");			// and r1=aLength + EPtrC
+-	asm("stmgeia r0, {r1,r2} ");
++	asm("stmiage r0, {r1,r2} ");
+ 	__JUMP(ge,lr);
+ 	asm("b " CSM_Z27Des8PanicDesIndexOutOfRangev);
+ 	}
+@@ -933,7 +933,7 @@
+ 	asm("cmp r1, #0x50000000 ");
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("eor r1, r1, r1, lsr #1 ");
+-	asm("msr cpsr_flg, r1 ");
++	asm("msr cpsr_f, r1 ");
+ 	asm("add r0, r0, #4 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+@@ -958,7 +958,7 @@
+ 	asm("add r2, r2, #1 ");				// increment length by 1
+ 	asm("str r2, [r0] ");				// store new length
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("add r2, r0, #4 ");				// r2=this+4
+ 	asm("addcs r2, r2, #4 ");
+ 	asm("ldrle r2, [r2] ");
+@@ -979,7 +979,7 @@
+ 	asm("bics r2, r3, #0xF0000000 ");	// r2=aDes.Length()
+ 	__JUMP(eq,lr);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("addcs r1, r1, #4 ");
+ 	asm("ldrle r1, [r1] ");
+ 	asm("addeq r1, r1, #4 ");			// r1=aDes.Ptr()
+@@ -1006,7 +1006,7 @@
+ 	asm("add r12, r12, r2 ");			// new length/type field
+ 	asm("str r12, [r0], #4 ");			// store it
+ 	asm("eor r12, r12, r12, lsr #1 ");
+-	asm("msr cpsr_flg, r12 ");
++	asm("msr cpsr_f, r12 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("ldreq r12, [r0] ");			// fetch length from TBufCBase
+@@ -1026,7 +1026,7 @@
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("bic r1, r2, #0xF0000000 ");	// r1=Length()
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("add r0, r0, #4 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+@@ -1044,7 +1044,7 @@
+ 	asm("bcs  " CSM_Z19Des8PanicBadDesTypev);
+ 	asm("bic r2, r3, #0xF0000000 ");	// r2=Length()
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("add r0, r0, #4 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+@@ -1092,8 +1092,8 @@
+ 	asm("addhi r1, r1, r6 ");			// r1 = (r1 > 9) ? (r1 + (aA - 10)) : r1 + '0'
+ 	asm("addls r1, r1, #0x30 ");
+ 	asm("tst r8, #0x100 ");
+-	asm("strneh r1, [r4, #-2]! ");		// *--r4 = (TUint16)r1
+-	asm("streqb r1, [r4, #-1]! ");		// *--r4 = (TUint8)r1
++	asm("strhne r1, [r4, #-2]! ");		// *--r4 = (TUint16)r1
++	asm("strbeq r1, [r4, #-1]! ");		// *--r4 = (TUint8)r1
+ 	asm("movs r1, r0 ");				// new aVal into r1
+ 	asm("bne 1b ");
+ 	asm("ldr ip, [r7] ");				// ip can be scratched by __aeabi_uidivmod
+@@ -1108,8 +1108,8 @@
+ 	asm("movs r0, r0, lsr #1 ");		// aVal>>=1, bit 0 into carry, V unaffected
+ 	asm("mov r1, #0x30 ");				// r1 = '0'
+ 	asm("adc r1, r1, #0 ");				// add in carry
+-	asm("strvsh r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r1, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r1, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 1b ");						// loop back if aVal still nonzero
+ 	asm("ldr r1, [r3] ");				// r1 = original aDest
+ 	asm("str ip, [r3] ");				// aDest = ip
+@@ -1123,8 +1123,8 @@
+ 	asm("and r1, r0, #7 ");				// r1 = aVal & 7
+ 	asm("movs r0, r0, lsr #3 ");		// aVal>>=3, set Z accordingly, V unaffected
+ 	asm("add r1, r1, #0x30 ");			// r1 += '0'
+-	asm("strvsh r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r1, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r1, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 1b ");						// loop back if aVal still nonzero
+ 	asm("ldr r1, [r3] ");				// r1 = original aDest
+ 	asm("str ip, [r3] ");				// aDest = ip
+@@ -1144,8 +1144,8 @@
+ 	asm("subeq r1, r1, #6 ");
+ 	asm("addne r1, r1, r2 ");
+ 	asm("movs r0, r0, lsr #4 ");		// aVal>>=4, V unaffected
+-	asm("strvsh r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r1, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r1, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 1b ");						// loop back if aVal still nonzero
+ 	asm("ldr r1, [r3] ");				// r1 = original aDest
+ 	asm("str ip, [r3] ");				// aDest = ip
+@@ -1168,8 +1168,8 @@
+ 	asm("addmi r1, r1, #10 ");
+ 	asm("add r1, r1, #0x30 ");			// add '0' to remainder
+ 	asm("tst r3, #1 ");					// test aA bit 8
+-	asm("strneh r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("streqb r1, [ip, #-1]! ");		// else store 8 bits
++	asm("strhne r1, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbeq r1, [ip, #-1]! ");		// else store 8 bits
+ 	asm("teq r0, #0 ");
+ 	asm("bne 1b ");						// loop back if aVal still nonzero
+ 	asm("bic r3, r3, #1 ");
+@@ -1223,8 +1223,8 @@
+ 	asm("addhi r2, r2, r6 ");			// r2 = (r2>9) ? r2+aA-10 : r2+'0'
+ 	asm("addls r2, r2, #0x30 ");
+ 	asm("tst r8, #0x100 ");
+-	asm("strneh r2, [r4, #-2]! ");		// *--r4 = (TUint16)r2
+-	asm("streqb r2, [r4, #-1]! ");		// *--r4 = (TUint8)r2
++	asm("strhne r2, [r4, #-2]! ");		// *--r4 = (TUint16)r2
++	asm("strbeq r2, [r4, #-1]! ");		// *--r4 = (TUint8)r2
+ 	asm("teq r1, #0 ");					// new aVal > 0xffffffffu
+ 	asm("bne 1b ");
+ 	asm("2: ");
+@@ -1251,8 +1251,8 @@
+ 	asm("movs r0, r0, lsr #1 ");		// aVal >>= 1, bit 0 into carry, V unaffected
+ 	asm("mov r3, #0x30 ");				// r3 = '0'
+ 	asm("adc r3, r3, #0 ");				// add in carry
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 1b ");						// loop back if (aVal & 0xffffffffu) still nonzero
+ 	asm("ldr r0, [r2] ");				// r0 = original aDest
+ 	asm("subvc r0, r0, #32 ");			// r0 = end of buffer for first word (8-bit descriptor)
+@@ -1262,8 +1262,8 @@
+ 	asm("bin_zero_pad: ");
+ 	asm("mov r3, #0x30 ");				// r3 = '0'
+ 	asm("bin_zero_pad_loop: ");
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("teq ip, r0 ");
+ 	asm("bne bin_zero_pad_loop ");		// loop back if padding not complete
+ 	asm("finish_bin_zero_pad: ");
+@@ -1276,8 +1276,8 @@
+ 	asm("movs r0, r0, lsr #1 ");		// aVal >>= 1, bit 0 into carry, V unaffected
+ 	asm("mov r3, #0x30 ");				// r3 = '0'
+ 	asm("adc r3, r3, #0 ");				// add in carry
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 2b ");						// loop back if aVal still nonzero
+ 	asm("str ip, [r2] ");				// aDest = ip
+ 	asm("sub r0, r1, ip ");				// return aDest - ip
+@@ -1297,15 +1297,15 @@
+ 	asm("ands r0, r0, #0x3fffffff ");	//  and the top 31 bits in r1
+ 	asm("mov r1, r1, lsr #1 ");
+ 	asm("add r3, r3, #0x30 ");			// r3 += '0'
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("beq 2f ");
+ 	asm("1: ");
+ 	asm("and r3, r0, #7 ");				// r3 = aVal & 7
+ 	asm("movs r0, r0, lsr #3 ");		// aVal>>=3, set Z accordingly, V unaffected
+ 	asm("add r3, r3, #0x30 ");			// r3 += '0'
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 1b ");						// loop back if (aVal & 0xffffffff) still nonzero
+ 	asm("2: ");
+ 	asm("ldr r0, [r2] ");				// r0 = original aDest
+@@ -1316,8 +1316,8 @@
+ 	asm("oct_zero_pad: ");
+ 	asm("mov r3, #0x30 ");				// r3 = '0'
+ 	asm("oct_zero_pad_loop: ");
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("teq ip, r0 ");
+ 	asm("bne oct_zero_pad_loop ");		// loop back if padding not complete
+ 	asm("finish_oct_zero_pad: ");
+@@ -1330,8 +1330,8 @@
+ 	asm("and r3, r0, #7 ");				// r3 = aVal & 7
+ 	asm("movs r0, r0, lsr #3 ");		// aVal>>=3, set Z accordingly, V unaffected
+ 	asm("add r3, r3, #0x30 ");			// r3 += '0'
+-	asm("strvsh r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r3, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r3, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r3, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 3b ");						// loop back if aVal still nonzero
+ 	asm("str ip, [r2] ");				// aDest = ip
+ 	asm("sub r0, r1, ip ");				// return aDest - ip
+@@ -1355,8 +1355,8 @@
+ 	asm("addne r2, r2, r3 ");			// r2 = (aVal & 0xf) + (aA - 10)
+ 	asm("subeq r2, r2, #6 ");			// r2 = (aVal & 0xf) + '0'
+ 	asm("movs r0, r0, lsr #4 ");		// aVal>>=4, V unaffected
+-	asm("strvsh r2, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r2, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r2, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r2, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 1b ");						// loop back if (aVal & 0xffffffffu) still nonzero
+ 	asm("ldr r0, [sp] ");				// r0 = &aDest
+ 	asm("ldr r2, [r0] ");				// r2 = original aDest
+@@ -1367,8 +1367,8 @@
+ 	asm("hex_zero_pad: ");
+ 	asm("mov r2, #0x30 ");				// r3 = '0'
+ 	asm("hex_zero_pad_loop: ");
+-	asm("strvsh r2, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r2, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r2, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r2, [ip, #-1]! ");		// else store 8 bits
+ 	asm("teq ip, r0 ");
+ 	asm("bne hex_zero_pad_loop ");		// loop back if padding not complete
+ 	asm("finish_hex_zero_pad: ");
+@@ -1384,8 +1384,8 @@
+ 	asm("subeq r2, r2, #6 ");			// r2 = (aVal & 0xf) + '0'
+ 	asm("addne r2, r2, r3 ");			// r2 = (aVal & 0xf) + (aA - 10)
+ 	asm("movs r0, r0, lsr #4 ");		// aVal>>=4, V unaffected
+-	asm("strvsh r2, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("strvcb r2, [ip, #-1]! ");		// else store 8 bits
++	asm("strhvs r2, [ip, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbvc r2, [ip, #-1]! ");		// else store 8 bits
+ 	asm("bne 2b ");						// loop back if aVal still nonzero
+ 	asm("ldr r2, [sp] ");				// r2 = &aDest
+ 	asm("sub r0, r1, ip ");				// return aDest - ip
+@@ -1419,8 +1419,8 @@
+ #endif //__EABI__
+ 	asm("add r2, r2, #0x30 ");			// add '0' to remainder
+ 	asm("tst r6, #0x100 ");
+-	asm("strneh r2, [r4, #-2]! ");		// *--r4 = (TUint16)r2
+-	asm("streqb r2, [r4, #-1]! ");		// *--r4 = (TUint8)r2
++	asm("strhne r2, [r4, #-2]! ");		// *--r4 = (TUint16)r2
++	asm("strbeq r2, [r4, #-1]! ");		// *--r4 = (TUint8)r2
+ 	asm("teq r1, #0 ");					// new aVal > 0xffffffffu
+ 	asm("bne 1b ");
+ 	asm("2: ");
+@@ -1487,8 +1487,8 @@
+ 	asm("fix_end: ");
+ 	asm("add r2, r2, #0x30 ");			// add '0' to remainder
+ 	asm("tst r4, #0x100 ");				// test aA bit 8
+-	asm("strneh r2, [r5, #-2]! ");		// if aA bit 8 set, store 16 bits
+-	asm("streqb r2, [r5, #-1]! ");		// else store 8 bits
++	asm("strhne r2, [r5, #-2]! ");		// if aA bit 8 set, store 16 bits
++	asm("strbeq r2, [r5, #-1]! ");		// else store 8 bits
+ 	asm("teq r1, #0 ");
+ 	asm("bne 1b ");						// loop back if new aVal > 0xffffffffu
+ 	asm("2: ");
+--- a/kernel/eka/common/arm/cmem.cia
++++ b/kernel/eka/common/arm/cmem.cia
+@@ -90,8 +90,8 @@
+ 	asm("   blo		 smaller_fill ");			// skip alignment if greater
+ 	asm("   msr      cpsr_f, r3 ");				// put length bits 4, 3, 2 into N, Z, C flags
+     asm("   strcs    r2, [r0], #4 ");			// align to 8 byte boundary
+-    asm("   stmeqia  r0!, {r2, r4} ");			// align to 16 byte boundary
+-    asm("   stmmiia  r0!, {r2, r4-r6} ");		// align to 32 byte boundary
++    asm("   stmiaeq  r0!, {r2, r4} ");			// align to 16 byte boundary
++    asm("   stmiami  r0!, {r2, r4-r6} ");		// align to 32 byte boundary
+ 	asm("   sub      r1, r1, r3, lsr #27 ");	// adjust remaining length
+ 
+     asm("aligned_fill:");
+@@ -103,11 +103,11 @@
+     asm("smaller_fill:");
+     asm("   movs     r1, r1, lsl #26");
+ 	asm("	beq		 mem_fill_end ");
+-    asm("   msr      cpsr_flg, r1 ");
+-    asm("   stmmiia  r0!,{r2,r4-r6}");	// Fill 32
+-    asm("   stmmiia  r0!,{r2,r4-r6}");
+-    asm("   stmeqia  r0!,{r2,r4-r6}");	// Fill 16
+-    asm("   stmcsia  r0!,{r2,r4}");		// Fill 8
++    asm("   msr      cpsr_f, r1 ");
++    asm("   stmiami  r0!,{r2,r4-r6}");	// Fill 32
++    asm("   stmiami  r0!,{r2,r4-r6}");
++    asm("   stmiaeq  r0!,{r2,r4-r6}");	// Fill 16
++    asm("   stmiacs  r0!,{r2,r4}");		// Fill 8
+     asm("   strvs    r2,[r0],#4");		// Fill 4
+ 	asm("   movs	 r1, r1, lsl #4 ");
+ 	asm("	bne		 smallest_fill ");
+@@ -117,9 +117,9 @@
+ 	// Fill last 1-3 bytes
+ 	
+     asm("smallest_fill: ");
+-    asm("   msr      cpsr_flg,r1");
+-    asm("   strmih   r2,[r0],#2");  	// Fill 2
+-    asm("   streqb   r2,[r0],#1");  	// Fill 1
++    asm("   msr      cpsr_f,r1");
++    asm("   strhmi   r2,[r0],#2");  	// Fill 2
++    asm("   strbeq   r2,[r0],#1");  	// Fill 1
+ 	__POPRET("r0,r4-r9,");
+ 
+ 	// Fill loop for length >= 64
+@@ -144,13 +144,13 @@
+     asm("   bne      fill_256_bytes_loop");
+ 	asm("medium_fill: ");
+     asm("   movs     ip,r1,lsl #24");
+-    asm("   msr      cpsr_flg,ip");	
+-    asm("   stmmiia  r0!,{r2-r9}");		// Fill 128
+-    asm("   stmmiia  r0!,{r2-r9}");  
+-    asm("   stmmiia  r0!,{r2-r9}"); 
+-    asm("   stmmiia  r0!,{r2-r9}"); 
+-    asm("   stmeqia  r0!,{r2-r9}");		// Fill 64
+-    asm("   stmeqia  r0!,{r2-r9}"); 
++    asm("   msr      cpsr_f,ip");	
++    asm("   stmiami  r0!,{r2-r9}");		// Fill 128
++    asm("   stmiami  r0!,{r2-r9}");  
++    asm("   stmiami  r0!,{r2-r9}"); 
++    asm("   stmiami  r0!,{r2-r9}"); 
++    asm("   stmiaeq  r0!,{r2-r9}");		// Fill 64
++    asm("   stmiaeq  r0!,{r2-r9}"); 
+ 	asm("   and		 r1, r1, #63 ");
+ 	asm("   b 		 smaller_fill");
+ 
+@@ -158,9 +158,9 @@
+ 	
+ 	asm("unaligned_fill: ");
+     asm("   rsb      r3, r3, #0 ");				// calculate fill length necessary for aligment
+-    asm("   msr      cpsr_flg, r3");
+-	asm("   streqb   r2, [r0], #1 ");			// align to 2 byte boundary
+-    asm("   strmih   r2, [r0], #2 ");			// align to 4 byte boundary
++    asm("   msr      cpsr_f, r3");
++	asm("   strbeq   r2, [r0], #1 ");			// align to 2 byte boundary
++    asm("   strhmi   r2, [r0], #2 ");			// align to 4 byte boundary
+ 	asm("   sub      r1, r1, r3, lsr #30 ");
+ 	asm("	b		 word_aligned_fill ");
+ 
+@@ -327,7 +327,7 @@
+ // Check for zero length or source and target being the same
+ //
+     asm("	cmp		r2, #0 ");				// zero length?
+-    asm("	subnes	r3, r0, r1 ");			// if not, r3 = dest-source
++    asm("	subsne	r3, r0, r1 ");			// if not, r3 = dest-source
+ 	__JUMP(eq,lr);							// if zero length or dest=source, nothing to do
+ 	asm("	cmphi	r2, r3 ");				// if dest>source compare length to dest-source
+ 	asm("	movhi	r3, #0 ");				// if dest>source and length>dest-source need to go backwards - set r3=0
+@@ -451,15 +451,15 @@
+ 	asm("	rsb		r4, r4, #0 ");							// bytes required to align destination to 32
+ 	asm("	cmp		r2, r4, lsr #27 ");						// check that many remaining
+ 	asm("	blo		its_smaller_fore ");					// if too short, just stick with word alignment
+-	asm("	msr		cpsr_flg, r4 ");		 		 		// destination alignment into N, Z, C flags
++	asm("	msr		cpsr_f, r4 ");		 		 		// destination alignment into N, Z, C flags
+ 															// do word moves to align destination
+ 	asm("	ldrcs	lr, [r1], #4 ");						// C flag == 1 word (we are already word aligned)
+-	asm("	ldmeqia	r1!, {r3,r9} ");						// Z flag == 2 words
+-	asm("	ldmmiia	r1!, {r5-r8} ");						// N flag == 4 words, destination now 32 byte aligned
++	asm("	ldmiaeq	r1!, {r3,r9} ");						// Z flag == 2 words
++	asm("	ldmiami	r1!, {r5-r8} ");						// N flag == 4 words, destination now 32 byte aligned
+ 	asm("	sub		r2, r2, r4, lsr #27 ");		 			// adjust length
+ 	asm("	strcs	lr, [r0], #4 ");						// destination now 8 byte aligned
+-	asm("	stmeqia	r0!, {r3,r9} ");						// destination now 16 byte aligned
+-	asm("	stmmiia	r0!, {r5-r8} ");						// destination now 32 byte aligned	
++	asm("	stmiaeq	r0!, {r3,r9} ");						// destination now 16 byte aligned
++	asm("	stmiami	r0!, {r5-r8} ");						// destination now 32 byte aligned	
+ 
+ 	asm("f_al_already_aligned: ");
+ 	asm("	cmp		r2, #64 ");
+@@ -470,14 +470,14 @@
+     asm("its_smaller_fore:");
+     asm("	movs	ip, r2, lsl #26 ");		// length bits 5, 4, 3, 2 into N, Z, C, V
+ 	asm("	beq		mem_copy_end ");		// skip if remaining length zero
+-    asm("	msr		cpsr_flg, ip ");
+-    asm("	ldmmiia	r1!, {r3-r10} ");
+-    asm("	stmmiia	r0!, {r3-r10} ");		// copy 32	
+-    asm("	ldmeqia	r1!, {r3-r6} ");
+-    asm("	ldmcsia	r1!, {r7-r8} ");
++    asm("	msr		cpsr_f, ip ");
++    asm("	ldmiami	r1!, {r3-r10} ");
++    asm("	stmiami	r0!, {r3-r10} ");		// copy 32	
++    asm("	ldmiaeq	r1!, {r3-r6} ");
++    asm("	ldmiacs	r1!, {r7-r8} ");
+     asm("	ldrvs	r9, [r1], #4 ");
+-    asm("	stmeqia	r0!, {r3-r6} ");		// copy 16
+-    asm("	stmcsia	r0!, {r7-r8} ");		// copy 8
++    asm("	stmiaeq	r0!, {r3-r6} ");		// copy 16
++    asm("	stmiacs	r0!, {r7-r8} ");		// copy 8
+     asm("	strvs	r9, [r0], #4 ");		// copy 4
+ 
+     asm("	movs	ip, r2, lsl #30 ");	
+@@ -492,11 +492,11 @@
+ //
+ 	
+ 	asm("smallest_copy_fore: ");
+-    asm("	msr		cpsr_flg, ip ");
+-    asm("	ldrmih	r3, [r1], #2 ");
+-    asm("	ldreqb	r4, [r1], #1 ");
+-    asm("	strmih	r3, [r0], #2 ");		// copy 2
+-    asm("	streqb	r4, [r0], #1 ");		// copy 1
++    asm("	msr		cpsr_f, ip ");
++    asm("	ldrhmi	r3, [r1], #2 ");
++    asm("	ldrbeq	r4, [r1], #1 ");
++    asm("	strhmi	r3, [r0], #2 ");		// copy 2
++    asm("	strbeq	r4, [r0], #1 ");		// copy 1
+ 	__POPRET("r0,r4-r11,");
+ 
+ 	
+@@ -505,14 +505,14 @@
+ //
+ 	asm("dest_unaligned_fore: ");
+ 	asm("	rsb		r3, r3, #0 ");
+-	asm("	msr		cpsr_flg, r3 ");
+-	asm("	ldrmib	r4, [r1], #1 ");				// move bytes to align destination
+-	asm("	ldrmib	r5, [r1], #1 ");
+-	asm("	ldreqb	r6, [r1], #1 ");
++	asm("	msr		cpsr_f, r3 ");
++	asm("	ldrbmi	r4, [r1], #1 ");				// move bytes to align destination
++	asm("	ldrbmi	r5, [r1], #1 ");
++	asm("	ldrbeq	r6, [r1], #1 ");
+ 	asm("	sub		r2, r2, r3, lsr #30 ");			// adjust length, at least 13 bytes remaining
+-	asm("	strmib	r4, [r0], #1 ");
+-	asm("	strmib	r5, [r0], #1 ");
+-	asm("	streqb	r6, [r0], #1 ");
++	asm("	strbmi	r4, [r0], #1 ");
++	asm("	strbmi	r5, [r0], #1 ");
++	asm("	strbeq	r6, [r0], #1 ");
+ 	asm("   b		dest_aligned_fore ");
+ 
+ 	
+@@ -663,13 +663,13 @@
+ 	asm("	sub		r1, r1, #4 ");
+ 	asm("	add		r1, r1, r12, lsr #3 ");		// r1 = real unaligned source address
+ 	asm("	tst		r2, #2 ");					// 2 bytes left?
+-	asm("	ldrneb	r5, [r1], #1 ");			// copy 2
+-	asm("	strneb	r5, [r0], #1 ");
+-	asm("	ldrneb	r5, [r1], #1 ");
+-	asm("	strneb	r5, [r0], #1 ");
++	asm("	ldrbne	r5, [r1], #1 ");			// copy 2
++	asm("	strbne	r5, [r0], #1 ");
++	asm("	ldrbne	r5, [r1], #1 ");
++	asm("	strbne	r5, [r0], #1 ");
+ 	asm("	tst		r2, #1 ");					// 1 byte left?
+-	asm("	ldrneb	r5, [r1], #1 ");			// copy 1
+-	asm("	strneb	r5, [r0], #1 ");
++	asm("	ldrbne	r5, [r1], #1 ");			// copy 1
++	asm("	strbne	r5, [r0], #1 ");
+ 	__POPRET("r0,r4-r11,");
+ 
+ 	
+@@ -702,15 +702,15 @@
+ 	asm("	beq		bal_already_aligned ");				// skip if already aligned to 32
+ 	asm("	cmp		r2, r4, lsr #27 ");					// check that many remaining
+ 	asm("	blo		its_smaller_back ");				// if too short, just stick with word alignment
+-	asm("	msr		cpsr_flg, r4 ");		 		 	// destination alignment into N, Z, C flags
++	asm("	msr		cpsr_f, r4 ");		 		 	// destination alignment into N, Z, C flags
+ 														// do word moves to align destination
+ 	asm("	ldrcs	lr, [r1, #-4]! ");					// C flag == 1 word (we are already word aligned)
+-	asm("	ldmeqdb	r1!, {r3,r9} ");					// Z flag == 2 words
+-	asm("	ldmmidb	r1!, {r5-r8} ");
++	asm("	ldmdbeq	r1!, {r3,r9} ");					// Z flag == 2 words
++	asm("	ldmdbmi	r1!, {r5-r8} ");
+ 	asm("	sub		r2, r2, r4, lsr #27 ");		 		// adjust length
+ 	asm("	strcs	lr, [r0, #-4]! ");					// destination now 8 byte aligned
+-	asm("	stmeqdb	r0!, {r3,r9} ");					// destination now 16 byte aligned
+-	asm("	stmmidb	r0!, {r5-r8} ");					// N flag == 4 words, destination now 32 byte aligned
++	asm("	stmdbeq	r0!, {r3,r9} ");					// destination now 16 byte aligned
++	asm("	stmdbmi	r0!, {r5-r8} ");					// N flag == 4 words, destination now 32 byte aligned
+ 
+ 	asm("bal_already_aligned: ");
+ 	asm("	cmp		r2, #64 ");
+@@ -721,14 +721,14 @@
+     asm("its_smaller_back: ");
+     asm("	movs	ip, r2, lsl #26 ");		// r2 = remaining length (<256) << 24
+ 	asm("	beq		mem_copy_end2 ");		// skip if remaining length zero
+-    asm("	msr		cpsr_flg, ip ");
+-    asm("	ldmmidb	r1!, {r3-r10} ");
+-    asm("	stmmidb	r0!, {r3-r10} ");		// copy 32
+-    asm("	ldmeqdb	r1!, {r3-r6} ");
+-    asm("	ldmcsdb	r1!, {r7,r8} ");
++    asm("	msr		cpsr_f, ip ");
++    asm("	ldmdbmi	r1!, {r3-r10} ");
++    asm("	stmdbmi	r0!, {r3-r10} ");		// copy 32
++    asm("	ldmdbeq	r1!, {r3-r6} ");
++    asm("	ldmdbcs	r1!, {r7,r8} ");
+     asm("   ldrvs	r9, [r1, #-4]! ");
+-    asm("	stmeqdb	r0!, {r3-r6} ");		// copy 16
+-    asm("	stmcsdb	r0!, {r7,r8} ");		// copy 8
++    asm("	stmdbeq	r0!, {r3-r6} ");		// copy 16
++    asm("	stmdbcs	r0!, {r7,r8} ");		// copy 8
+     asm("   strvs	r9, [r0, #-4]! ");		// copy 4
+ 	
+     asm("	movs	ip, r2, lsl #30 ");
+@@ -743,11 +743,11 @@
+ //
+ 	
+ 	asm("smallest_copy_back: ");
+-    asm("	msr		cpsr_flg, ip ");
+-    asm("	ldrmih	r3, [r1, #-2]! ");
+-    asm("	ldreqb	r4, [r1, #-1]! ");
+-    asm("	strmih	r3, [r0, #-2]! ");		// copy 2
+-    asm("	streqb	r4, [r0, #-1]! ");		// copy 1
++    asm("	msr		cpsr_f, ip ");
++    asm("	ldrhmi	r3, [r1, #-2]! ");
++    asm("	ldrbeq	r4, [r1, #-1]! ");
++    asm("	strhmi	r3, [r0, #-2]! ");		// copy 2
++    asm("	strbeq	r4, [r0, #-1]! ");		// copy 1
+ 	__POPRET("r0,r4-r11,");
+ 	
+ 
+@@ -755,14 +755,14 @@
+ // Do byte moves if necessary to word-align destination
+ //
+ 	asm("dest_unaligned_back: ");
+-	asm("	msr		cpsr_flg, r3 ");				// destination alignment in r3 into N,Z flags
+-	asm("	ldrmib	r4, [r1, #-1]! ");				// do byte moves to align destination
+-	asm("	ldrmib	r5, [r1, #-1]! ");
+-	asm("	ldreqb	r6, [r1, #-1]! ");
++	asm("	msr		cpsr_f, r3 ");				// destination alignment in r3 into N,Z flags
++	asm("	ldrbmi	r4, [r1, #-1]! ");				// do byte moves to align destination
++	asm("	ldrbmi	r5, [r1, #-1]! ");
++	asm("	ldrbeq	r6, [r1, #-1]! ");
+ 	asm("	sub		r2, r2, r3, lsr #30 ");			// adjust length, at least 13 bytes remaining
+-	asm("	strmib	r4, [r0, #-1]! ");
+-	asm("	strmib	r5, [r0, #-1]! ");
+-	asm("	streqb	r6, [r0, #-1]! ");
++	asm("	strbmi	r4, [r0, #-1]! ");
++	asm("	strbmi	r5, [r0, #-1]! ");
++	asm("	strbeq	r6, [r0, #-1]! ");
+ 	asm("	b		dest_aligned_back ");
+ 
+ 
+@@ -910,13 +910,13 @@
+ 	asm("2: ");
+ 	asm("	add		r1, r1, r12, lsr #3 ");		// r1 = real unaligned source address
+ 	asm("	tst		r2, #2 ");					// 2 bytes left?
+-	asm("	ldrneb	r3, [r1, #-1]! ");			// copy 2
+-	asm("	strneb	r3, [r0, #-1]! ");
+-	asm("	ldrneb	r3, [r1, #-1]! ");
+-	asm("	strneb	r3, [r0, #-1]! ");
++	asm("	ldrbne	r3, [r1, #-1]! ");			// copy 2
++	asm("	strbne	r3, [r0, #-1]! ");
++	asm("	ldrbne	r3, [r1, #-1]! ");
++	asm("	strbne	r3, [r0, #-1]! ");
+ 	asm("	tst		r2, #1 ");					// 1 byte left?
+-	asm("	ldrneb	r3, [r1, #-1]! ");			// copy 1
+-	asm("	strneb	r3, [r0, #-1]! ");
++	asm("	ldrbne	r3, [r1, #-1]! ");			// copy 1
++	asm("	strbne	r3, [r0, #-1]! ");
+ 	__POPRET("r0,r4-r11,");
+     }
+ 
+--- a/kernel/eka/compsupp/gcce/ucppinit.cpp
++++ b/kernel/eka/compsupp/gcce/ucppinit.cpp
+@@ -28,7 +28,7 @@
+ 	asm("LDR      r5,limit");
+ 	asm("CMP      r4,r5");
+     // Exit if the array is empty.
+-    asm("LDMEQFD  r13!,{r3-r5,pc}");
++    asm("LDMFDEQ  r13!,{r3-r5,pc}");
+ 	asm("loop:");
+     asm("LDR      r0,[r4,#0]");
+     asm("ADD      r0,r0,r4");
+--- a/kernel/eka/drivers/pbus/pccard/epoc/arm/arm_pccd_chunk.cia
++++ b/kernel/eka/drivers/pbus/pccard/epoc/arm/arm_pccd_chunk.cia
+@@ -62,14 +62,14 @@
+ 
+ 	asm("read_hword_mult_3: ");
+ 	asm("tst r3, #2 ");					// check if >=2 half words left over
+-    asm("ldrneh r12, [r1]");
+-    asm("ldrneh r4, [r1]");
++    asm("ldrhne r12, [r1]");
++    asm("ldrhne r4, [r1]");
+ 	asm("orrne r4, r12, r4, lsl #16 ");	// r4=MS:LS
+ 	asm("strne r4, [r2], #4 ");			// store 2 half-words
+ 
+ 	asm("tst r3, #1 ");					// check if 1 half word left over
+-    asm("ldrneh r4, [r1]");
+-    asm("strneh r4, [r2], #2");
++    asm("ldrhne r4, [r1]");
++    asm("strhne r4, [r2], #2");
+ 
+ 	asm("read_hword_mult_0: ");
+ 	asm("mov r0, #0 ");
+@@ -121,13 +121,13 @@
+ 	asm("write_hword_mult_3: ");
+ 	asm("tst r3, #2 ");					// check if >=2 half words left over
+ 	asm("ldrne r0, [r2], #4 ");			// read 2 half-words
+-    asm("strneh r0, [r1]");
++    asm("strhne r0, [r1]");
+ 	asm("movne r0, r0, lsr #16 ");
+-    asm("strneh r0, [r1]");
++    asm("strhne r0, [r1]");
+ 
+ 	asm("tst r3, #1 ");					// check if 1 half word left over
+-    asm("ldrneh r0, [r2], #2");
+-    asm("strneh r0, [r1]");
++    asm("ldrhne r0, [r2], #2");
++    asm("strhne r0, [r1]");
+ 
+ 	asm("write_hword_mult_0: ");
+ 	asm("mov r0, #0 ");
+--- a/kernel/eka/drivers/power/smppower/idlehelper.cia
++++ b/kernel/eka/drivers/power/smppower/idlehelper.cia
+@@ -149,7 +149,7 @@
+ #endif		
+     asm("2: ");
+     asm("cmp r3,r5");                       // all (old stage does not equal new stage)
+-    asm("ldmnefd sp!, {r4-r5,pc}");         // yup return
++    asm("ldmfdne sp!, {r4-r5,pc}");         // yup return
+ #ifdef SYNCPOINT_WFE		
+ 	__DATA_MEMORY_BARRIER__(r12);        
+ 	ARM_WFE;
+@@ -208,7 +208,7 @@
+ #endif		
+     asm("2: ");
+     asm("ands r3,r2,#0x80000000");          // MSB set?	
+-    asm("ldmnefd sp!, {r4,pc}");            // yup return
++    asm("ldmfdne sp!, {r4,pc}");            // yup return
+ #ifdef SYNCPOINT_WFE		
+ 	__DATA_MEMORY_BARRIER__(r12);
+ 	ARM_WFE;
+--- a/kernel/eka/drivers/trace/arm/btracex_impl.cia
++++ b/kernel/eka/drivers/trace/arm/btracex_impl.cia
+@@ -100,7 +100,7 @@
+ 	asm("beq	trace_dropped ");		// if we aren't in freerunning mode, drop the trace
+ 	asm("cmp	r3, r7 ");				// cmp newHead,end
+ 	asm("cmplo	r3, r0 ");				// cmp newHead,wrap
+-	asm("ldrlob	r1, [r12, r3, lsr #2] ");// r1 = word offset to next record after newHead
++	asm("ldrblo	r1, [r12, r3, lsr #2] ");// r1 = word offset to next record after newHead
+ 	asm("mov	r9, #0 ");				// iRequestDataSize=0
+ 	asm("addlo	r1, r3, r1, lsl #2 ");	// tail = newHead + offset to next record
+ 	asm("cmplo	r1, r7 ");				// cmp tail,end
+@@ -156,7 +156,7 @@
+ 
+ 	asm("tst	r6, #%a0" : : "i" ((TInt)(BTrace::EHeader2Present<<BTrace::EFlagsIndex*8)));
+ 	asm("strne	r7, [r5], #4 ");			// store aHeader2 ?
+-	asm("strneb	r4, [r11], #1 ");
++	asm("strbne	r4, [r11], #1 ");
+ 	asm("subne	r4, r4, #1 ");
+ 
+ #ifdef BTRACE_INCLUDE_TIMESTAMPS
+@@ -189,17 +189,17 @@
+ 
+ 	asm("tst	r6, #%a0" : : "i" ((TInt)(BTrace::EContextIdPresent<<BTrace::EFlagsIndex*8)));
+ 	asm("strne	r8, [r5], #4 ");			// store aContext ?
+-	asm("strneb	r4, [r11], #1 ");
++	asm("strbne	r4, [r11], #1 ");
+ 	asm("subne	r4, r4, #1 ");
+ 
+ 	asm("tst	r6, #%a0" : : "i" ((TInt)(BTrace::EPcPresent<<BTrace::EFlagsIndex*8)));
+ 	asm("strne	r3, [r5], #4 ");			// store aPc ?
+-	asm("strneb	r4, [r11], #1 ");
++	asm("strbne	r4, [r11], #1 ");
+ 	asm("subne	r4, r4, #1 ");
+ 
+ 	asm("tst	r6, #%a0" : : "i" ((TInt)(BTrace::EExtraPresent<<BTrace::EFlagsIndex*8)));
+ 	asm("strne	r2, [r5], #4 ");			// store aExtra ?
+-	asm("strneb	r4, [r11], #1 ");
++	asm("strbne	r4, [r11], #1 ");
+ 	asm("subne	r4, r4, #1 ");
+ 
+ 	asm("cmp	r4, #0 ");				// done?
+@@ -217,7 +217,7 @@
+ 
+ 	asm("cmp	r4, #1 ");
+ 	asm("streq	r1, [r5], #4 ");			// store a3 ?
+-	asm("streqb	r4, [r11], #1 ");
++	asm("strbeq	r4, [r11], #1 ");
+ 	asm("beq	6f ");					// 6f==trace_stored
+ 
+ 	// r9 = pointer to rest of data to store...
+@@ -238,15 +238,15 @@
+ 	asm("rsb	r14, r14, #0 ");
+ 	asm("msr	cpsr_f, r14 ");
+ 
+-	asm("ldmeqia	r9!, {r0} ");
+-	asm("streqb		r4, [r11], #1 ");
++	asm("ldmiaeq	r9!, {r0} ");
++	asm("strbeq		r4, [r11], #1 ");
+ 	asm("subeq		r4, r4, r8, lsr #2 ");
+-	asm("stmeqia	r5!, {r0} ");
++	asm("stmiaeq	r5!, {r0} ");
+ 
+-	asm("ldmmiia	r9!, {r2,r3} ");
+-	asm("strmih		r4, [r11], #2 ");
++	asm("ldmiami	r9!, {r2,r3} ");
++	asm("strhmi		r4, [r11], #2 ");
+ 	asm("submi		r4, r4, r8, lsr #1 ");
+-	asm("stmmiia	r5!, {r2,r3} ");
++	asm("stmiami	r5!, {r2,r3} ");
+ 
+ 	asm("4: "); // block_copy_loop
+ 	asm("ldmia	r9!, {r0-r3} ");
+--- a/kernel/eka/euser/epoc/arm/uc_exec.cia
++++ b/kernel/eka/euser/epoc/arm/uc_exec.cia
+@@ -32,7 +32,7 @@
+ 	{
+ 	asm("stmfd sp!, {r4-r8,lr} ");
+ 	asm("movs r8, r2 ");				// test for aPtr==NULL, set iArgFlags=0 if so
+-	asm("ldmneia r2, {r4-r8} ");		// else get args into r4-r8
++	asm("ldmiane r2, {r4-r8} ");		// else get args into r4-r8
+ 	asm("swi	%a0" : : "i" (EExecSessionSend|EXECUTIVE_SLOW));
+ 	__POPRET("r4-r8,");
+ 	}
+@@ -44,7 +44,7 @@
+ 	{
+ 	asm("stmfd sp!, {r4-r8,lr} ");
+ 	asm("movs r8, r2 ");				// test for aPtr==NULL, set iArgFlags=0 if so
+-	asm("ldmneia r2, {r4-r8} ");		// else get args into r4-r8
++	asm("ldmiane r2, {r4-r8} ");		// else get args into r4-r8
+ 	asm("swi	%a0" : : "i" (EExecSessionSendSync|EXECUTIVE_SLOW));
+ 	__POPRET("r4-r8,");
+ 	}
+--- a/kernel/eka/euser/epoc/arm/uc_gcc.cia
++++ b/kernel/eka/euser/epoc/arm/uc_gcc.cia
+@@ -125,8 +125,8 @@
+ 	asm("mov r0, r0, lsl r3 ");
+ 	asm("mov r3, r0, lsl #21 ");		// rounding bits into r3
+ 	asm("cmp r3, #0x80000000 ");		// C=1 to round up or halfway, C=0 to round down
+-	asm("moveqs r3, r0, lsr #12 ");		// if exactly half-way, carry=LSB of mantissa
+-	asm("addcss r0, r0, #0x800 ");		// if C=1, round up
++	asm("movseq r3, r0, lsr #12 ");		// if exactly half-way, carry=LSB of mantissa
++	asm("addscs r0, r0, #0x800 ");		// if C=1, round up
+ 	asm("adcs r1, r1, #0 ");
+ 	asm("addcs r2, r2, #0x00100000 ");	// if carry, increment exponent
+ 	asm("bic r3, r1, #0x80000000 ");	// remove implied integer bit
+--- a/kernel/eka/euser/epoc/arm/uc_huffman.cia
++++ b/kernel/eka/euser/epoc/arm/uc_huffman.cia
+@@ -45,9 +45,9 @@
+ 	asm("subs	r2, r2, #1");
+ 	asm("movpl	r12, r3, asl #1");
+ #ifdef __EABI__
+-	asm("stmplda r0, {r2,r12}");
++	asm("stmdapl r0, {r2,r12}");
+ #else
+-	asm("stmpldb r0, {r2,r12}");
++	asm("stmdbpl r0, {r2,r12}");
+ #endif
+ 	asm("movpl	r0, r3, lsr #31");
+ 	__JUMP(pl,lr);
+@@ -83,9 +83,9 @@
+ 	asm("	subs r2, r2, r1");
+ 	asm("	movpl r12, r3, asl r1");
+ #ifdef __EABI__
+-	asm("   stmplda r0, {r2,r12}");
++	asm("   stmdapl r0, {r2,r12}");
+ #else
+-	asm("   stmpldb r0, {r2,r12}");
++	asm("   stmdbpl r0, {r2,r12}");
+ #endif
+ 	asm("	rsb r1, r1, #32");
+ 	asm("	movpl r0, r3, lsr r1");
+--- a/kernel/eka/euser/epoc/arm/uc_realx.cia
++++ b/kernel/eka/euser/epoc/arm/uc_realx.cia
+@@ -967,7 +967,7 @@
+ 	asm("ConvertTRealXToTReal64e: ");
+ 	asm("add r12, r12, #32 ");				// r12=64-shift count
+ 	asm("cmp r1, #0 ");						// r1 bits are all lost - test them
+-	asm("moveqs r0, r2, lsl r12 ");			// if zero, test lost bits from r2
++	asm("movseq r0, r2, lsl r12 ");			// if zero, test lost bits from r2
+ 	asm("bicne r3, r3, #0x300 ");			// if lost bits not all zero, set rounded down flag
+ 	asm("orrne r3, r3, #0x100 ");
+ 	asm("rsb r0, r12, #32 ");				// r0=shift count-32
+@@ -1175,7 +1175,7 @@
+ 	asm("TRealXGetTReal64e: ");
+ 	asm("add r12, r12, #32 ");				// r12=64-shift count
+ 	asm("cmp r1, #0 ");						// r1 bits are all lost - test them
+-	asm("moveqs r0, r2, lsl r12 ");			// if zero, test lost bits from r2
++	asm("movseq r0, r2, lsl r12 ");			// if zero, test lost bits from r2
+ 	asm("bicne r3, r3, #0x300 ");			// if lost bits not all zero, set rounded down flag
+ 	asm("orrne r3, r3, #0x100 ");
+ 	asm("rsb r0, r12, #32 ");				// r0=shift count-32
+@@ -1721,7 +1721,7 @@
+ 	asm("beq TRealXMultiply5 ");			// skip if exact
+ 	asm("cmp r12, #0x80000000 ");			// compare bottom 64 bits to 80000000 00000000
+ 	asm("cmpeq r7, #0 ");
+-	asm("moveqs r4, r1, lsr #1 ");			// if exactly equal, set carry=lsb of result
++	asm("movseq r4, r1, lsr #1 ");			// if exactly equal, set carry=lsb of result
+ 											// so we round up if lsb=1
+ 	asm("orrcc r3, r3, #0x100 ");			// if rounding down, set rounded-down flag
+ 	asm("orrcs r3, r3, #0x200 ");			// if rounding up, set rounded-up flag
+@@ -1870,7 +1870,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r2, r2, r2 ");				// shift in new result bit
+@@ -1879,7 +1879,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r2, r2, r2 ");				// shift in new result bit
+@@ -1888,7 +1888,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r2, r2, r2 ");				// shift in new result bit
+@@ -1899,7 +1899,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r2, r2, r2 ");				// shift in new result bit - now have 32 bits
+@@ -1913,7 +1913,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r1, r1, r1 ");				// shift in new result bit
+@@ -1922,7 +1922,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r1, r1, r1 ");				// shift in new result bit
+@@ -1931,7 +1931,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r1, r1, r1 ");				// shift in new result bit
+@@ -1940,7 +1940,7 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r9, r6, r4 ");				// subtract divisor from accumulator, result in r9,r3
+ 	asm("sbcs r3, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("movcs r6, r9 ");					// if no borrow, replace accumulator with result
+ 	asm("movcs r7, r3 ");
+ 	asm("adcs r1, r1, r1 ");				// shift in new result bit
+@@ -1957,11 +1957,11 @@
+ 	asm("adcs r8, r8, r8 ");
+ 	asm("subs r6, r6, r4 ");				// subtract divisor from accumulator
+ 	asm("sbcs r7, r7, r5 ");
+-	asm("movccs r8, r8, lsr #1 ");			// if borrow, check for carry from shift
++	asm("movscc r8, r8, lsr #1 ");			// if borrow, check for carry from shift
+ 	asm("orrcc r3, r3, #0x100 ");			// if borrow, round down and set round-down flag
+ 	asm("bcc TRealXDivide6 ");
+ 	asm("orrs r9, r6, r7 ");				// if no borrow, check if exactly half-way
+-	asm("moveqs r9, r1, lsr #1 ");			// if exactly half-way, round to even
++	asm("movseq r9, r1, lsr #1 ");			// if exactly half-way, round to even
+ 	asm("orrcc r3, r3, #0x100 ");			// if C=0, round result down and set round-down flag
+ 	asm("bcc TRealXDivide6 ");
+ 	asm("orr r3, r3, #0x200 ");				// else set round-up flag
+@@ -2085,7 +2085,7 @@
+ 	asm("cmp r2, #0 ");						// test if upper 32 bits zero
+ 	asm("moveq r2, r1 ");					// if so, shift left by 32
+ 	asm("moveq r1, #0 ");
+-	asm("subeqs r3, r3, #32 ");				// and subtract 32 from exponent
++	asm("subseq r3, r3, #32 ");				// and subtract 32 from exponent
+ 	asm("bls TRealXModuloUnderflow ");		// if borrow from exponent or exponent 0, underflow
+ 	asm("mov r0, #32 ");					// r0 will hold 32-number of shifts to normalise
+ 	asm("cmp r2, #0x00010000 ");			// normalise
+@@ -3663,7 +3663,7 @@
+ 	asm("stmfd sp!, {lr} ");
+ 	asm("bl CompareTReal32 ");			// compare the two numbers
+ 	asm("mov r0, r0, lsl #28 ");
+-	asm("msr cpsr_flg, r0 ");			// N=unordered, Z=(a1>a2), C=(a1=a2), V=(a1<a2)
++	asm("msr cpsr_f, r0 ");			// N=unordered, Z=(a1>a2), C=(a1=a2), V=(a1<a2)
+ 	asm("mov r0, #0 ");
+ 	asm("mvnvs r0, #0 ");				// if a1<a2 r0=-1
+ 	asm("moveq r0, #1 ");				// if a1>a2 r0=+1
+@@ -3719,7 +3719,7 @@
+ 	asm("stmfd sp!, {lr} ");
+ 	asm("bl CompareTReal64 ");			// compare the two numbers
+ 	asm("mov r0, r0, lsl #28 ");
+-	asm("msr cpsr_flg, r0 ");			// N=unordered, Z=(a1>a2), C=(a1=a2), V=(a1<a2)
++	asm("msr cpsr_f, r0 ");			// N=unordered, Z=(a1>a2), C=(a1=a2), V=(a1<a2)
+ 	asm("mov r0, #0 ");
+ 	asm("mvnvs r0, #0 ");				// if a1<a2 r0=-1
+ 	asm("moveq r0, #1 ");				// if a1>a2 r0=+1
+@@ -4108,8 +4108,8 @@
+ 	asm("subcc r2, r2, #1 ");
+ 	asm("and r1, r0, #0xFF ");			// r1=bottom 8 bits=rounding bits
+ 	asm("cmp r1, #0x80 ");				// check if we need to round up (carry=1 if we do)
+-	asm("moveqs r1, r0, lsr #9 ");		// if bottom 8 bits=0x80, set carry=LSB of mantissa
+-	asm("addcss r0, r0, #0x100 ");		// round up if necessary
++	asm("movseq r1, r0, lsr #9 ");		// if bottom 8 bits=0x80, set carry=LSB of mantissa
++	asm("addscs r0, r0, #0x100 ");		// round up if necessary
+ 	asm("addcs r2, r2, #1 ");			// if carry, increment exponent
+ 	asm("bic r0, r0, #0x80000000 ");	// remove top bit (integer bit of mantissa implicit)
+ 	asm("mov r0, r0, lsr #8 ");			// mantissa into r0 bits 0-22
+--- a/kernel/eka/euser/epoc/arm/uc_utl.cia
++++ b/kernel/eka/euser/epoc/arm/uc_utl.cia
+@@ -174,20 +174,20 @@
+ //
+     asm("finish_swap:");
+     asm("   tst      r2,#2");
+-    asm("   ldrneb   r3,[r0]");
+-    asm("   ldrneb   ip,[r1]");
+-    asm("   strneb   r3,[r1],#1");
+-    asm("   strneb   ip,[r0],#1");
+-    asm("   ldrneb   r3,[r0]");
+-    asm("   ldrneb   ip,[r1]");
+-    asm("   strneb   r3,[r1],#1");
+-    asm("   strneb   ip,[r0],#1");
++    asm("   ldrbne   r3,[r0]");
++    asm("   ldrbne   ip,[r1]");
++    asm("   strbne   r3,[r1],#1");
++    asm("   strbne   ip,[r0],#1");
++    asm("   ldrbne   r3,[r0]");
++    asm("   ldrbne   ip,[r1]");
++    asm("   strbne   r3,[r1],#1");
++    asm("   strbne   ip,[r0],#1");
+ 
+     asm("   tst      r2,#1");
+-    asm("   ldrneb   r3,[r0]");
+-    asm("   ldrneb   ip,[r1]");
+-    asm("   strneb   r3,[r1],#1");
+-    asm("   strneb   ip,[r0],#1");
++    asm("   ldrbne   r3,[r0]");
++    asm("   ldrbne   ip,[r1]");
++    asm("   strbne   r3,[r1],#1");
++    asm("   strbne   ip,[r0],#1");
+ 
+ 	asm("swap_exit2: ");
+ 	__POPRET("r4-r10,");
+@@ -348,7 +348,7 @@
+ 	asm("cmpge r2, r5 ");				// if >=, compare next.iTl.iY with aRect.iTl.iY
+ 	asm("cmpge r6, r3 ");				// if >=, compare aRect.Br.iX with next.iBr.iX
+ 	asm("cmpge r7, lr ");				// if >=, compare aRect.Br.iY with next.iBr.iY
+-	asm("subges r0, r0, #1 ");			// if >=, next is contained in aRect, so iterate
++	asm("subsge r0, r0, #1 ");			// if >=, next is contained in aRect, so iterate
+ 	asm("bge iscontainedby1 ");			// will drop through if r0<0 or if next exceeds aRect
+ 	asm("iscontainedby2: ");
+ 	asm("mov r0, r0, lsr #31 ");		// return 1 if r0<0, 0 if r0>=0
+@@ -497,7 +497,7 @@
+ 	asm("cmp r1, r5 ");				// compare aPoint.iX with next.iBr.iX
+ 	asm("cmplt r2, lr ");			// if <, compare aPoint.iY with next.iBr.iY
+ 	asm("contains2: ");
+-	asm("subges r12, r12, #1 ");	// if >=, aPoint is not contained in rect, so iterate
++	asm("subsge r12, r12, #1 ");	// if >=, aPoint is not contained in rect, so iterate
+ 	asm("bgt contains1 ");
+ 	asm("cmp r12, #0 ");
+ 	asm("movne r0, #1 ");			// if r12 non-zero, return TRUE else FALSE
+@@ -538,7 +538,7 @@
+ 	asm("cmplt  r2, lr ");
+ 	asm("cmplt  r5, r3 ");
+ 	asm("cmplt  r6, r4 ");
+-	asm("subges r12, r12, #1 ");	// if not then decrement and loop
++	asm("subsge r12, r12, #1 ");	// if not then decrement and loop
+ 	asm("bgt    intersects1 ");
+ 	
+ 	asm("intersects0: ");
+@@ -640,7 +640,7 @@
+ 	asm("movgt r9, r5 ");
+ 	asm("cmp r6, r8 ");					// check if clipped rect is empty
+ 	asm("cmplt r7, r9 ");				// empty if r6>=r8 or r7>=r9
+-	asm("stmltia r10!, {r6-r9} ");		// if non-empty then store the rect
++	asm("stmialt r10!, {r6-r9} ");		// if non-empty then store the rect
+ 	asm("subge lr, lr, #1 ");			// else decrement rect count	
+ 	asm("subs r12, r12, #1 ");			// decrement loop counter
+ 	asm("bne cliprect_move ");			// loop if any more rectangles to do
+@@ -726,7 +726,7 @@
+ 	asm("blne subrectadd ");		// if non-null, add inter to aSubtractedRegion
+ 	asm("subrect2: ");
+ 	asm("cmp r3, r12 ");			// compare index to limit
+-	asm("ldmltia r1, {r4-r7} ");	// if index<limit, r4-r7 = coordinates of aRect
++	asm("ldmialt r1, {r4-r7} ");	// if index<limit, r4-r7 = coordinates of aRect
+ 	asm("blt subrect1 ");			// if index<limit, loop again
+ 
+ 	asm("subrect_end: ");
+@@ -883,7 +883,7 @@
+ 	asm("stmfd sp!, {r0-r3,r12,lr} ");	// preserve registers across function call
+ 	asm("bl  " CSM_Z16AllocAnotherRectP7TRegion);
+ 	asm("ldmfd sp!, {r0-r3} ");
+-	asm("ldmeqfd sp!, {r12,lr} ");		// exit if error
++	asm("ldmfdeq sp!, {r12,lr} ");		// exit if error
+ 	asm("beq intersection_end ");
+ 
+ 	asm("ldr r12, [r0] ");				// r12=iCount
+@@ -1187,7 +1187,7 @@
+ 	asm("2: ");
+ 	asm("cmp r14, r4 ");													// end of queue?
+ 	asm("sub r0, r14, #%a0" : : "i" _FOFF(CActive,iLink));					// r0->CActive
+-	asm("ldmneda r14, {r2, r12, r14} ");									// r2=iStatus, r12=iStatus.iFlags (old iActive), r14 = next object
++	asm("ldmdane r14, {r2, r12, r14} ");									// r2=iStatus, r12=iStatus.iFlags (old iActive), r14 = next object
+ 	asm("beq PanicStrayEvent ");											// if end of queue, panic
+ #ifdef _DEBUG
+ 	asm("ands r3, r12, #%a0" : : "i" ((TInt)(TRequestStatus::EActive|TRequestStatus::ERequestPending)));	// only active bit and request-pending bit
+@@ -1195,7 +1195,7 @@
+ 	asm("bne PanicStrayEvent ");											// if active bit != request pending bit, panic
+ #endif
+ 	asm("cmp r2, #%a0" : : "i" ((TInt)KRequestPending));					// test if iStatus!=KRequestPending
+-	asm("andnes r3, r12, #%a0" : : "i" ((TInt)TRequestStatus::EActive));	// if so, test iActive
++	asm("andsne r3, r12, #%a0" : : "i" ((TInt)TRequestStatus::EActive));	// if so, test iActive
+ 	asm("beq 2b ");															// if not active or still pending, do next CActive
+ 
+ 	// have an active object to run
+@@ -1554,9 +1554,9 @@
+ 	asm("ldrb r12, [r2], #1 ");
+ 	asm("cmp r1, #2 ");
+ 	asm("eor r0, r0, r12 ");
+-	asm("ldrcsb r12, [r2], #1 ");
++	asm("ldrbcs r12, [r2], #1 ");
+ 	asm("eorcs r0, r0, r12, lsl #8 ");
+-	asm("ldrhib r12, [r2], #1 ");
++	asm("ldrbhi r12, [r2], #1 ");
+ 	asm("eorhi r0, r0, r12, lsl #16 ");
+ 	asm("umull r0, r12, r3, r0 ");
+ 	__JUMP(,lr);
+@@ -1607,9 +1607,9 @@
+ 	asm("ldrh r12, [r2], #2 ");
+ 	asm("cmp r1, #4 ");
+ 	asm("eor r0, r0, r12 ");
+-	asm("ldrcsh r12, [r2], #2 ");
++	asm("ldrhcs r12, [r2], #2 ");
+ 	asm("eorcs r0, r0, r12, lsl #16 ");
+-	asm("ldrhih r12, [r2], #2 ");
++	asm("ldrhhi r12, [r2], #2 ");
+ 	asm("eorhi r0, r0, r12, ror #24 ");
+ 	asm("umull r0, r12, r3, r0 ");
+ 	asm("8: ");
+--- a/kernel/eka/include/cpudefs.h
++++ b/kernel/eka/include/cpudefs.h
+@@ -321,17 +321,17 @@
+ #define __JUMP(cc,r) asm("bx"#cc " "#r )
+ #ifdef __CPU_ARM_LDR_PC_SETS_TBIT
+ #define __POPRET(rlist) asm("ldmfd sp!, {"rlist"pc} ")
+-#define __CPOPRET(cc,rlist) asm("ldm"#cc "fd sp!, {"rlist"pc} ")
++#define __CPOPRET(cc,rlist) asm("ldmfd" #cc " sp!, {"rlist"pc} ")
+ #else
+ #define __POPRET(rlist) asm("ldmfd sp!, {"rlist"lr} ");\
+ 						asm("bx lr ")
+-#define __CPOPRET(cc,rlist)	asm("ldm"#cc "fd sp!, {"rlist"lr} ");\
++#define __CPOPRET(cc,rlist)	asm("ldmfd" #cc " sp!, {"rlist"lr} ");\
+ 							asm("bx"#cc " lr ")
+ #endif
+ #else
+ #define __JUMP(cc,r) asm("mov"#cc " pc, "#r )
+ #define __POPRET(rlist) asm("ldmfd sp!, {"rlist"pc} ")
+-#define __CPOPRET(cc,rlist) asm("ldm"#cc "fd sp!, {"rlist"pc} ")
++#define __CPOPRET(cc,rlist) asm("ldmfd" #cc " sp!, {"rlist"pc} ")
+ #endif
+ 
+ #ifdef __CPU_ARM_SUPPORTS_BLX
+--- a/kernel/eka/kernel/arm/byte_pair.cia
++++ b/kernel/eka/kernel/arm/byte_pair.cia
+@@ -82,9 +82,9 @@
+ 
+ 	asm("do_bit:");
+ 	asm("cmp	r2, r3");
+-	asm("ldrlob	r8, [r2], #1");
++	asm("ldrblo	r8, [r2], #1");
+ 	asm("cmplo	r2, r3");
+-	asm("ldrlob	r9, [r2], #1");
++	asm("ldrblo	r9, [r2], #1");
+ 	asm("bhs	error");
+ 	asm("strb	r8, [r4, r7]");
+ 	asm("strb	r9, [r5, r7]");
+@@ -101,14 +101,14 @@
+ 	asm("byte_loop:");
+ 	asm("orr	r7, r7, #7");
+ 	asm("cmp	r7, #255");
+-	asm("ldrneb	lr, [r6], #1");
++	asm("ldrbne	lr, [r6], #1");
+ 	asm("bne	bit_loop");
+ 
+ 	asm("tokens_done:");
+ 	asm("mov	r6, r4");					// r6 = sp
+ 
+ 	asm("cmp	r2, r3");
+-	asm("ldrlob	r7, [r2], #1"); 			// r7 = b
++	asm("ldrblo	r7, [r2], #1"); 			// r7 = b
+ 	asm("cmplo	r0, r1");
+ 	asm("bhs	error");
+ 	asm("ldrb	r8, [r4, r7]");				// r8 = p1
+@@ -117,7 +117,7 @@
+ 
+ 	asm("next:");
+ 	asm("cmp	r2, r3");
+-	asm("ldrlob	r7, [r2], #1"); 			// r7 = b
++	asm("ldrblo	r7, [r2], #1"); 			// r7 = b
+ 	asm("strb	r8, [r0], #1");
+ 	asm("bhs	done");
+ 	asm("ldrb	r8, [r4, r7]");				// r8 = p1
+@@ -152,7 +152,7 @@
+ 
+ 	asm("do_marker:");
+ 	asm("cmp	r2, r3");
+-	asm("ldrlob	r8, [r2], #1");
++	asm("ldrblo	r8, [r2], #1");
+ 	asm("blo	next");
+ 	asm("b		error");
+ 
+--- a/kernel/eka/kernel/arm/cache_maintenance.cia
++++ b/kernel/eka/kernel/arm/cache_maintenance.cia
+@@ -240,7 +240,7 @@
+ 	asm("stmfd sp!, {r5-r11,lr} ");
+ 	asm("1: ");
+ 	asm("bl SyncMapChangeAttempt ");		// try to CleanAndInvalidate cache
+-	asm("ldmeqfd sp!, {r5-r11,pc} ");		// if successful, exit
++	asm("ldmfdeq sp!, {r5-r11,pc} ");		// if successful, exit
+ 	asm("adr lr, 1b ");
+ 	asm("b  " CSM_ZN5NKern11FlashSystemEv);			// contention - let higher priority thread in and then retry
+ 
+--- a/kernel/eka/kernel/arm/cexec.cia
++++ b/kernel/eka/kernel/arm/cexec.cia
+@@ -74,12 +74,12 @@
+ 	asm("ldrt r5, [r1], #-4 ");
+ 	asm("cmp r2, r4 ");
+ 	asm("cmpeq r3, r5 ");
+-	asm("ldreqt r2, [r0], #4 ");	// if equal r3:r2 = v
+-	asm("ldreqt r3, [r0], #4 ");
+-	asm("strnet r2, [r1], #4 ");	// if not equal *q = *a
+-	asm("strnet r3, [r1], #-4 ");
+-	asm("streqt r2, [r12], #4 ");	// if equal *a = v
+-	asm("streqt r3, [r12], #-4 ");
++	asm("ldrteq r2, [r0], #4 ");	// if equal r3:r2 = v
++	asm("ldrteq r3, [r0], #4 ");
++	asm("strtne r2, [r1], #4 ");	// if not equal *q = *a
++	asm("strtne r3, [r1], #-4 ");
++	asm("strteq r2, [r12], #4 ");	// if equal *a = v
++	asm("strteq r3, [r12], #-4 ");
+ 	asm("ldmfd sp!, {r4-r5} ");
+ 	asm("movne r0, #0 ");
+ 	asm("moveq r0, #1 ");
+@@ -233,11 +233,11 @@
+ 	// Data paged in so perform the operation.
+ 	asm("cmp r2, r6 ");
+ 	asm("cmpeq r3, r7 ");
+-	asm("streqt r4, [r12], #4 ");	// if oldv==*q, *a=v
+-	asm("streqt r5, [r12], #-4 ");
++	asm("strteq r4, [r12], #4 ");	// if oldv==*q, *a=v
++	asm("strteq r5, [r12], #-4 ");
+ 	CPSIEIF;
+-	asm("strnet r2, [r1], #4 ");	// if oldv!=*q, *q=oldv
+-	asm("strnet r3, [r1], #-4 ");
++	asm("strtne r2, [r1], #4 ");	// if oldv!=*q, *q=oldv
++	asm("strtne r3, [r1], #-4 ");
+ 	asm("ldmfd sp!, {r4-r8} ");
+ 	asm("movne r0, #0 ");			// return 0 if oldv!=*q
+ 	asm("moveq r0, #1 ");			// return 1 if oldv==*q
+@@ -354,9 +354,9 @@
+ 	asm("ldrt r2, [r12] ");			// r2 = *a = oldv
+ 	asm("ldrt r3, [r1] ");			// r3 = *q
+ 	asm("cmp r2, r3 ");
+-	asm("ldreqt r2, [r0], #4 ");	// if (oldv==*q) *a=v
+-	asm("strnet r2, [r1] ");		// if (oldv!=*q) *q=oldv
+-	asm("streqt r2, [r12] ");
++	asm("ldrteq r2, [r0], #4 ");	// if (oldv==*q) *a=v
++	asm("strtne r2, [r1] ");		// if (oldv!=*q) *q=oldv
++	asm("strteq r2, [r12] ");
+ 	asm("movne r0, #0 ");
+ 	asm("moveq r0, #1 ");
+ 	USER_MEMORY_GUARD_ON(,r12,r12);
+@@ -437,12 +437,12 @@
+ 	asm("ldrbt r5, [r1], #-1 ");
+ 	asm("cmp r2, r4 ");
+ 	asm("cmpeq r3, r5 ");
+-	asm("ldreqbt r2, [r0], #1 ");	// if (oldv==*q) *a=v
+-	asm("ldreqbt r3, [r0], #-1 ");	// if (oldv==*q) *a=v
+-	asm("strnebt r2, [r1], #1 ");	// if (oldv!=*q) *q=oldv
+-	asm("strnebt r3, [r1], #-1 ");
+-	asm("streqbt r2, [r12], #1 ");
+-	asm("streqbt r3, [r12], #-1 ");
++	asm("ldrbteq r2, [r0], #1 ");	// if (oldv==*q) *a=v
++	asm("ldrbteq r3, [r0], #-1 ");	// if (oldv==*q) *a=v
++	asm("strbtne r2, [r1], #1 ");	// if (oldv!=*q) *q=oldv
++	asm("strbtne r3, [r1], #-1 ");
++	asm("strbteq r2, [r12], #1 ");
++	asm("strbteq r3, [r12], #-1 ");
+ 	asm("movne r0, #0 ");
+ 	asm("moveq r0, #1 ");
+ 	asm("ldmfd sp!, {r4-r5} ");
+@@ -530,9 +530,9 @@
+ 	asm("ldrbt r2, [r12] ");		// r2 = *a = oldv
+ 	asm("ldrbt r3, [r1] ");			// r3 = *q
+ 	asm("cmp r2, r3 ");
+-	asm("ldreqt r2, [r0], #4 ");	// if (oldv==*q) *a=v
+-	asm("strnebt r2, [r1] ");		// if (oldv!=*q) *q=oldv
+-	asm("streqbt r2, [r12] ");
++	asm("ldrteq r2, [r0], #4 ");	// if (oldv==*q) *a=v
++	asm("strbtne r2, [r1] ");		// if (oldv!=*q) *q=oldv
++	asm("strbteq r2, [r12] ");
+ 	asm("movne r0, #0 ");
+ 	asm("moveq r0, #1 ");
+ 	USER_MEMORY_GUARD_ON(,r12,r12);
+@@ -629,7 +629,7 @@
+ 	asm("cmp r0, #0 ");																		// ignore rest of code if NULL
+ 	USER_MEMORY_GUARD_OFF(ne,r12,r12);
+ 	asm("addne r12, r0, #%a0" : : "i" _FOFF(TTrap,iNext));									// r12->iFrame.iNext (in user space)
+-	asm("ldrnet r2, [r12] ");																// r2=iFrame->iNext
++	asm("ldrtne r2, [r12] ");																// r2=iFrame->iNext
+ 	USER_MEMORY_GUARD_ON(ne,r12,r12);
+ 	asm("strne r2, [r1, #%a0]" : : "i" (_FOFF(DThread,iFrame)-_FOFF(DThread,iNThread)));	// iFrame=iFrame->iNext
+ 	__JUMP(,lr);																			// returning old iFrame
+--- a/kernel/eka/kernel/arm/cexecpers.cia
++++ b/kernel/eka/kernel/arm/cexecpers.cia
+@@ -15,7 +15,7 @@
+ 	asm("ldrt r1, [r0] ");
+ 	asm("cmp r1, #0 ");
+ 	asm("addgt r2, r1, #1 ");
+-	asm("strgtt r2, [r0] ");
++	asm("strtgt r2, [r0] ");
+ 	asm("mov r0, r1 ");
+ 	USER_MEMORY_GUARD_ON(,r12,r12);
+ 	__JUMP(,lr);
+@@ -28,7 +28,7 @@
+ 	asm("ldrt r1, [r0] ");
+ 	asm("cmp r1, #0 ");
+ 	asm("subgt r2, r1, #1 ");
+-	asm("strgtt r2, [r0] ");
++	asm("strtgt r2, [r0] ");
+ 	asm("mov r0, r1 ");
+ 	USER_MEMORY_GUARD_ON(,r12,r12);
+ 	__JUMP(,lr);
+--- a/kernel/eka/kernel/arm/cipc.cia
++++ b/kernel/eka/kernel/arm/cipc.cia
+@@ -369,7 +369,7 @@
+ 	asm("bcc 0f ");														// if bad handle, panic
+ 	asm("ldr ip, [r0, #%a0]" : : "i" _FOFF(RMessageK,iFunction));		// ip = function
+ 	asm("cmp ip, #%a0" : : "i" ((TInt)RMessage2::EDisConnect));			// check iFunction != RMessage2::EDisConnect
+-	asm("ldmnefd sp!, {r4,pc} ");										// if not, return OK
++	asm("ldmfdne sp!, {r4,pc} ");										// if not, return OK
+ 	asm("0: ");
+ 	asm("mov r0, #%a0" : : "i" (EBadMessageHandle));					// panic, disconnect not allowed
+ 	asm("b  " CSM_ZN1K18PanicCurrentThreadEi);
+--- a/kernel/eka/kernel/arm/ckernel.cia
++++ b/kernel/eka/kernel/arm/ckernel.cia
+@@ -165,17 +165,17 @@
+ 	asm("tst r1, #0x0f ");											// test for user or supervisor mode
+ 	asm("ldrne r3, [r2] ");											// if supervisor, get undefined instruction
+ 	USER_MEMORY_GUARD_OFF(,r12,r12);
+-	asm("ldreqt r3, [r2] ");										// if user, get undefined instruction with user perm.
++	asm("ldrteq r3, [r2] ");										// if user, get undefined instruction with user perm.
+ 	USER_MEMORY_GUARD_ON(,r12,r12);
+ 	asm("str r3, [r0, #%a0]" : : "i" _FOFF(TArmExcInfo,iFaultAddress));	// iFaultAddress=instruction opcode
+ 	__JUMP(,lr);
+ #ifdef __SUPPORT_THUMB_INTERWORKING
+ 	asm("1: ");
+ 	asm("tst r1, #0x0f ");							// test for user or supervisor mode
+-	asm("ldrneh r3, [r2] ");						// if supervisor, get undefined instruction
++	asm("ldrhne r3, [r2] ");						// if supervisor, get undefined instruction
+ 	USER_MEMORY_GUARD_OFF(,r12,r12);
+-	asm("ldreqbt r3, [r2], #1 ");					// if user get LS byte of opcode with user permissions ...
+-	asm("ldreqbt ip, [r2] ");						// ... get MS byte of opcode with user permissions
++	asm("ldrbteq r3, [r2], #1 ");					// if user get LS byte of opcode with user permissions ...
++	asm("ldrbteq ip, [r2] ");						// ... get MS byte of opcode with user permissions
+ 	asm("orreq r3, r3, ip, lsl #8 ");				// r3=opcode
+ 	USER_MEMORY_GUARD_ON(,r12,r12);
+ 	asm("str r3, [r0, #%a0]" : : "i" _FOFF(TArmExcInfo,iFaultAddress));	// iFaultAddress=instruction opcode
+@@ -446,7 +446,7 @@
+ 	asm("subs r0, r0, r0 ");		// V=0
+ 	asm("mvn r0, #0 ");				// R0=-1, V=0
+ 	asm("movs r2, r1, ror #1 ");	// N=bit 0 of iWaitPtr, Z=1 if iWaitPtr=0
+-	asm("ldrgtb r0, [r1, #%a0]" : : "i" _FOFF(DThread,iWaitLink.iPriority));	// if iWaitPtr && !(iWaitPtr&1)
++	asm("ldrbgt r0, [r1, #%a0]" : : "i" _FOFF(DThread,iWaitLink.iPriority));	// if iWaitPtr && !(iWaitPtr&1)
+ #ifdef __CPU_ARM_HAS_CLZ
+ 	asm("bpl 0f ");					// if !(iWaitPtr&1)
+ 	asm("ldr r3, [r1, #3] ");		// r3=iPresent MSW
+@@ -527,7 +527,7 @@
+ 	asm("subs r2, r0, #1 ");			// C=0 if LSW zero
+ 	asm("sbc r3, r1, #0 ");
+ 	asm("ands r2, r2, r0 ");			// C not affected
+-	asm("andeqs r3, r3, r1 ");			// r3:r2 = (r1:r0-1)&(r1:r0) = 0 iff only one bit set, C not affected
++	asm("andseq r3, r3, r1 ");			// r3:r2 = (r1:r0-1)&(r1:r0) = 0 iff only one bit set, C not affected
+ 	asm("bne 9f ");						// if more than one bit set, finished
+ #ifdef __CPU_ARM_HAS_CLZ
+ 	CLZcc(CC_CC,3,1);					// if C=0 LSW=0 so r3=31-MSB(r1)
+--- a/kernel/eka/kernel/arm/csched.cia
++++ b/kernel/eka/kernel/arm/csched.cia
+@@ -58,7 +58,7 @@
+ 	asm("ldrt r3, [r0], #4 ");				// read word with user privilege
+ 	USER_MEMORY_GUARD_ON(,r2,r2);
+ 
+-	asm("subnes r12, r12, #4 ");			// if read OK, decrement size by 4
++	asm("subsne r12, r12, #4 ");			// if read OK, decrement size by 4
+ 	asm("strne r3, [r1], #4 ");				// if not finished, copy word
+ 	asm("bne 1b	");							// if not finished, continue
+ 	asm("movs r0, r12 ");					// r12=0 if all OK, otherwise fault address
+@@ -82,7 +82,7 @@
+ 	asm("__magic_address_saferead: ");		// this instruction is magically immune from exceptions
+ 	asm("ldr r3, [r0], #4 ");				// read word	
+ 
+-	asm("subnes r12, r12, #4 ");			// if read OK, decrement size by 4
++	asm("subsne r12, r12, #4 ");			// if read OK, decrement size by 4
+ 	asm("strne r3, [r1], #4 ");				// if not finished, copy word
+ 	asm("bne 1b	");							// if not finished, continue
+ 	asm("movs r0, r12 ");					// r12=0 if all OK, otherwise fault address
+@@ -150,7 +150,7 @@
+ 
+ 	asm("1: ");
+ 	asm("ldr r3, [r1], #4 ");				// read word
+-	asm("subnes r12, r12, #4 ");				// decrement size by 4
++	asm("subsne r12, r12, #4 ");				// decrement size by 4
+ 
+ 	asm(".global __magic_address_safewrite ");
+ 	asm("__magic_address_safewrite: ");		// this instruction is magically immune from exceptions
+--- a/kernel/eka/kernel/arm/cutils.cia
++++ b/kernel/eka/kernel/arm/cutils.cia
+@@ -193,7 +193,7 @@
+ 	asm("1: ");
+ 	asm("mrc p14, 0, r1, c0, c0, 0 ");	// get debug comms control register
+ 	asm("tst r1, #2 ");					// test W bit (1=busy)
+-	asm("subnes r2, r2, #1 ");			// if busy, decrement timeout
++	asm("subsne r2, r2, #1 ");			// if busy, decrement timeout
+ 	asm("bne 1b ");						// if busy and not timed out, loop
+ 	asm("tst r1, #2 ");
+ 	asm("mcreq p14, 0, r0, c1, c0, 0 ");	// if not busy, output value
+@@ -204,7 +204,7 @@
+ 	asm("1: ");
+ 	asm("mrc p14, 0, r1, c0, c1, 0 ");	// get DSCR
+ 	asm("movs r1, r1, lsl #25 ");		// test WE bit (1=empty) - set N flag if empty
+-	asm("subpls r2, r2, #1 ");			// if busy, decrement timeout
++	asm("subspl r2, r2, #1 ");			// if busy, decrement timeout
+ 	asm("bpl 1b ");						// if busy and not timed out, loop
+ 	asm("cmp r1, #0 ");
+ 	asm("mcrmi p14, 0, r0, c0, c5, 0 ");	// if not busy, output value
+@@ -213,10 +213,10 @@
+ #elif defined(__CPU_ARM1136__) || defined(__CPU_ARM1176__)
+ 	asm("mov r2, #0x100000 ");			// timeout
+ 	asm("1: ");
+-	asm("mrc p14, 0, r15, c0, c1, 0 ");	// test DSCR, wDTRfull->C flag (1=full)
+-	asm("subcss r2, r2, #1 ");			// if busy, decrement timeout
++	asm("mrc p14, 0, APSR_nzcv, c0, c1, 0 ");	// test DSCR, wDTRfull->C flag (1=full)
++	asm("subscs r2, r2, #1 ");			// if busy, decrement timeout
+ 	asm("bcs 1b ");						// if busy and not timed out, loop
+-	asm("mrc p14, 0, r15, c0, c1, 0 ");	// test DSCR, wDTRfull->C flag (1=full)
++	asm("mrc p14, 0, APSR_nzcv, c0, c1, 0 ");	// test DSCR, wDTRfull->C flag (1=full)
+ 	asm("mcrcc p14, 0, r0, c0, c5, 0 ");	// if not busy, output value
+ 	asm("movcc r0, #0 ");				// and return KErrNone
+ 	asm("movcs r0, #%a0" : : "i" ((TInt)KErrTimedOut));	// else return KErrTimedOut
+@@ -243,7 +243,7 @@
+ 	asm("movne r0, #0 ");				// return KErrNone
+ 	asm("moveq r0, #%a0" : : "i" ((TInt)KErrNotReady));	// if no data available return KErrNotReady
+ #elif defined(__CPU_ARM1136__) || defined(__CPU_ARM1176__)
+-	asm("mrc p14, 0, r15, c0, c1, 0 ");	// test DSCR, rDTRfull->Z flag (1=full)
++	asm("mrc p14, 0, APSR_nzcv, c0, c1, 0 ");	// test DSCR, rDTRfull->Z flag (1=full)
+ 	asm("mrceq p14, 0, r2, c0, c5, 0 ");	// get RX data
+ 	asm("streq r2, [r0] ");				// store RX data
+ 	asm("moveq r0, #0 ");				// return KErrNone
+@@ -297,18 +297,18 @@
+ 	asm("moveq r0, #0 ");				// if length=0, return KErrNone
+ 	__JUMP(eq,lr);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+ 	asm("ValidateFullName_1: ");
+ 	asm("ldrb r1, [r0], #1 ");			// r1=*r0++
+ 	asm("cmp r1, #0x20 ");				// is it < 0x20 ?
+-	asm("rsbhss r2, r1, #0x7f ");		// if not, compare 0x7f with char
++	asm("rsbshs r2, r1, #0x7f ");		// if not, compare 0x7f with char
+ 	asm("bls ValidateFullName_2 ");		// if char < 0x20 or char >= 0x7f, error
+ 	asm("cmp r1, #'*' ");				// is it *
+ 	asm("cmpne r1, #'?' ");				// if not, is it ?
+-	asm("subnes r3, r3, #1 ");			// if neither of these, decrement length
++	asm("subsne r3, r3, #1 ");			// if neither of these, decrement length
+ 	asm("bne ValidateFullName_1 ");
+ 	
+ 	asm("ValidateFullName_2: ");		// About to return so did we
+@@ -391,7 +391,7 @@
+ 	asm("ldrt r0, [r1] ");		// r0=original value, only allow user permissions
+ 	asm("cmp r0, #0 ");
+ 	asm("addgt r2, r0, #1 ");
+-	asm("strgtt r2, [r1] ");	// if original value >0, increment
++	asm("strtgt r2, [r1] ");	// if original value >0, increment
+ 	USER_MEMORY_GUARD_ON(,r2,r2);
+ 	asm("msr cpsr, ip ");		// restore interrupts
+ 	__JUMP(,lr);
+@@ -429,7 +429,7 @@
+ 	USER_MEMORY_GUARD_OFF(,r2,r2);
+ 	asm("ldrt r0, [r1] ");		// r0=original value, only allow user permissions
+ 	asm("subs r2, r0, #1 ");	// decrement
+-	asm("strget r2, [r1] ");	// update if result >=0
++	asm("strtge r2, [r1] ");	// update if result >=0
+ 	USER_MEMORY_GUARD_ON(,r2,r2);
+ 	asm("msr cpsr, ip ");		// restore interrupts
+ 	__JUMP(,lr);
+@@ -475,7 +475,7 @@
+ 	asm("ldrge r0, [ip, #4] ");			// ... and r0 = pointer to DObject ...
+ 	asm("andge r0, r0, #%a0" : : "i" (RObjectIx::EObjRObjMask));	// r0 = (pointer & EObjRObjMask);
+ 	asm("eorge r1, r1, r2, lsl #18 ");	// ... and check if instance(aHandle)<<18 == pS->(uid:instance)<<18
+-	asm("movges r1, r1, lsr #18 ");
++	asm("movsge r1, r1, lsr #18 ");
+ 	asm("movne r0, #0");				// ... else r0 = 0
+ 
+ #ifdef __HANDLES_USE_RW_SPIN_LOCK__
+@@ -841,7 +841,7 @@
+ 	asm("ldrge r0, [ip, #4] ");			// ... and r0 = pointer to DObject ...
+ 	asm("andge r0, r0, #%a0" : : "i" (RObjectIx::EObjRObjMask));	// r0 = (pointer & EObjRObjMask);
+ 	asm("eorge r1, r1, r2, lsl #18 ");	// ... and check if instance(aHandle)<<18 == pS->(uid:instance)<<18
+-	asm("movges r1, r1, lsr #18 ");
++	asm("movsge r1, r1, lsr #18 ");
+ 	asm("movne r0, #0");				// ... else r0 = 0
+ 
+ #ifdef __HANDLES_USE_RW_SPIN_LOCK__
+@@ -886,7 +886,7 @@
+ 	asm("bcc 1b ");						// panic if bad
+ 	asm("cmp ip, #%a0" : : "i" ((TInt)RMessage2::EDisConnect));	// else check iFunction != RMessage2::EDisConnect
+ 	asm("ldrne r0, [r0, #%a0]" : : "i" _FOFF(RMessageK,iClient));
+-	asm("ldmnefd sp!, {r4,pc} ");
++	asm("ldmfdne sp!, {r4,pc} ");
+ 	asm("b 1b ");
+ #endif
+ 	}
+@@ -1185,7 +1185,7 @@
+ 	asm("addne r2, r0, #%a0" : : "i" _FOFF(RMessageK, iMsgArgs.iArgs));
+ 	asm("moveq r3, #0");
+ 	// HARDCODED(RMessageK)- this assumes KMaxMessageArguments is 4
+-	asm("ldmneia r2, {r2-r5}");
++	asm("ldmiane r2, {r2-r5}");
+ 	asm("moveq r4, #0");
+ 	asm("moveq r5, #0");
+ 	asm("mov r6, #0");
+@@ -1199,25 +1199,25 @@
+ 	asm("strt r0, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_2 ");
+ 	asm("__magic_address_svr_accept_2: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r1, [ip], #4");
++	asm("strtne r1, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_3 ");
+ 	asm("__magic_address_svr_accept_3: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r2, [ip], #4");
++	asm("strtne r2, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_4 ");
+ 	asm("__magic_address_svr_accept_4: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r3, [ip], #4");
++	asm("strtne r3, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_5 ");
+ 	asm("__magic_address_svr_accept_5: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r4, [ip], #4");
++	asm("strtne r4, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_6 ");
+ 	asm("__magic_address_svr_accept_6: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r5, [ip], #4");
++	asm("strtne r5, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_7 ");
+ 	asm("__magic_address_svr_accept_7: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r6, [ip], #4");
++	asm("strtne r6, [ip], #4");
+ 	asm(".global __magic_address_svr_accept_8 ");
+ 	asm("__magic_address_svr_accept_8: ");	// this instruction is magically immune from exceptions
+-	asm("strnet r7, [ip], #4");
++	asm("strtne r7, [ip], #4");
+ 	USER_MEMORY_GUARD_ON(,lr,lr);
+ 
+ 	asm("ldmfd sp!, {r0, r4-r7, lr}");
+@@ -1263,7 +1263,7 @@
+ 	asm("teqne r1, #%a0" : : "i" (EUserModeCallbackCancel));
+ 	asm(".global __magic_address_client_request_callback ");
+ 	asm("__magic_address_client_request_callback: ");		// this instruction is magically immune from exceptions
+-	asm("strnet r3, [r12]");
++	asm("strtne r3, [r12]");
+ 	USER_MEMORY_GUARD_ON(,r12,r12);	
+ 	asm("tst r2, #%a0" : : "i" ((TInt)KClientRequestFlagClosing));
+ 	asm("bne " CSM_ZN4Kern9AsyncFreeEPv);
+@@ -1312,7 +1312,7 @@
+ 	USER_MEMORY_GUARD_OFF(,r0,r0);
+ 	asm(".global __magic_address_kern_request_complete ");
+ 	asm("__magic_address_kern_request_complete: ");   // this instruction is magically immune from exceptions
+-	asm("strnet	r1, [r2] ");
++	asm("strtne	r1, [r2] ");
+ 	USER_MEMORY_GUARD_ON(,r0,r0);
+ 	__JUMP(		eq, lr);		// return if address zero or store failed
+ 	asm("ldr	r0, [r3, #%a0]" : : "i" _FOFF(TScheduler,iCurrentThread));	// r0->current NThread
+@@ -1357,29 +1357,29 @@
+ 	// read first word of descriptor...
+ 	asm(".global __magic_address_readdesheader1 ");
+ 	asm("__magic_address_readdesheader1: ");			// this instruction is magically immune from exceptions
+-	asm("ldrhit r2, [r0], #4");							// WILL SET Z FLAG AND MODIFY R12 IF EXCEPTION OCCURS
++	asm("ldrthi r2, [r0], #4");							// WILL SET Z FLAG AND MODIFY R12 IF EXCEPTION OCCURS
+ 
+ 	// r12 = length of this descriptor type...
+ 	asm("adrhi r12, LengthLookup");
+-	asm("ldrhib r12, [r12, r2, lsr #28]");
++	asm("ldrbhi r12, [r12, r2, lsr #28]");
+ 	asm("cmphi r12, #0");								// set zero flag for invalid descriptor type
+ 	// r3 = 2nd word of descriptor (if it is 8 bytes or more in size)...
+ 	asm("cmphi r12, #7");
+ 	asm(".global __magic_address_readdesheader2 ");
+ 	asm("__magic_address_readdesheader2: ");			// this instruction is magically immune from exceptions
+-	asm("ldrhit r3, [r0], #4");							// WILL SET Z FLAG AND MODIFY R12 IF EXCEPTION OCCURS
++	asm("ldrthi r3, [r0], #4");							// WILL SET Z FLAG AND MODIFY R12 IF EXCEPTION OCCURS
+ 
+ 	// r12 = 3rd word of descriptor (if it is 12 bytes or more in size)...
+ 	asm("cmphi r12, #11");
+ 	asm(".global __magic_address_readdesheader3 ");
+ 	asm("__magic_address_readdesheader3: ");			// this instruction is magically immune from exceptions
+-	asm("ldrhit r12, [r0], #4");						// WILL SET Z FLAG AND MODIFY R12 IF EXCEPTION OCCURS
++	asm("ldrthi r12, [r0], #4");						// WILL SET Z FLAG AND MODIFY R12 IF EXCEPTION OCCURS
+ 
+ 	USER_MEMORY_GUARD_ON(,lr,lr);
+ 	asm("beq bad_descriptor ");							// Z flag set here if we took an exception
+ 	
+ 	asm("eor lr, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, lr ");
++	asm("msr cpsr_f, lr ");
+ 
+ 	                                    				// r12 == header_in[2]
+ 	asm("movcc r12, r3 ");								// r12 = header_in[1] if EBufC, EPtrC
+--- a/kernel/eka/klib/arm/cbma.cia
++++ b/kernel/eka/klib/arm/cbma.cia
+@@ -691,7 +691,7 @@
+ 	asm("sub r0, r12, r9 ");				// r0 = lost = alignedStartPos - q
+ 	asm("sub r0, r14, r0 ");				// r0 = run length - lost
+ 	asm("cmp r0, r1 ");						// if (run length - lost >= aLength)
+-	asm("ldmltia sp!, {r0,r12} ");			// if aligned length too short: r0 = b and r12 = word from stack 
++	asm("ldmialt sp!, {r0,r12} ");			// if aligned length too short: r0 = b and r12 = word from stack 
+ 	asm("blt aa_end_for ");					// (run length - lost) too short (must be signed comparison)
+ 
+ // if (rl-lost>=aLength)
+--- a/kernel/eka/klib/arm/ckdes8.cia
++++ b/kernel/eka/klib/arm/ckdes8.cia
+@@ -59,7 +59,7 @@
+ 	asm("mrs ip, spsr ");
+ 	asm("tst ip, #0x0f ");			// test for user or supervisor
+ 	USER_MEMORY_GUARD_OFF(eq,r12,r12);
+-	asm("ldreqt r3, [r0], #4 ");	// if user r3=type/len
++	asm("ldrteq r3, [r0], #4 ");	// if user r3=type/len
+ 	USER_MEMORY_GUARD_ON(eq,r12,r12);
+ 	asm("bne 1f ");					// branch if supervisor
+ 	asm("bic ip, r3, #0xf0000000 ");	// ip=length
+@@ -68,11 +68,11 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z24KUDesInfoPanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	USER_MEMORY_GUARD_OFF(,r1,r1);
+-	asm("ldrcst ip, [r0], #4 ");	// if writeable ip=max length and r0+=4
+-	asm("mov r1, r0 ");				// NB can't use ldrlet r0, [r0] - see ARM ARM
+-	asm("ldrlet r0, [r1] ");		// if pointer, r0=pointer field
++	asm("ldrtcs ip, [r0], #4 ");	// if writeable ip=max length and r0+=4
++	asm("mov r1, r0 ");				// NB can't use ldrtle r0, [r0] - see ARM ARM
++	asm("ldrtle r0, [r1] ");		// if pointer, r0=pointer field
+ 	USER_MEMORY_GUARD_ON(,r1,r1);
+ 
+ 	asm("2: ");
+@@ -88,7 +88,7 @@
+ 	asm("cmp r3, #0x50000000 ");
+ 	asm("bcs  " CSM_Z24KUDesInfoPanicBadDesTypev);
+ 	asm("eor r3, r3, r3, lsr #1 ");
+-	asm("msr cpsr_flg, r3 ");
++	asm("msr cpsr_f, r3 ");
+ 	asm("ldrcs ip, [r0], #4 ");		// if writeable ip=max length and r0+=4
+ 	asm("ldrle r0, [r0] ");			// if pointer, r0=pointer field
+ 	asm("b 2b ");
+@@ -184,19 +184,19 @@
+ 	asm("moveq r0, #0 ");				// if length=0, return KErrNone
+ 	__JUMP(eq,lr);
+ 	asm("eor r2, r2, r2, lsr #1 ");
+-	asm("msr cpsr_flg, r2 ");
++	asm("msr cpsr_f, r2 ");
+ 	asm("addcs r0, r0, #4 ");
+ 	asm("ldrle r0, [r0] ");
+ 	asm("addeq r0, r0, #4 ");			// r0=this.Ptr()
+ 	asm("1: ");
+ 	asm("ldrb r1, [r0], #1 ");			// r1=*r0++
+ 	asm("cmp r1, #0x20 ");				// is it < 0x20 ?
+-	asm("rsbhss r2, r1, #0x7f ");		// if not, compare 0x7f with char
++	asm("rsbshs r2, r1, #0x7f ");		// if not, compare 0x7f with char
+ 	asm("bls 2f ");						// if char < 0x20 or 0x7f <= char, error
+ 	asm("cmp r1, #'*' ");				// is it *
+ 	asm("cmpne r1, #':' ");				// if not, is it :
+ 	asm("cmpne r1, #'?' ");				// if not, is it ?
+-	asm("subnes r3, r3, #1 ");			// if none of these, decrement length
++	asm("subsne r3, r3, #1 ");			// if none of these, decrement length
+ 	asm("bne 1b ");
+ 	asm("2: ");
+ 	asm("cmp r3, #0 ");					// reached end of string?
+@@ -213,18 +213,18 @@
+ 
+ 	asm("1: ");
+ 	asm("subs r2, r2, #1 ");
+-	asm("ldrneb r3, [r0], #1 ");
++	asm("ldrbne r3, [r0], #1 ");
+ 	asm("beq 0f ");
+ 	asm("ldrb r4, [r1], #1 ");
+ 	asm("orr ip, r3, #0x20 ");
+ 	asm("cmp ip, #0x61 ");
+-	asm("rsbcss ip, ip, #0x7a ");
++	asm("rsbscs ip, ip, #0x7a ");
+ 	asm("eors ip, r3, r4 ");
+-	asm("andcss ip, ip, #0xdf ");
++	asm("andscs ip, ip, #0xdf ");
+ 	asm("beq 1b ");
+ 	asm("orrcs r3, r3, #0x20 ");
+ 	asm("cmp r4, #0x41 ");
+-	asm("rsbcss ip, r4, #0x5a ");
++	asm("rsbscs ip, r4, #0x5a ");
+ 	asm("orrcs r4, r4, #0x20 ");
+ 	asm("subs r0, r3, r4 ");
+ 	asm("0: ");
+--- a/kernel/eka/klib/arm/cumem.cia
++++ b/kernel/eka/klib/arm/cumem.cia
+@@ -54,7 +54,7 @@
+ 	}
+ #define UMEMGET32_EXIT(cc)	asm("b"#cc" _umemget32_exit")
+ #else
+-#define UMEMGET32_EXIT(cc)	asm("ldm"#cc"fd sp!, {r4, pc}")
++#define UMEMGET32_EXIT(cc)	asm("ldmfd" #cc " sp!, {r4, pc}")
+ #endif
+ 
+ 	
+@@ -75,8 +75,8 @@
+ 	// Wrap the workings of this function in an internal call, so we can save/restore UMG state
+ 	asm("stmfd sp!, {r11, lr} ");
+ 	asm("subs r12, r2, #1");
+-	asm("ldrhsb r11, [r0]");				// test access to first byte of kernel memory
+-	asm("ldrhsb r11, [r0,r12]");			// test access to last byte of kernel memory
++	asm("ldrbhs r11, [r0]");				// test access to first byte of kernel memory
++	asm("ldrbhs r11, [r0,r12]");			// test access to last byte of kernel memory
+ 	USER_MEMORY_GUARD_OFF(,r11,r12);		// leaves UMG mode in r11
+ 	asm("bl 0f");							// call to label below
+ 	USER_MEMORY_GUARD_RESTORE(r11,r12);
+@@ -103,15 +103,15 @@
+ 	asm("beq _umemget32_large_copy ");
+ 	asm("sub r2, r2, lr, lsr #27 ");
+ 	asm("msr cpsr_f, lr ");					// put length bits 4, 3, 2 into N, Z, C
+-	asm("ldrmit r3, [r1], #4 ");
+-	asm("ldrmit r4, [r1], #4 ");
+-	asm("ldrmit ip, [r1], #4 ");
+-	asm("ldrmit lr, [r1], #4 ");
+-	asm("stmmiia r0!, {r3, r4, ip, lr} ");
+-	asm("ldreqt r3, [r1], #4 ");
+-	asm("ldreqt r4, [r1], #4 ");
+-	asm("ldrcst ip, [r1], #4 ");
+-	asm("stmeqia r0!, {r3, r4} ");
++	asm("ldrtmi r3, [r1], #4 ");
++	asm("ldrtmi r4, [r1], #4 ");
++	asm("ldrtmi ip, [r1], #4 ");
++	asm("ldrtmi lr, [r1], #4 ");
++	asm("stmiami r0!, {r3, r4, ip, lr} ");
++	asm("ldrteq r3, [r1], #4 ");
++	asm("ldrteq r4, [r1], #4 ");
++	asm("ldrtcs ip, [r1], #4 ");
++	asm("stmiaeq r0!, {r3, r4} ");
+ 	asm("strcs ip, [r0], #4 ");
+ 	asm("subs ip, r2, #32 ");
+ 	asm("blo _umemget32_small_copy ");
+@@ -136,25 +136,25 @@
+ 	asm("movs r2, ip, lsl #27 ");
+ 	UMEMGET32_EXIT(eq);
+ 	asm("msr cpsr_f, r2 ");					// put length bits 4, 3, 2 into N, Z, C
+-	asm("ldrmit r3, [r1], #4 ");
+-	asm("ldrmit r4, [r1], #4 ");
+-	asm("ldrmit ip, [r1], #4 ");
+-	asm("ldrmit lr, [r1], #4 ");
+-	asm("stmmiia r0!, {r3, r4, ip, lr} ");
+-	asm("ldreqt r3, [r1], #4 ");
+-	asm("ldreqt r4, [r1], #4 ");
+-	asm("ldrcst ip, [r1], #4 ");
+-	asm("stmeqia r0!, {r3, r4} ");
++	asm("ldrtmi r3, [r1], #4 ");
++	asm("ldrtmi r4, [r1], #4 ");
++	asm("ldrtmi ip, [r1], #4 ");
++	asm("ldrtmi lr, [r1], #4 ");
++	asm("stmiami r0!, {r3, r4, ip, lr} ");
++	asm("ldrteq r3, [r1], #4 ");
++	asm("ldrteq r4, [r1], #4 ");
++	asm("ldrtcs ip, [r1], #4 ");
++	asm("stmiaeq r0!, {r3, r4} ");
+ 	asm("strcs ip, [r0], #4 ");	
+ 	asm("movs r2, r2, lsl #3 ");
+ 	UMEMGET32_EXIT(eq);
+ 	asm("msr cpsr_f, r2 ");					// put length bits 1, 0 into N, Z	
+-	asm("ldrmibt r3, [r1], #1 ");
+-	asm("ldrmibt r4, [r1], #1 ");	
+-	asm("ldreqbt ip, [r1], #1 ");
+-	asm("strmib r3, [r0], #1 ");
+-	asm("strmib r4, [r0], #1 ");
+-	asm("streqb ip, [r0], #1 ");
++	asm("ldrbtmi r3, [r1], #1 ");
++	asm("ldrbtmi r4, [r1], #1 ");	
++	asm("ldrbteq ip, [r1], #1 ");
++	asm("strbmi r3, [r0], #1 ");
++	asm("strbmi r4, [r0], #1 ");
++	asm("strbeq ip, [r0], #1 ");
+ 	asm("ldmfd sp!, {r4, pc} ");	
+ 	}
+ 
+@@ -179,8 +179,8 @@
+ 	// Wrap the workings of this function in an internal call, so we can save/restore UMG state
+ 	asm("stmfd sp!, {r11, lr} ");
+ 	asm("subs r12, r2, #1");
+-	asm("ldrhsb r11, [r0]");				// test access to first byte of kernel memory
+-	asm("ldrhsb r11, [r0,r12]");			// test access to last byte of kernel memory
++	asm("ldrbhs r11, [r0]");				// test access to first byte of kernel memory
++	asm("ldrbhs r11, [r0,r12]");			// test access to last byte of kernel memory
+ 	USER_MEMORY_GUARD_OFF(,r11,r12);		// leaves UMG mode in r11
+ 	asm("bl 0f");							// call to label below
+ 	USER_MEMORY_GUARD_RESTORE(r11,r12);
+@@ -198,8 +198,8 @@
+ 
+ 	asm("2: ");
+ 	asm("subs r2, r2, #1 ");
+- 	asm("ldrplbt r3, [r1], #1 ");
+-	asm("strplb r3, [r0], #1 ");
++ 	asm("ldrbtpl r3, [r1], #1 ");
++	asm("strbpl r3, [r0], #1 ");
+ 	asm("bgt 2b ");
+ 	__JUMP(,lr);
+ 
+@@ -208,12 +208,12 @@
+ 	asm("beq 5f ");
+ 	asm("rsbs r3, r3, #0 ");		// 01->c0000000 (MI,VC) 10->80000000 (MI,VS) 11->40000000 (PL,VC)
+ 	asm("sub r2, r2, r3, lsr #30 ");
+-	asm("ldrmibt r3, [r1], #1 ");
+-	asm("strmib r3, [r0], #1 ");
+-	asm("ldrmibt r3, [r1], #1 ");
+-	asm("strmib r3, [r0], #1 ");
+-	asm("ldrvcbt r3, [r1], #1 ");
+-	asm("strvcb r3, [r0], #1 ");	// r0 now word aligned
++	asm("ldrbtmi r3, [r1], #1 ");
++	asm("strbmi r3, [r0], #1 ");
++	asm("ldrbtmi r3, [r1], #1 ");
++	asm("strbmi r3, [r0], #1 ");
++	asm("ldrbtvc r3, [r1], #1 ");
++	asm("strbvc r3, [r0], #1 ");	// r0 now word aligned
+ 	asm("5: ");
+ 	asm("movs r3, r1, lsl #31 ");
+ 	asm("bic r1, r1, #3 ");
+@@ -222,8 +222,8 @@
+ 
+ 	asm("4: ");						// src mod 4 = 1
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("ldrget ip, [r1] ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("ldrtge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #8 ");
+ 	asm("orrge r3, r3, ip, lsl #24 ");
+ 	asm("strge r3, [r0], #4 ");
+@@ -235,8 +235,8 @@
+ 	asm("bmi 5f ");
+ 	asm("2: ");						// src mod 4 = 2
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("ldrget ip, [r1] ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("ldrtge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #16 ");
+ 	asm("orrge r3, r3, ip, lsl #16 ");
+ 	asm("strge r3, [r0], #4 ");
+@@ -246,8 +246,8 @@
+ 	
+ 	asm("5: ");						// src mod 4 = 3
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("ldrget ip, [r1] ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("ldrtge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #24 ");
+ 	asm("orrge r3, r3, ip, lsl #8 ");
+ 	asm("strge r3, [r0], #4 ");
+@@ -257,12 +257,12 @@
+ 	asm("umemget_do_end: ");
+ 	__JUMP(eq,lr);
+ 	asm("adds r2, r2, #2 ");		// -1 if 1 left, 0 if 2 left, +1 if 3 left
+-	asm("ldrplbt r3, [r1], #1 ");
+-	asm("strplb r3, [r0], #1 ");
+-	asm("ldrplbt r3, [r1], #1 ");
+-	asm("strplb r3, [r0], #1 ");
+-	asm("ldrnebt r3, [r1], #1 ");
+-	asm("strneb r3, [r0], #1 ");
++	asm("ldrbtpl r3, [r1], #1 ");
++	asm("strbpl r3, [r0], #1 ");
++	asm("ldrbtpl r3, [r1], #1 ");
++	asm("strbpl r3, [r0], #1 ");
++	asm("ldrbtne r3, [r1], #1 ");
++	asm("strbne r3, [r0], #1 ");
+ 	__JUMP(,lr);
+ 	}
+ 
+@@ -292,7 +292,7 @@
+ 	}
+ #define UMEMPUT32_EXIT(cc)	asm("b"#cc" _umemput32_exit")
+ #else
+-#define UMEMPUT32_EXIT(cc)	asm("ldm"#cc"fd sp!, {r4, pc}")
++#define UMEMPUT32_EXIT(cc)	asm("ldmfd" #cc " sp!, {r4, pc}")
+ #endif
+ 
+ 	
+@@ -313,8 +313,8 @@
+ 	// Wrap the workings of this function in an internal call, so we can save/restore UMG state
+ 	asm("stmfd sp!, {r11, lr} ");
+ 	asm("subs r12, r2, #1");
+-	asm("ldrhsb r11, [r1]");				// test access to first byte of kernel memory
+-	asm("ldrhsb r11, [r1,r12]");			// test access to last byte of kernel memory
++	asm("ldrbhs r11, [r1]");				// test access to first byte of kernel memory
++	asm("ldrbhs r11, [r1,r12]");			// test access to last byte of kernel memory
+ 	USER_MEMORY_GUARD_OFF(,r11,r12);		// leaves UMG mode in r11
+ 	asm("bl 0f");							// call to label below
+ 	USER_MEMORY_GUARD_RESTORE(r11,r12);
+@@ -332,7 +332,7 @@
+ 	asm("cmp r2, #4 ");						// special case for 4 byte copy which is common
+ 	asm("ldrhs r3, [r1], #4 ");
+ 	asm("subhs r2, r2, #4 ");
+-	asm("strhst r3, [r0], #4 ");
++	asm("strths r3, [r0], #4 ");
+ 	__JUMP(ls,lr);
+ 	
+ 	asm("_umemput_word_aligned: ");
+@@ -343,25 +343,25 @@
+ 	asm("_umemput32_small_copy: ");			// copy 1 - 31 bytes
+ 	asm("mov r2, r2, lsl #27 ");
+ 	asm("msr cpsr_f, r2 ");					// put length bits 4, 3, 2 into N, Z, C
+-	asm("ldmmiia r1!, {r3, r4, ip, lr} ");
+-	asm("strmit r3, [r0], #4 ");
+-	asm("strmit r4, [r0], #4 ");
+-	asm("ldmeqia r1!, {r3, r4} ");
+-	asm("strmit ip, [r0], #4 ");
++	asm("ldmiami r1!, {r3, r4, ip, lr} ");
++	asm("strtmi r3, [r0], #4 ");
++	asm("strtmi r4, [r0], #4 ");
++	asm("ldmiaeq r1!, {r3, r4} ");
++	asm("strtmi ip, [r0], #4 ");
+ 	asm("ldrcs ip, [r1], #4 ");
+-	asm("strmit lr, [r0], #4 ");
+-	asm("streqt r3, [r0], #4 ");
+-	asm("streqt r4, [r0], #4 ");
+-	asm("strcst ip, [r0], #4 ");
++	asm("strtmi lr, [r0], #4 ");
++	asm("strteq r3, [r0], #4 ");
++	asm("strteq r4, [r0], #4 ");
++	asm("strtcs ip, [r0], #4 ");
+ 	asm("movs r2, r2, lsl #3 ");
+ 	UMEMPUT32_EXIT(eq);
+ 	asm("msr cpsr_f, r2 ");					// put length bits 1, 0 into N, Z
+-	asm("ldrmih r3, [r1], #2 ");
+-	asm("ldreqb r4, [r1], #1 ");
+-	asm("strmibt r3, [r0], #1 ");
++	asm("ldrhmi r3, [r1], #2 ");
++	asm("ldrbeq r4, [r1], #1 ");
++	asm("strbtmi r3, [r0], #1 ");
+ 	asm("movmi r3, r3, lsr #8 ");
+-	asm("strmibt r3, [r0], #1 ");
+-	asm("streqbt r4, [r0], #1 ");
++	asm("strbtmi r3, [r0], #1 ");
++	asm("strbteq r4, [r0], #1 ");
+ 	asm("ldmfd sp!, {r4, pc} ");
+ 	
+ 	asm("_umemput32_align_source: ");
+@@ -373,16 +373,16 @@
+ 	asm("beq _umemput32_large_copy ");
+ 	asm("msr cpsr_f, ip ");					// put length bits 4, 3, 2 into N, Z, C
+ 	asm("sub r2, r2, ip, lsr #27 ");
+-	asm("ldmmiia r1!, {r3, r4, ip, lr} ");
+-	asm("strmit r3, [r0], #4 ");
+-	asm("strmit r4, [r0], #4 ");
+-	asm("ldmeqia r1!, {r3, r4} ");
+-	asm("strmit ip, [r0], #4 ");
++	asm("ldmiami r1!, {r3, r4, ip, lr} ");
++	asm("strtmi r3, [r0], #4 ");
++	asm("strtmi r4, [r0], #4 ");
++	asm("ldmiaeq r1!, {r3, r4} ");
++	asm("strtmi ip, [r0], #4 ");
+ 	asm("ldrcs ip, [r1], #4 ");
+-	asm("strmit lr, [r0], #4 ");
+-	asm("streqt r3, [r0], #4 ");
+-	asm("streqt r4, [r0], #4 ");
+-	asm("strcst ip, [r0], #4 ");
++	asm("strtmi lr, [r0], #4 ");
++	asm("strteq r3, [r0], #4 ");
++	asm("strteq r4, [r0], #4 ");
++	asm("strtcs ip, [r0], #4 ");
+ 
+ 	asm("_umemput32_large_copy: ");			// copy 32 byte blocks
+ 	PLD_ioff(1, 64);
+@@ -421,8 +421,8 @@
+ 
+ 	asm("1: ");
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrplt r3, [r1], #4 ");
+-	asm("strplt r3, [r0], #4 ");
++	asm("ldrtpl r3, [r1], #4 ");
++	asm("strtpl r3, [r0], #4 ");
+ 	asm("bpl 1b ");
+ 	__JUMP(,lr);
+ 	}
+@@ -447,8 +447,8 @@
+ 	asm("bcs 1f ");
+ 	asm("2: ");
+ 	asm("subs r2, r2, #1 ");
+-	asm("ldrplbt r3, [r1], #1 ");
+-	asm("strplbt r3, [r0], #1 ");
++	asm("ldrbtpl r3, [r1], #1 ");
++	asm("strbtpl r3, [r0], #1 ");
+ 	asm("bgt 2b ");
+ 	__JUMP(,lr);
+ 	asm("1: ");
+@@ -456,12 +456,12 @@
+ 	asm("beq 5f ");
+ 	asm("rsbs r3, r3, #0 ");		// 01->c0000000 (MI,VC) 10->80000000 (MI,VS) 11->40000000 (PL,VC)
+ 	asm("sub r2, r2, r3, lsr #30 ");
+-	asm("ldrmibt r3, [r1], #1 ");
+-	asm("strmibt r3, [r0], #1 ");
+-	asm("ldrmibt r3, [r1], #1 ");
+-	asm("strmibt r3, [r0], #1 ");
+-	asm("ldrvcbt r3, [r1], #1 ");
+-	asm("strvcbt r3, [r0], #1 ");	// r0 now word aligned
++	asm("ldrbtmi r3, [r1], #1 ");
++	asm("strbtmi r3, [r0], #1 ");
++	asm("ldrbtmi r3, [r1], #1 ");
++	asm("strbtmi r3, [r0], #1 ");
++	asm("ldrbtvc r3, [r1], #1 ");
++	asm("strbtvc r3, [r0], #1 ");	// r0 now word aligned
+ 	asm("5: ");
+ 	asm("movs r3, r1, lsl #31 ");
+ 	asm("bic r1, r1, #3 ");
+@@ -469,48 +469,48 @@
+ 	asm("bmi 4f ");					// branch if src mod 4 = 1
+ 	asm("2: ");
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 2b ");
+ 	asm("uumemcpy_do_end: ");
+ 	__JUMP(eq,lr);
+ 	asm("adds r2, r2, #2 ");		// -1 if 1 left, 0 if 2 left, +1 if 3 left
+-	asm("ldrplbt r3, [r1], #1 ");
+-	asm("strplbt r3, [r0], #1 ");
+-	asm("ldrplbt r3, [r1], #1 ");
+-	asm("strplbt r3, [r0], #1 ");
+-	asm("ldrnebt r3, [r1], #1 ");
+-	asm("strnebt r3, [r0], #1 ");
++	asm("ldrbtpl r3, [r1], #1 ");
++	asm("strbtpl r3, [r0], #1 ");
++	asm("ldrbtpl r3, [r1], #1 ");
++	asm("strbtpl r3, [r0], #1 ");
++	asm("ldrbtne r3, [r1], #1 ");
++	asm("strbtne r3, [r0], #1 ");
+ 	__JUMP(,lr);
+ 	asm("3: ");						// get here if src mod 4 = 2 or 3
+ 	asm("bmi 5f ");					// branch if 3
+ 	asm("2: ");
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("ldrget ip, [r1] ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("ldrtge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #16 ");
+ 	asm("orrge r3, r3, ip, lsl #16 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 2b ");
+ 	asm("add r1, r1, #2 ");
+ 	asm("b uumemcpy_do_end ");
+ 	asm("5: ");
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("ldrget ip, [r1] ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("ldrtge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #24 ");
+ 	asm("orrge r3, r3, ip, lsl #8 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 5b ");
+ 	asm("add r1, r1, #3 ");
+ 	asm("b uumemcpy_do_end ");
+ 	asm("4: ");
+ 	asm("subs r2, r2, #4 ");
+-	asm("ldrget r3, [r1], #4 ");
+-	asm("ldrget ip, [r1] ");
++	asm("ldrtge r3, [r1], #4 ");
++	asm("ldrtge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #8 ");
+ 	asm("orrge r3, r3, ip, lsl #24 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 4b ");
+ 	asm("add r1, r1, #1 ");
+ 	asm("b uumemcpy_do_end ");
+@@ -537,8 +537,8 @@
+ 	// Wrap the workings of this function in an internal call, so we can save/restore UMG state
+ 	asm("stmfd sp!, {r11, lr} ");
+ 	asm("subs r12, r2, #1");
+-	asm("ldrhsb r11, [r1]");				// test access to first byte of kernel memory
+-	asm("ldrhsb r11, [r1,r12]");			// test access to last byte of kernel memory
++	asm("ldrbhs r11, [r1]");				// test access to first byte of kernel memory
++	asm("ldrbhs r11, [r1,r12]");			// test access to last byte of kernel memory
+ 	USER_MEMORY_GUARD_OFF(,r11,r12);		// leaves UMG mode in r11
+ 	asm("bl 0f");							// call to label below
+ 	USER_MEMORY_GUARD_RESTORE(r11,r12);
+@@ -556,8 +556,8 @@
+ 	asm("bcs 1f ");
+ 	asm("2: ");						// Copy 0 - 7 bytes
+ 	asm("subs r2, r2, #1 ");
+-	asm("ldrplb r3, [r1], #1 ");
+-	asm("strplbt r3, [r0], #1 ");
++	asm("ldrbpl r3, [r1], #1 ");
++	asm("strbtpl r3, [r0], #1 ");
+ 	asm("bgt 2b ");
+ 	__JUMP(,lr);
+ 	
+@@ -566,12 +566,12 @@
+ 	asm("beq 5f ");
+ 	asm("rsbs r3, r3, #0 ");		// 01->c0000000 (MI,VC) 10->80000000 (MI,VS) 11->40000000 (PL,VC)
+ 	asm("sub r2, r2, r3, lsr #30 ");
+-	asm("ldrmib r3, [r1], #1 ");
+-	asm("strmibt r3, [r0], #1 ");
+-	asm("ldrmib r3, [r1], #1 ");
+-	asm("strmibt r3, [r0], #1 ");
+-	asm("ldrvcb r3, [r1], #1 ");
+-	asm("strvcbt r3, [r0], #1 ");	// r0 now word aligned
++	asm("ldrbmi r3, [r1], #1 ");
++	asm("strbtmi r3, [r0], #1 ");
++	asm("ldrbmi r3, [r1], #1 ");
++	asm("strbtmi r3, [r0], #1 ");
++	asm("ldrbvc r3, [r1], #1 ");
++	asm("strbtvc r3, [r0], #1 ");	// r0 now word aligned
+ 	asm("5: ");
+ 	asm("movs r3, r1, lsl #31 ");
+ 	asm("bic r1, r1, #3 ");
+@@ -584,7 +584,7 @@
+ 	asm("ldrge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #8 ");
+ 	asm("orrge r3, r3, ip, lsl #24 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 4b ");
+ 	asm("add r1, r1, #1 ");
+ 	asm("b _umemput_do_end ");
+@@ -597,7 +597,7 @@
+ 	asm("ldrge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #16 ");
+ 	asm("orrge r3, r3, ip, lsl #16 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 2b ");
+ 	asm("add r1, r1, #2 ");
+ 	asm("b _umemput_do_end ");
+@@ -608,19 +608,19 @@
+ 	asm("ldrge ip, [r1] ");
+ 	asm("movge r3, r3, lsr #24 ");
+ 	asm("orrge r3, r3, ip, lsl #8 ");
+-	asm("strget r3, [r0], #4 ");
++	asm("strtge r3, [r0], #4 ");
+ 	asm("bgt 5b ");
+ 	asm("add r1, r1, #3 ");
+ 
+ 	asm("_umemput_do_end: ");		// z set if done, else r2 == length remaining - 4
+ 	__JUMP(eq,lr);
+ 	asm("adds r2, r2, #2 ");		// r2 = -1 if 1 left, 0 if 2 left, +1 if 3 left
+-	asm("ldrplb r3, [r1], #1 ");
+-	asm("strplbt r3, [r0], #1 ");
+-	asm("ldrplb r3, [r1], #1 ");
+-	asm("strplbt r3, [r0], #1 ");
+-	asm("ldrneb r3, [r1], #1 ");
+-	asm("strnebt r3, [r0], #1 ");
++	asm("ldrbpl r3, [r1], #1 ");
++	asm("strbtpl r3, [r0], #1 ");
++	asm("ldrbpl r3, [r1], #1 ");
++	asm("strbtpl r3, [r0], #1 ");
++	asm("ldrbne r3, [r1], #1 ");
++	asm("strbtne r3, [r0], #1 ");
+ 	__JUMP(,lr);
+ 	}
+ 
+@@ -655,7 +655,7 @@
+ 	asm("bhi 2f ");
+ 	asm("1: ");
+ 	asm("subs r2, r2, #1 ");
+-	asm("strplbt r1, [r0], #1 ");
++	asm("strbtpl r1, [r0], #1 ");
+ 	asm("bgt 1b ");
+ 	__JUMP(,lr);	
+ 	asm("2: ");
+@@ -665,19 +665,19 @@
+ 	asm("movs r3, r0, lsl #30 ");
+ 	asm("beq 3f ");
+ 	asm("rsbs r3, r3, #0 ");		// 01->c0000000 (MI,VC) 10->80000000 (MI,VS) 11->40000000 (PL,VC)
+-	asm("strmibt r1, [r0], #1 ");	// if 01 or 10 do 2 byte stores
+-	asm("strmibt r1, [r0], #1 ");
+-	asm("strvcbt r1, [r0], #1 ");	// if 01 or 11 do 1 byte store
++	asm("strbtmi r1, [r0], #1 ");	// if 01 or 10 do 2 byte stores
++	asm("strbtmi r1, [r0], #1 ");
++	asm("strbtvc r1, [r0], #1 ");	// if 01 or 11 do 1 byte store
+ 	asm("sub r2, r2, r3, lsr #30 ");
+ 	asm("3: ");						// r0 now word aligned
+ 	asm("subs r2, r2, #4 ");
+-	asm("strplt r1, [r0], #4 ");
++	asm("strtpl r1, [r0], #4 ");
+ 	asm("bgt 3b ");
+ 	__JUMP(eq,lr);					// return if finished
+ 	asm("adds r2, r2, #2 ");		// -1 if 1 left, 0 if 2 left, +1 if 3 left
+-	asm("strplbt r1, [r0], #1 ");
+-	asm("strplbt r1, [r0], #1 ");
+-	asm("strnebt r1, [r0], #1 ");
++	asm("strbtpl r1, [r0], #1 ");
++	asm("strbtpl r1, [r0], #1 ");
++	asm("strbtne r1, [r0], #1 ");
+ 	__JUMP(,lr);
+ 	}
+ 	
+--- a/kernel/eka/memmodel/epoc/moving/arm/xkernel.cia
++++ b/kernel/eka/memmodel/epoc/moving/arm/xkernel.cia
+@@ -305,7 +305,7 @@
+ 	asm("subs r4, r1, r4 ");				// r4=offset
+ 	asm("ldrcs r5, [ip, #%a0]" : : "i" _FOFF(DChunk,iMaxSize));	// if offset>=0, r5=chunk max size
+ 	asm("cmpcs r4, r5 ");					// and compare offset to max size
+-	asm("subcss lr, lr, #1 ");				// if offset>=max size, decrement counter
++	asm("subscs lr, lr, #1 ");				// if offset>=max size, decrement counter
+ 	asm("bcs lookup_chunk_1 ");				// loop if more chunks to check
+ 	asm("cmp lr, #0 ");						// did we find chunk?
+ 	asm("ldrge r0, [ip, #%a0]" : : "i" _FOFF(DMemModelChunk,iHomeRegionOffset));
+@@ -317,7 +317,7 @@
+ 	asm("add r5, r4, r2 ");					// r5=offset after end of block
+ 	asm("cmp r5, r0 ");						// check if offset after end<=iHomeRegionOffset+iHomeRegionSize
+ 	asm("addle r0, lr, r4 ");				// if so, r0=current chunk base + offset
+-	asm("ldmlefd sp!, {r4,r5,pc} ");		// and we are done
++	asm("ldmfdle sp!, {r4,r5,pc} ");		// and we are done
+ 
+ 	asm("lookup_chunk_2: ");				// come here if address not found in a chunk
+ 	asm("mov ip, #0");						// ip = 0 to indicate chunk not found
+@@ -325,13 +325,13 @@
+ 	asm("mov r0, #0 ");
+ 	asm("cmn r1, #0x00100000 ");			// address in hivecs area?
+ 	asm("ldr r4, [r4] ");					// r4 = lowest legitimate code address
+-	asm("ldmcsfd sp!, {r4,r5,pc} ");		// if in hivecs, return NULL
++	asm("ldmfdcs sp!, {r4,r5,pc} ");		// if in hivecs, return NULL
+ 	asm("cmp r3, #0 ");						// is this address intended for writing?
+-	asm("ldmnefd sp!, {r4,r5,pc} ");		// if it is, return NULL
++	asm("ldmfdne sp!, {r4,r5,pc} ");		// if it is, return NULL
+ 	asm("cmp r1, r4 ");						// check if address is in RAM-loaded code or ROM
+-	asm("ldmccfd sp!, {r4,r5,pc} ");		// if not, return NULL
++	asm("ldmfdcc sp!, {r4,r5,pc} ");		// if not, return NULL
+ 	asm("adds r4, r1, r2 ");				// r4 = end address of requested region
+-	asm("ldmcsfd sp!, {r4,r5,pc} ");		// if it wrapped, return NULL
++	asm("ldmfdcs sp!, {r4,r5,pc} ");		// if it wrapped, return NULL
+ 	asm("cmn r4, #0x100000 ");				// if it didn't wrap, check if it reaches into hivecs area
+ 	asm("movls r0, r1 ");					// if not, addr is OK for reading
+ 	asm("ldmfd sp!, {r4,r5,pc} ");
+--- a/kernel/eka/memmodel/epoc/moving/arm/xsched.cia
++++ b/kernel/eka/memmodel/epoc/moving/arm/xsched.cia
+@@ -71,13 +71,13 @@
+ 
+ 	// lookup r3 in address space of process r0
+ 	asm("req_complete_1: ");
+-	asm("ldmcsib r0!, {r1,r4} ");			// r1=data section base, r4=chunk ptr
+-	asm("subcss r1, r3, r1 ");				// r1=offset
++	asm("ldmibcs r0!, {r1,r4} ");			// r1=data section base, r4=chunk ptr
++	asm("subscs r1, r3, r1 ");				// r1=offset
+ 	asm("ldrcs r5, [r4, #%a0]" : : "i" _FOFF(DChunk,iMaxSize));	// if offset>=0, r5=chunk max size
+ 	asm("cmpcs r1, r5 ");					// and compare offset to max size
+ 	asm("addcs r0, r0, #4 ");				// if offset>=max size, move to next entry
+ 	asm("req_complete_2: ");
+- 	asm("subcss r12, r12, #1 ");			// and decrement counter
++ 	asm("subscs r12, r12, #1 ");			// and decrement counter
+ 	asm("bcs req_complete_1 ");				// loop if more chunks to check
+ 	asm("cmp r12, #0 ");					// did we find chunk?
+ 	asm("ldrge r3, [r4, #%a0]" : : "i" _FOFF(DMemModelChunk,iHomeRegionOffset));
+@@ -97,7 +97,7 @@
+ 	asm("str r2, [r0, r1] ");				// r0+r1=current address, store completion code
+ 
+ 	asm("movne r0, r6 ");					// if write OK, r0->iNThread
+-	asm("ldmnefd sp!, {r4-r6} ");			// restore registers
++	asm("ldmfdne sp!, {r4-r6} ");			// restore registers
+ 	asm("movne r1, #0 ");
+ 	asm("bne  " CSM_ZN5NKern19ThreadRequestSignalEP7NThreadP10NFastMutex);
+ #ifndef __DEBUG_BAD_ADDR
+--- a/kernel/eka/nkern/arm/ncsched.cia
++++ b/kernel/eka/nkern/arm/ncsched.cia
+@@ -631,7 +631,7 @@
+ 	asm("bne 2f ");							// branch if high word set, so this has lower priority
+ 	asm("cmp r3, r12, lsr r2 ");			// see if new thread may cause reschedule (CS if so, EQ if equal priority)
+ 	asm("beq 3f ");							// branch if equality case (no need to update bitmask)
+-	asm("strhib r3, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iRescheduleNeededFlag)-8)); // set reschedule flag if necessary
++	asm("strbhi r3, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iRescheduleNeededFlag)-8)); // set reschedule flag if necessary
+ 	asm("2: ");
+ 	asm("tst r12, r3, lsl r2 ");			// test bit in present mask
+ 	asm("orreq r12, r12, r3, lsl r2 ");		// if clear, set it ...
+@@ -649,7 +649,7 @@
+ 	asm("ldr r3, [r1, r2, lsl #2] ");		// r3->first thread on queue
+ 	asm("ldr r12, [r3, #%a0]" : : "i" _FOFF(NThreadBase,iTime));	// r12=first thread->time remaining
+ 	asm("subs r12, r12, #1 ");				// timeslice expired? if so, r12=-1 and C=0 else C=1
+-	asm("strccb r12, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iRescheduleNeededFlag)-8)); // set reschedule flag if necessary
++	asm("strbcc r12, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iRescheduleNeededFlag)-8)); // set reschedule flag if necessary
+ 	asm("4: ");	// get here when adding to non-empty queue; r1->queue, r3->first thread on queue
+ 	asm("ldr r12, [r3, #4] ");				// r12->last thread
+ 	asm("str r0, [r3, #4] ");				// first->prev=this
+@@ -661,7 +661,7 @@
+ 	asm("mov r3, #1 ");
+ 	asm("cmp r3, r12, lsr r2 ");			// see if new thread may cause reschedule (CS if so, EQ if equal priority)
+ 	asm("beq 5b ");							// branch if equality case (no need to update bitmask)
+-	asm("strhib r3, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iRescheduleNeededFlag)-8)); // set reschedule flag if necessary
++	asm("strbhi r3, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iRescheduleNeededFlag)-8)); // set reschedule flag if necessary
+ 	asm("tst r12, r3, lsl r2 ");			// test bit in present mask
+ 	asm("orreq r12, r12, r3, lsl r2 ");		// if clear, set it ...
+ 	asm("add r2, r2, #32 ");
+@@ -732,7 +732,7 @@
+ 	asm("streq r0, [r2, r12, lsl #2] ");	// if queue originally empty, iQueue[p]=this
+ 	asm("streq r0, [r0, #0] ");				// this->next=this
+ 	asm("ldr r2, [r2, #%a0]" : : "i" (_FOFF(TDfcQue,iThread)-_FOFF(TDfcQue,iQueue)));	// r2=iDfcQ->iThread
+-	asm("stmneia r0, {r1,r3} ");			// this->next=first, this->prev=last
++	asm("stmiane r0, {r1,r3} ");			// this->next=first, this->prev=last
+ 	asm("streq r0, [r0, #4] ");				// this->prev=this
+ 	asm("ldrb r12, [r2, #%a0]" : : "i" _FOFF(NThreadBase,iNState));	// r2=thread NState
+ 	asm("strne r0, [r1, #4] ");				// first->prev=this
+@@ -885,7 +885,7 @@
+ 	asm("swpeq r2, r0, [r3] ");				// ...ATOMIC {r2=last; last=this} ...
+ #endif
+ 
+-	asm("streqb r12, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iDfcPendingFlag)-_FOFF(TScheduler,iDfcs)));
++	asm("strbeq r12, [r1, #%a0]" : : "i" (_FOFF(TScheduler,iDfcPendingFlag)-_FOFF(TScheduler,iDfcs)));
+ 	asm("streq r0, [r2, #0] ");				// ...old last->iNext=this ...
+ 	asm("streq r2, [r0, #4]	");				// ...iPrev=old last
+ 
+--- a/kernel/eka/nkern/arm/nctimer.cia
++++ b/kernel/eka/nkern/arm/nctimer.cia
+@@ -388,7 +388,7 @@
+ 	asm("ldr r3, [r2, #%a0]" : : "i" _FOFF(NThread,iTime));
+ 	asm("subs r3, r3, #1 ");
+ 	asm("strge r3, [r2, #%a0]" : : "i" _FOFF(NThread,iTime));
+-	asm("streqb r12, [r1, #%a0]" : : "i" _FOFF(TScheduler,iRescheduleNeededFlag));	// r12 lower byte is never 0
++	asm("strbeq r12, [r1, #%a0]" : : "i" _FOFF(TScheduler,iRescheduleNeededFlag));	// r12 lower byte is never 0
+ 	INTS_OFF(r3, r12, INTS_ALL_OFF);	// disable all interrupts
+ 
+ 	asm("ldr r1, [r0, #%a0]" : : "i" _FOFF(NTimerQ,iMsCount));	// r1=iMsCount
+@@ -584,7 +584,7 @@
+ 	SET_INTS_2(r10, MODE_SVC, INTS_ALL_OFF);	// disable interrupts
+ 	asm("ldr r12, [r0, #%a0]" : : "i" _FOFF(NTimerQ,iTransferringCancelled));
+ 	asm("tst r12, #0xff00 ");			// test iCriticalCancelled
+-	asm("streqb r8, [r3, #%a0]" : : "i" _FOFF(NTimer,iState));	// if not set, r3->iState=EOrdered
++	asm("strbeq r8, [r3, #%a0]" : : "i" _FOFF(NTimer,iState));	// if not set, r3->iState=EOrdered
+ 	asm("cmp r12, #0 ");				// test iTransferringCancelled and iCriticalCancelled
+ 	asm("ldreq r3, [r3, #0] ");			// if neither set r3=r3->iNext
+ 	asm("beq mstim_dfc_6 ");			// and inspect next ordered Q entry
+--- a/kernel/eka/nkern/arm/ncutils.cia
++++ b/kernel/eka/nkern/arm/ncutils.cia
+@@ -156,7 +156,7 @@
+ 	asm("ldrb r3, [r1, #8] ");				// r3=old priority
+ 	asm("stmfd sp!, {r4-r6,lr} ");
+ 	asm("cmp r3, r2 ");
+-	asm("ldmeqfd sp!, {r4-r6,pc} ");		// if old priority=new, finished
++	asm("ldmfdeq sp!, {r4-r6,pc} ");		// if old priority=new, finished
+ 	asm("ldmia r1, {r4,r12} ");				// r4=next, r12=prev
+ 	asm("ldmia r0!, {r6,lr} ");				// lr:r6=present mask, r0=&iQueue[0]
+ 	asm("subs r5, r4, r1 ");				// check if aLink is only one at that priority, r5=0 if it is
+@@ -281,7 +281,7 @@
+ 	asm("add	r1, r0, #%a0" : : "i" _FOFF(SFullArmRegSet, iExcCode));
+ 	asm("ldr	r4, [r1, #4]! ");
+ 	asm("cmp	r4, #0 ");
+-	asm("stmeqia	r1, {r2-r3} ");			// save a0, a1 in iCrashArgs, provided iCrashArgs not already set
++	asm("stmiaeq	r1, {r2-r3} ");			// save a0, a1 in iCrashArgs, provided iCrashArgs not already set
+ 	asm("state_save_complete: ");
+ 
+ 	asm("mov	r2, #0xd1 ");
+--- a/kernel/eka/nkern/arm/vectors.cia
++++ b/kernel/eka/nkern/arm/vectors.cia
+@@ -90,7 +90,7 @@
+ 	asm("stmfd sp!, {r0-r2, r4-r11, lr}");
+ 	asm("movs r4, r3");
+ 	// if r3 != 0 it is the user context type to set the thread to
+-	asm("strneb r3, [r2, #%a0]" : : "i" _FOFF(NThread, iUserContextType));
++	asm("strbne r3, [r2, #%a0]" : : "i" _FOFF(NThread, iUserContextType));
+ 	
+ 	// Remove first callback and enter critical section - we can just set iCsCount to 1 as we are
+ 	// guaranteed not be be in a critical section already
+@@ -114,7 +114,7 @@
+ 	asm("ldmfd sp!, {r0-r2, r4-r11, lr}");
+ 	// reset user context type to undefined if r3 != 0
+ 	asm("mov ip, #%a0" : : "i" (NThread::EContextUndefined));
+-	asm("strneb ip, [r2, #%a0]" : : "i" _FOFF(NThread, iUserContextType));
++	asm("strbne ip, [r2, #%a0]" : : "i" _FOFF(NThread, iUserContextType));
+ 	asm("ldr ip, [r2, #%a0]" : : "i" _FOFF(NThread, iCsFunction));
+ 	asm("teq ip, #0");
+ 	asm("streq ip, [r2, #%a0]" : : "i" _FOFF(NThread, iCsCount));
+@@ -213,7 +213,7 @@
+ 	asm("ldr r5, [r4, #-12] ");				// r5=limit
+ 	SET_INTS_1(r7, MODE_SVC, INTS_ALL_OFF);
+ 	asm("cmp r5, r12, lsr #9 ");			// r5-SWI number
+-	asm("ldmhiia r6, {r5,r6} ");			// if SWI number OK, flags into r5, function addr into r6
++	asm("ldmiahi r6, {r5,r6} ");			// if SWI number OK, flags into r5, function addr into r6
+ 	asm("ldrls pc, [r4, #-8] ");			// if SWI number invalid, call invalid handler
+ 	asm("tst r5, #%a0" : : "i" ((TInt)KExecFlagExtraArgMask));	// extra arguments needed?
+ 	asm("addne r2, sp, #4 ");				// if so, point r2 at saved registers on stack
+@@ -557,7 +557,7 @@
+ 	asm("adr lr, FiqTraceExit0");
+ 	asm("cmp r8, #0");
+ 	ERRATUM_353494_MODE_CHANGE(eq,r8);
+-	asm("ldmeqfd sp!, {pc}^ ");													// return from interrupt if trace not enabled
++	asm("ldmfdeq sp!, {pc}^ ");													// return from interrupt if trace not enabled
+ 	asm("stmfd sp!, {r0-r3} ");
+ 	asm("add r0, r10, #%a0" : : "i" ((TInt)4 ) );
+ 	asm("ldr pc, [r9,#%a0]" : : "i" _FOFF(TScheduler,iBTraceHandler));
+@@ -634,7 +634,7 @@
+ 	asm("ldr r4, [r2, #%a0]" : : "i" _FOFF(TScheduler,iCurrentThread));
+ 	asm("tst r0, #0x0f ");					// check if exception in mode_usr
+ 	asm("mov r2, #%a0 " : : "i" ((TInt)NThread::EContextException));
+- 	asm("streqb r2, [r4, #%a0]" : : "i" _FOFF(NThread,iSpare3));	// if so, set iUserContextType = EContextException
++ 	asm("strbeq r2, [r4, #%a0]" : : "i" _FOFF(NThread,iSpare3));	// if so, set iUserContextType = EContextException
+ 	asm("add r4, r4, #%a0" : : "i" _FOFF(NThread,iStackBase));
+ 	asm("ldmia r4, {r2,r4} ");				// r2=supervisor stack area base, r4=size
+ 	asm("subs r2, sp, r2 ");				// r2=amount of mode_svc stack remaining
+@@ -741,7 +741,7 @@
+ 	asm("1: ");
+ 	asm("tst r0, #0x0f ");					// check if exception in mode_usr
+ 	asm("mov r3, #%a0 " : : "i" ((TInt)NThread::EContextUndefined));
+-	asm("streqb r3, [r2, #%a0]" : : "i" _FOFF(NThread,iSpare3)); // if so, set iUserContextType = EContextUndefined
++	asm("strbeq r3, [r2, #%a0]" : : "i" _FOFF(NThread,iSpare3)); // if so, set iUserContextType = EContextUndefined
+ 	asm("add sp, r1, #24 ");				// restore mode_svc stack balance
+ 	asm("mov r2, #0xd7 ");
+ 	asm("msr cpsr, r2 ");					// mode_abt, all interrupts off
+--- a/kernel/eka/nkernsmp/arm/ncsched.cia
++++ b/kernel/eka/nkernsmp/arm/ncsched.cia
+@@ -820,7 +820,7 @@
+ 	asm("mov r0, #2 ");						// 2 = interrupt
+ 	asm("and r2, r1, #0x1f ");				// r1 = mode
+ 	asm("cmp r2, #0x13 ");
+-	asm("ldreqb r0, [r3, #%a0]" : : "i" _FOFF(TSubScheduler,iInIDFC));
++	asm("ldrbeq r0, [r3, #%a0]" : : "i" _FOFF(TSubScheduler,iInIDFC));
+ 	asm("bne 0f ");							// if not svc, must be interrupt
+ 	asm("cmp r0, #0 ");
+ 	asm("movne r0, #1 ");					// if iInIDFC, return 1 else return 0
+--- a/kernel/eka/nkernsmp/arm/ncthrd.cia
++++ b/kernel/eka/nkernsmp/arm/ncthrd.cia
+@@ -560,7 +560,7 @@
+ 	LDREX(		2,0);				// count
+ 	asm("cmp	r2, #0 ");
+ 	asm("sublt	r3, r1, #1 ");		// if count<0, replace with aCount-1
+-	asm("addges	r3, r2, r1 ");		// if count>=0, add aCount
++	asm("addsge	r3, r2, r1 ");		// if count>=0, add aCount
+ 	asm("bvs	0f ");				// if overflow, leave alone
+ 	STREX(		12,3,0);
+ 	asm("teq	r12, #0 ");
+@@ -686,7 +686,7 @@
+ 	LDREX(		2,0);				// count
+ 	asm("cmp	r2, #0 ");
+ 	asm("sublt	r3, r1, #1 ");		// if count<0, replace with aCount-1
+-	asm("addges	r3, r2, r1 ");		// if count>=0, add aCount
++	asm("addsge	r3, r2, r1 ");		// if count>=0, add aCount
+ 	asm("bvs	0f ");				// if overflow, leave alone
+ 	STREX(		12,3,0);
+ 	asm("teq	r12, #0 ");
+@@ -769,7 +769,7 @@
+ 	LDREX(2,0);					// count
+ 	asm("cmp r2, #0 ");
+ 	asm("sublt r3, r1, #1 ");	// if count<0, replace with aCount-1
+-	asm("addges r3, r2, r1 ");	// if count>=0, add aCount
++	asm("addsge r3, r2, r1 ");	// if count>=0, add aCount
+ 	asm("bvs 0f ");				// if overflow leave alone
+ 	STREX(12,3,0);
+ 	asm("teq r12, #0 ");
+--- a/kernel/eka/nkernsmp/arm/nctimer.cia
++++ b/kernel/eka/nkernsmp/arm/nctimer.cia
+@@ -356,7 +356,7 @@
+ 	asm("ldr r3, [r2, #%a0]" : : "i" _FOFF(NThread,iTime));
+ 	asm("subs r3, r3, #1 ");
+ 	asm("strge r3, [r2, #%a0]" : : "i" _FOFF(NThread,iTime));
+-	asm("streqb r12, [r1, #%a0]" : : "i" _FOFF(TScheduler,iRescheduleNeededFlag));	// r12 lower byte is never 0
++	asm("strbeq r12, [r1, #%a0]" : : "i" _FOFF(TScheduler,iRescheduleNeededFlag));	// r12 lower byte is never 0
+ 	INTS_OFF(r3, r12, INTS_ALL_OFF);	// disable all interrupts
+ 
+ 	asm("ldr r1, [r0, #%a0]" : : "i" _FOFF(NTimerQ,iMsCount));	// r1=iMsCount
+@@ -552,7 +552,7 @@
+ 	SET_INTS_2(r10, MODE_SVC, INTS_ALL_OFF);	// disable interrupts
+ 	asm("ldr r12, [r0, #%a0]" : : "i" _FOFF(NTimerQ,iTransferringCancelled));
+ 	asm("tst r12, #0xff00 ");			// test iCriticalCancelled
+-	asm("streqb r8, [r3, #%a0]" : : "i" _FOFF(NTimer,iState));	// if not set, r3->iState=EOrdered
++	asm("strbeq r8, [r3, #%a0]" : : "i" _FOFF(NTimer,iState));	// if not set, r3->iState=EOrdered
+ 	asm("cmp r12, #0 ");				// test iTransferringCancelled and iCriticalCancelled
+ 	asm("ldreq r3, [r3, #0] ");			// if neither set r3=r3->iNext
+ 	asm("beq mstim_dfc_6 ");			// and inspect next ordered Q entry
+--- a/kernel/eka/nkernsmp/arm/ncutils.cia
++++ b/kernel/eka/nkernsmp/arm/ncutils.cia
+@@ -145,7 +145,7 @@
+ 	asm("ldrb r3, [r1, #8] ");				// r3=old priority
+ 	asm("stmfd sp!, {r4-r6,lr} ");
+ 	asm("cmp r3, r2 ");
+-	asm("ldmeqfd sp!, {r4-r6,pc} ");		// if old priority=new, finished
++	asm("ldmfdeq sp!, {r4-r6,pc} ");		// if old priority=new, finished
+ 	asm("ldmia r1, {r4,r12} ");				// r4=next, r12=prev
+ 	asm("ldmia r0!, {r6,lr} ");				// lr:r6=present mask, r0=&iQueue[0]
+ 	asm("subs r5, r4, r1 ");				// check if aLink is only one at that priority, r5=0 if it is
+@@ -265,7 +265,7 @@
+ 	asm("add	r1, r0, #%a0" : : "i" _FOFF(SFullArmRegSet, iExcCode));
+ 	asm("ldr	r4, [r1, #4]! ");
+ 	asm("cmp	r4, #0 ");
+-	asm("stmeqia	r1, {r2-r3} ");			// save a0, a1 in iCrashArgs, provided iCrashArgs not already set
++	asm("stmiaeq	r1, {r2-r3} ");			// save a0, a1 in iCrashArgs, provided iCrashArgs not already set
+ 	asm("mov	r4, r0 ");					// save pointer to i_Regs
+ 	asm("state_save_complete: ");
+ 
+--- a/kernel/eka/nkernsmp/arm/vectors.cia
++++ b/kernel/eka/nkernsmp/arm/vectors.cia
+@@ -220,7 +220,7 @@
+ 	asm("ldr	r5, [r4, #-12] ");			// r5=limit
+ 	asm("add	r6, r4, r12, lsr #6 ");		// r6->dispatch table entry
+ 	asm("cmp	r5, r12, lsr #9 ");			// r5-SWI number
+-	asm("ldmhiia r6, {r5,r6} ");			// if SWI number OK, flags into r5, function addr into r6
++	asm("ldmiahi r6, {r5,r6} ");			// if SWI number OK, flags into r5, function addr into r6
+ 	asm("ldrls	pc, [r4, #-8] ");			// if SWI number invalid, call invalid handler, returning to slow_swi_exit below
+ 
+ 	// Acquire system lock if necessary: warning - any scratch registers modified after __ArmVectorSwi()
+@@ -613,7 +613,7 @@
+ 	asm("tst	r9, #0x0f ");				// ARM - mode_usr ?
+ 	asm("ldrne	r0, [r8] ");				// If not, get opcode
+ 	USER_MEMORY_GUARD_OFF(eq,r0,r0);
+-	asm("ldreqt r0, [r8] ");				// else get opcode with user permissions
++	asm("ldrteq r0, [r8] ");				// else get opcode with user permissions
+ 	USER_MEMORY_GUARD_ON(eq,r1,r1);
+ 	asm("str	r0, [sp, #%a0]" : : "i" _FOFF(TArmExcInfo,iFaultStatus));	// save opcode
+ 
+@@ -647,10 +647,10 @@
+ 	asm("exc_undef_thumb: ");
+ 	asm("tst	r9, #0x0f ");				// THUMB - mode_usr ?
+ 	USER_MEMORY_GUARD_OFF(eq,r0,r0);
+-	asm("ldreqbt r0, [r8], #1 ");			// yes - get low 8 bits
+-	asm("ldreqbt r1, [r8], #1 ");			// get high 8 bits
++	asm("ldrbteq r0, [r8], #1 ");			// yes - get low 8 bits
++	asm("ldrbteq r1, [r8], #1 ");			// get high 8 bits
+ 	USER_MEMORY_GUARD_ON(eq,r2,r2);
+-	asm("ldrneh	r0, [r8], #2 ");			// no - get first 16 bits of opcode
++	asm("ldrhne	r0, [r8], #2 ");			// no - get first 16 bits of opcode
+ 	asm("orreq	r0, r0, r1, lsl #8 ");		// user mode - r0 = first 16 bits of opcode
+ #ifdef __CPU_THUMB2
+ 	// must check for a 32 bit instruction and get second half if necessary
+@@ -658,10 +658,10 @@
+ 	asm("blo	exc_undef_thumb_16 ");		// skip if 16 bit
+ 	asm("tst	r9, #0x0f ");				// mode_usr ?
+ 	USER_MEMORY_GUARD_OFF(eq,r1,r1);
+-	asm("ldreqbt r1, [r8], #1 ");			// yes - get low 8 bits
+-	asm("ldreqbt r2, [r8], #1 ");			// get high 8 bits
++	asm("ldrbteq r1, [r8], #1 ");			// yes - get low 8 bits
++	asm("ldrbteq r2, [r8], #1 ");			// get high 8 bits
+ 	USER_MEMORY_GUARD_ON(eq,r3,r3);
+-	asm("ldrneh	r1, [r8], #2 ");			// no - get second 16 bits of opcode
++	asm("ldrhne	r1, [r8], #2 ");			// no - get second 16 bits of opcode
+ 	asm("orreq	r1, r1, r2, lsl #8 ");		// user mode - r1 = second 16 bits of opcode
+ 	asm("orr	r0, r1, r0, lsl #16 ");		// first half of opcode into top of R0
+ 	asm("exc_undef_thumb_16: ");

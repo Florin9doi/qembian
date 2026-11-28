@@ -255,8 +255,10 @@ GL requests and their time, thread switches, interrupts, exec calls by number). 
   was never answered. Reply found in the 701's nokiatsy (msg 22, sub-block 002A flag 0 = no SE):
   platform/isi/replies-bb5.txt. QEMU: Settings -> Phone opens. Found with the IPC trace (gsapp's last message:
   a process launch; nfcserver's ETel requests 36000/36003 never completed).
-- Hosted: with that reply, the state manager's command thread panics USER 11 right after (dcmostartupcustcmd.dll),
-  only on the hosted kernel; the reply is held back there for now (docs/hacks.md). Open.
+- Hosted: with that reply, the state manager's command thread panicked USER 11 right after, only on the hosted
+  kernel; the reply was held back there. Fixed 2026-11-28: hosted ROM code segments dropped the ROM builder's
+  DataInit flag, so no ROM DLL's entry point ran (dscstore.dll's query length stayed 0; `mcodeseg.cpp`). The 808's
+  NFC chip has a stand-in since (docs/hacks.md H-nfc-pn544), and 8C 21 is answered by service in the modem core.
 - Hosted, intermittent: ~3 boots in 15 stop at system state 104 with the home screen up but its widgets
   missing (empty animated slots), the window server's compositor busy. Open.
 - Phone-mode diagnosis: Ctrl+P in the window (shared word 0x80) prints PHONEDIAG: servers with unanswered
@@ -409,3 +411,12 @@ Leads: answer `vgGetMatrix` (and other pure state queries) in the guest without 
   state. Lead (renderer comparison by another session): the 808's huirenderpluginvg imports eglwindow.dll
   (REglWindowBase, 7 ordinals) and ws32, the N8's does not; our guest EGL answers that interface (src/khr/eglos.cpp).
   Next: name those ordinals and log what our glue answers.
+
+## N8 Belle Delight hosted (2026-11-28, parked)
+
+Boots to the home screen (state 110) after two hosted fixes (RAM-loaded kernel modules, local placement keeping a
+large free run). Then the post-start-up list stalls right after Delight's boot helpers (Delight.exe, MiniCMD_Server:
+~35,000 synchronous requests) while the Central Repository and file servers work through a backlog; the start-up
+manager goes to 117 and the phone resets. Heavy XTRACE of CleSrv or the CenRep thread trips fault 630 (a thread leaves
+the kernel holding a fast mutex, ncsched.cpp LeaveKernel), not seen in untraced boots. Next: two status probes (40 s,
+80 s) to see whether the backlog drains; the fault 630 under tracing on its own.

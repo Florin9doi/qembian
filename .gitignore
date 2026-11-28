@@ -51,3 +51,22 @@ models/**/*.exe
 /eka1/rm84/
 /eka1/rae3_rom/
 /eka1/rae3/
+
+# local material that must never be committed (firmware archives and extractions, games, perf data, scratch,
+# personal lists): 2026-11-28
+/*.zip
+/*.rar
+/*.exe
+/*.tgz
+/perf.data*
+/n8games/
+/screenshots/
+/Sys/
+/config-temp/
+/tmp/
+/pixel_3a_boot/
+/se_emma/
+/sudo
+/package-lock.json
+/phones.txt
+/.pi/

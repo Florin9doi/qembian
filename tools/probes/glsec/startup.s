@@ -1,5 +1,5 @@
-@ Minimal EKA2 EXE entry point for devagent (replaces SDK eexe.lib, which is an RVCT
-@ object needing armlink region symbols). Same entry protocol as the 9.x uc_exe.cia:
+@ Minimal EKA2 EXE entry point for glsec, used by the opt-in clang build (build*-clang.sh): the GCC
+@ build links the SDK's eexe.lib + usrt2_2.lib instead. Same entry protocol as the 9.x uc_exe.cia:
 @ r4 = entry reason (0 process init, 1 thread init, 4 exception), sp -> parameter block.
 @ Word at entry+12 is overwritten by the loader with the code segment unique ID.
 	.text

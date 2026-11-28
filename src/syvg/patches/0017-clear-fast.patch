@@ -1,0 +1,69 @@
+qembian: Image::clear packs the colour once and fills rows (8/16/32-bit formats), and skips the host read-back when the
+whole image (a root, not a live render target) is overwritten. tests/vg_clear_fast_test.py
+
+--- a/riImage.cpp	2026-11-28 00:52:17.907805507 +0100
++++ b/riImage.cpp	2026-11-28 00:52:17.928412046 +0100
+@@ -615,16 +615,27 @@
+ * \note		
+ *//*-------------------------------------------------------------------*/
+ 
++//qembian: clears without per-pixel packing, and without reading the host texture back first when every pixel is
++//overwritten. vgClearImage of a 2 Mpx image (the 808 at 3x on the Pixel 3a) took 100-200 ms, plus a read-back of
++//the texture; 2026-11-28, docs/hosted-eka2/gl-transport-design.md 7.1. Bit-exact with the per-pixel loop (the same
++//Color::pack): tests/vg_clear_fast_test.py. riClearFastOff (tests) forces the old loop.
++int riClearFastOff = 0;
+ void Image::clear(const Color& clearColor, int x, int y, int w, int h)
+ {
+-	khrHostSync(this);	//qembian
+-	touched();	//qembian
+ 	RI_ASSERT(m_data);
+ 	RI_ASSERT(m_referenceCount > 0);
+ 
+ 	//intersect clear region with image bounds
+ 	Rectangle r(0,0,m_width,m_height);
+ 	r.intersect(Rectangle(x,y,w,h));
++	//the whole image of a root that is not a live render target: nothing of the old pixels survives
++	Image* rt = root();
++	bool full = !riClearFastOff && !m_parent && !rt->m_hostLive && r.width == m_width && r.height == m_height;
++	if(full)
++		rt->m_hostAhead = false;
++	else
++		khrHostSync(this);	//qembian
++	touched();	//qembian
+ 	if(!r.width || !r.height)
+ 		return;		//intersection is empty or one of the rectangles is invalid
+ 
+@@ -632,6 +643,33 @@
+ 	col.clamp();
+ 	col.convert(m_desc.internalFormat);
+ 
++	int bpp = m_desc.bitsPerPixel;
++	if(!riClearFastOff && (bpp == 32 || bpp == 16 || bpp == 8))
++	{
++		unsigned int p = col.pack(m_desc);
++		for(int j=r.y;j<r.y + r.height;j++)
++		{
++			RIuint8* row = m_data + (m_storageOffsetY + j) * m_stride;
++			int x0 = m_storageOffsetX + r.x;
++			if(bpp == 32)
++			{
++				RIuint32* d = (RIuint32*)row + x0;
++				for(int i=0;i<r.width;i++)
++					d[i] = (RIuint32)p;
++			}
++			else if(bpp == 16)
++			{
++				RIuint16* d = (RIuint16*)row + x0;
++				for(int i=0;i<r.width;i++)
++					d[i] = (RIuint16)p;
++			}
++			else
++				memset(row + x0, (int)(p & 0xff), r.width);
++		}
++		m_mipmapsValid = false;
++		return;
++	}
++
+ 	for(int j=r.y;j<r.y + r.height;j++)
+ 	{
+ 		for(int i=r.x;i<r.x + r.width;i++)

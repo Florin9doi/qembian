@@ -37,6 +37,7 @@
 #include "standard-headers/linux/input-event-codes.h"
 #include "ui/input.h"
 #include "ngage_keys.h"
+#include "ngage_mbus.h"
 
 #define NGAGE_KPD_BASE   0x0c150400
 #define NGAGE_CTSI_BASE  0x0c150100
@@ -148,12 +149,57 @@ static uint8_t kpd_cols(NgageKpd *k)            /* columns pulled through a driv
     return v;
 }
 
+/*
+ * CTSI status-1 bit 7: the real NOS's OS timer (H-nos-ostimer), on the CTSI IRQ line like the keypad bit, while
+ * enabled (0x0C150012) [V: the NOS registers its tick 0x528921d0 for status 0x0C150100 mask 0x80 (0x52891b3c) in
+ * the same table as the IRQ-group sources]
+ */
+#define NGAGE_CTSI_OSTIMER 0x0080
+/* the DSP stand-in's interrupts to the MCU (H-nos-dsp): bit 10 = data in the D2M mailbox, bit 9 = M2D taken */
+/*
+ * H-nos-softirq: status 1 bit 12 is always pending; the real NOS uses it as a software interrupt: its "signal"
+ * (0x5289c0fc, row 0x403) writes the bit to the enable-set register 0x0C150012, the interrupt fires at once, and the
+ * handler 0x528863ac disables it again (0x0C150010) and runs the queued EPOC calls (Symbian's requests through
+ * enosdriver, queue 0x80006DE8) [V code; I that the bit is a constant source]
+ */
+#define NGAGE_CTSI_SOFTIRQ 0x1000
+/*
+ * H-nos-softirq: bit 13 is the same kind of source for calls deferred from FIQ context: the NOS's FIQ-side deferral
+ * (0x52ab0050 -> 0x528898b8) queues the call in 0x8001DB74 and writes 0x2000 to 0x0C150012. The SIM driver completes
+ * its ATR that way (0x529005e8 defers 0x52900abd); without the bit the ATR was read and never reported [V code,
+ * I the constant source]
+ */
+#define NGAGE_CTSI_FIQDEFER 0x2000
+/*
+ * H-nos-softirq: bit 14 is the third such source, for signals posted from FIQ context: 0x52ab01d8 -> 0x528897fc
+ * queues (task, signal) in 0x8001DE0C and writes 0x4000 to 0x0C150012; the handler 0x5288954c delivers them and
+ * writes 0x4000 to 0x0C150010. The MBUS driver reports "frame sent" (signal 3/4 to its task, 0x52989364) and the FBUS
+ * wake handler 0x5298a24c its wake-up that way; without the bit the MBUS task waited for ever with a frame queued
+ * (0x8000A989 = 1) and both sleep voters held the CPU at 100% on the home screen [V code, I the constant source]
+ */
+#define NGAGE_CTSI_FIQSIG 0x4000
+/*
+ * H-nos-mbus-uart: bit 5 = the MBUS idle detector: set while the MBUS UART is on and not sending. The NOS's MBUS task
+ * unmasks it when it has a frame to send (0x5289e5a4 -> 0x529897a4) and sends from its handler (slot 0x10,
+ * 0x52989294 -> 0x52989600), which masks it again [V registration 0x5289df5c, I that it is a level]
+ */
+#define NGAGE_CTSI_MBUS_IDLE 0x0020
+#define NGAGE_CTSI_NOS_BITS (NGAGE_CTSI_OSTIMER | 0x0400 | 0x0200 | NGAGE_CTSI_SOFTIRQ | NGAGE_CTSI_FIQDEFER | \
+                             NGAGE_CTSI_FIQSIG | NGAGE_CTSI_MBUS_IDLE)
+
+static bool nos_real;
+
 static void kpd_update(NgageKpd *k)
 {
+    if (nos_real) {
+        k->ctsi |= NGAGE_CTSI_SOFTIRQ | NGAGE_CTSI_FIQDEFER | NGAGE_CTSI_FIQSIG;
+        k->ctsi = ngage_mbus_idle() ? k->ctsi | NGAGE_CTSI_MBUS_IDLE : k->ctsi & ~NGAGE_CTSI_MBUS_IDLE;
+    }
     if (kpd_rows(k) & k->ier) {
         k->ctsi |= NGAGE_CTSI_KPD;
     }
-    qemu_set_irq(k->irq, (k->ctsi & NGAGE_CTSI_KPD) != 0 || k->ctsi2 != 0);
+    qemu_set_irq(k->irq, (k->ctsi & NGAGE_CTSI_KPD) != 0 || k->ctsi2 != 0 ||
+                         (k->ctsi & NGAGE_CTSI_NOS_BITS & ngage_ctsi_enabled(0)) != 0);
 }
 
 static void kpd_latch(uint8_t *l, uint16_t v, uint8_t mask)
@@ -201,11 +247,22 @@ static void ctsi_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
     NgageKpd *k = opaque;
 
     if (a == 0) {
+        static unsigned acks;
+
+        if ((v & k->ctsi & NGAGE_CTSI_OSTIMER) && acks++ < 3) {
+            qemu_log_mask(LOG_UNIMP, "ngage-ctsi: OS timer acknowledged (H-nos-ostimer)\n");
+        }
         k->ctsi &= ~v;
     } else if (a == 2) {
         k->ctsi2 &= ~v;
     }
     kpd_update(k);
+}
+
+void ngage_ctsi_raise(uint16_t bits)
+{
+    kpd.ctsi |= bits;
+    kpd_update(&kpd);
 }
 
 void ngage_ctsi2_raise(uint16_t bits)
@@ -237,16 +294,61 @@ static void gpio_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
     ((NgageKpd *)opaque)->gpio_regs[(a >> 2) & 7] = v;
 }
 
+/*
+ * H-nos-selftest (nos=real): the 6600 NOS's start-up loop tests drive the GPIO port at 0x0C150200 (bank A pins 0-15:
+ * SET +02, CLR +04, IN +0A; bank B pins 16-19: SET +06, CLR +08, IN +0C [V: descriptor table 0x52ACA718]) and read the
+ * looped pin back; each loop is closed only while its UEM enable is on [V: docs/research/6600-nos-selftests.md]:
+ *   ear data   GPIO 0 -> GPIO 1   while UEM 0x0A bit 3
+ *   TX IDP     GPIO 2 -> GPIO 3   while UEM 0x1B bit 10 (the NOS's logical UEM register 0x24; the variant's CBus
+ *              object maps it to 0x1B [V: CBus write 0x468 to register 0x1B during the test])
+ *   SIM clock  GPIO 16 -> GPIO 17 while GPIO 18 and UEM 0x0C bit 5
+ *   MBUS       +1E bit 7 -> +1E bit 6
+ * An open loop reads what the pin reads otherwise (the joystick line idles high), which the tests also check.
+ */
+static bool selftest_loops;
+static uint16_t gpio_latch[2];
+
+void ngage_keys_nos_real(bool on)
+{
+    selftest_loops = on;
+    nos_real = on;
+    kpd_update(&kpd);
+}
+
+static uint16_t loop_bit(uint16_t v, unsigned bit, bool closed, bool level)
+{
+    return closed ? (uint16_t)((v & ~(1u << bit)) | (level ? 1u << bit : 0)) : v;
+}
+
 /* 6600: joystick and switch port 0x0C150200 (+0A lines, +0C bit 9 switch; active low) */
 static uint64_t joy_read(void *opaque, hwaddr a, unsigned size)
 {
     NgageKpd *k = opaque;
 
     if (a == 0x0a) {
-        return ~k->joy & 0xffff;
+        uint16_t v = ~k->joy & 0xffff;
+
+        if (selftest_loops) {
+            v = loop_bit(v, 1, ngage_cbus_uem(0x0a) & 0x0008, gpio_latch[0] & 0x0001);
+            v = loop_bit(v, 3, ngage_cbus_uem(0x1b) & 0x0400, gpio_latch[0] & 0x0004);
+        }
+        return v;
     }
     if (a == 0x0c) {
-        return k->joy_regs[6] | 0x0200;         /* switch not asserted [I] */
+        uint16_t v = k->joy_regs[6] | 0x0200;   /* switch not asserted [I] */
+
+        if (selftest_loops) {
+            v = loop_bit(v, 1, (gpio_latch[1] & 0x0004) && (ngage_cbus_uem(0x0c) & 0x0020), gpio_latch[1] & 0x0001);
+        }
+        return v;
+    }
+    if (ngage_mbus_on() && (a == 0x1c || a == 0x1e)) {    /* nos=real: the MBUS UART (ngage_mbus.c) */
+        return a == 0x1e ? ngage_mbus_status() : ngage_mbus_enables();
+    }
+    if (a == 0x1e && selftest_loops) {
+        uint16_t v = k->joy_regs[15];
+
+        return (v & ~0x0040) | ((v & 0x0080) ? 0x0040 : 0);
     }
     return k->joy_regs[(a >> 1) & 15];
 }
@@ -255,7 +357,24 @@ static void joy_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
 {
     NgageKpd *k = opaque;
 
+    if (a == 0x1c) {
+        /*
+         * H-nos-mbus: the real NOS (nos=real) writes 0x8000 here in its MBUS bit-rate set-up and polls bit 15
+         * clear (6600 0x529899a0): a strobe the hardware clears at once [V code, I timing]
+         */
+        v &= ~0x8000u;
+    }
     k->joy_regs[(a >> 1) & 15] = v;
+    if (ngage_mbus_on() && a == 0x1e) {
+        ngage_mbus_status_write(v);
+    } else if (ngage_mbus_on() && a == 0x1c) {
+        ngage_mbus_enables_write(v);
+    }
+    if (a == 0x02 || a == 0x06) {               /* GPIO SET (H-nos-selftest) */
+        gpio_latch[a == 0x06] |= v;
+    } else if (a == 0x04 || a == 0x08) {        /* GPIO CLR */
+        gpio_latch[a == 0x08] &= ~v;
+    }
     if (a == 0x16) {
         k->joy_ier |= v & 0xee;
     } else if (a == 0x14) {

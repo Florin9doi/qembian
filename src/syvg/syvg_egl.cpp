@@ -344,11 +344,14 @@ static void freeCtx(uint32_t id)
 }
 
 /* ---- guest memory */
-static bool attribs(uint32_t va, std::vector<EGLint> &out)
+/* an attribute list (key, value pairs up to EGL_NONE, at most 128 pairs) read in page-bounded pieces: the list
+   is not prefetched, and word by word every key and value was a guest-memory round trip (eglChooseConfig took
+   20-30 ms a call on the Pixel 3a, 2026-11-28). A piece never reaches past the 4 KB page of the word the old
+   loop would read next, so a list ending at the end of a mapping still reads; a failed piece falls back to words.
+   tests/syvg_attribs_test.py */
+static bool attribsWords(uint32_t va, std::vector<EGLint> &out)
 {
 	out.clear();
-	if (!va)
-		return true;
 	for (int i = 0; i < 256; i += 2) {
 		EGLint kv[2];
 		if (syvg_guest_read(va + i * 4, kv, 4))
@@ -361,6 +364,35 @@ static bool attribs(uint32_t va, std::vector<EGLint> &out)
 			return false;
 		out.push_back(kv[0]);
 		out.push_back(kv[1]);
+	}
+	return false;
+}
+
+static bool attribs(uint32_t va, std::vector<EGLint> &out)
+{
+	out.clear();
+	if (!va)
+		return true;
+	EGLint buf[256];
+	uint32_t have = 0;                          /* words read so far */
+	while (have < 256) {
+		uint32_t at = va + have * 4, page_left = 4096 - (at & 4095);
+		uint32_t words = page_left / 4 ? page_left / 4 : 1;
+		if (words > 256 - have)
+			words = 256 - have;
+		if (syvg_guest_read(at, buf + have, words * 4))
+			return attribsWords(va, out);
+		have += words;
+		for (uint32_t i = out.size(); i < have; i += 2) {   /* scan the pairs now complete */
+			if (buf[i] == EGL_NONE) {
+				out.push_back(EGL_NONE);
+				return true;
+			}
+			if (i + 1 >= have)
+				break;                              /* the value is on the next page */
+			out.push_back(buf[i]);
+			out.push_back(buf[i + 1]);
+		}
 	}
 	return false;
 }

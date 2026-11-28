@@ -100,8 +100,11 @@ qemu() {
         echo ">> patch $(basename "$p")"; patch -s -d "$SRC" -p1 --forward < "$p" || { echo "patch $p failed"; exit 1; }
         basename "$p" >> "$SRC/.syborg-patches"
     done
-    cp src/qemu-syborg/hw/arm/syborg*.{c,h} src/syvg/syvg.h src/syvg/vg2_fn.h "$SRC/hw/arm/"
+    cp src/qemu-syborg/hw/arm/syborg*.{c,h,inc} src/syvg/syvg.h src/syvg/vg2_fn.h "$SRC/hw/arm/"
     cp android/native/syborg_android.c "$SRC/hw/arm/"
+    # the screen recorder (patch 0010 adds ui/avrec.c to the build, as scripts/build-qemu-modern.sh copies it); it
+    # compiles on bionic, but there is no ffmpeg to spawn on a phone. Bug 2026-11-28: missing, meson stopped
+    cp src/qemu-syborg/ui/avrec.c "$SRC/ui/"
     python3 android/native/gen_epoxy_shim.py "$TC/sysroot/usr/include" "$B/include" \
         src/qemu-syborg/hw/arm/syborg*.[ch] src/syvg/*.cpp src/syvg/*.h
     grep -q 'config SYBORG' "$SRC/hw/arm/Kconfig" || printf '\nconfig SYBORG\n    bool\n    default y\n    depends on TCG && ARM\n    select PTIMER\n' >> "$SRC/hw/arm/Kconfig"

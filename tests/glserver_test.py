@@ -20,6 +20,9 @@ DATA, BYTES = 0x10000, 64 << 20
 REG = {'ID': 0, 'CAPS': 1, 'BUF': 2, 'LEN': 3, 'EXEC': 4, 'OUT': 5, 'OUTLEN': 6, 'KICK': 7, 'PID': 8, 'FLAGS': 9}
 PHYS = 0x20000000
 RAM = bytearray(1 << 20)          # fake guest physical RAM at PHYS
+VIRT = 0x00800000                 # fake guest virtual memory: one page served, the next refused
+VRAM = bytearray(4096)
+CB_COUNT = {}                     # callbacks served, by op (1 read virt, 2 write virt, 3 read phys, 4 write phys)
 fails = 0
 
 
@@ -45,11 +48,18 @@ class Chan:
         if seq == self.get('CB_DONE'):
             return
         op, addr, n = self.get('CB_OP'), self.get('CB_ADDR'), self.get('CB_LEN')
+        CB_COUNT[op] = CB_COUNT.get(op, 0) + 1
         ok = op in (3, 4) and PHYS <= addr and addr + n <= PHYS + len(RAM)
+        vok = op in (1, 2) and VIRT <= addr and addr + n <= VIRT + len(VRAM)
         if ok and op == 3:
             self.m[DATA:DATA + n] = bytes(RAM[addr - PHYS:addr - PHYS + n])
         elif ok and op == 4:
             RAM[addr - PHYS:addr - PHYS + n] = self.m[DATA:DATA + n]
+        elif vok and op == 1:
+            self.m[DATA:DATA + n] = bytes(VRAM[addr - VIRT:addr - VIRT + n])
+        elif vok and op == 2:
+            VRAM[addr - VIRT:addr - VIRT + n] = self.m[DATA:DATA + n]
+        ok = ok or vok
         self.put('CB_STATUS', 0 if ok else 1)
         self.put('CB_DONE', seq)
 
@@ -196,6 +206,96 @@ def main():
             ('translucent darken over transparent', 0x00000000, 0x2007, 0x80202020, 0x80202020)):
         got = blend_px(dst, mode, src)
         check(near(got, want), 'VG %s: %08x (want %08x)' % (name, got, want))
+    # 2026-11-28 (Pixel 3a): vgImageSubData straight into an image's texture needs SYGL_TEX_SUB (a rectangle of an
+    # existing texture); before, a sub-rectangle meant the whole image again (~450 Mpx of uploads per workload at 3x)
+    def texsub_run(sub):
+        red = [0xff0000ff] * 32                                   # 0xAABBGGRR: opaque red
+        cmds = [8, 3, 5, 3, 8 + 32, 0x9000, 1, 8, 4, 0, 4] + red  # OWNER 5; TEX key 0x9000 gen 1 8x4 y0 0 rows 4
+        cmds += sub
+        cmds += [16, 6, 0x9000, 0, 0, 4]                          # VG_TEXREAD key -> OUT+0, rows 0..3
+        b = struct.pack('<%dI' % len(cmds), *cmds)
+        RAM[0:len(b)] = b
+        RAM[out:out + 128] = b'\xaa' * 128
+        c.wr('BUF', PHYS); c.wr('LEN', len(b)); c.wr('OUT', PHYS + out); c.wr('OUTLEN', 128)
+        c.wr('PID', 5); c.wr('FLAGS', 1)
+        c.wr('EXEC', 1)
+        return list(struct.unpack_from('<32I', RAM, out))
+    green = 0xff00ff00
+    px = texsub_run([43, 2 + 5 + 4, 0x9000, 3, 1, 2, 2] + [green] * 4)   # TEX_SUB key x 3 y 1 2x2 green
+    inside = {(x, y) for x in (3, 4) for y in (1, 2)}
+    want = [green if (i % 8, i // 8) in inside else 0xff0000ff for i in range(32)]
+    check(px == want, 'SYGL_TEX_SUB: a 2x2 rectangle into an 8x4 texture, the rest unchanged (%s)' % (
+        'ok' if px == want else ['%08x' % v for v in px[:16]]))
+    px = texsub_run([43, 2 + 5 + 4, 0x9000, 7, 3, 2, 2] + [green] * 4)   # past the right/bottom edge: refused
+    check(px == [0xff0000ff] * 32, 'SYGL_TEX_SUB past the texture\'s edge: refused, nothing changed')
+    # 2026-11-28 (Pixel 3a): an image render target adopts the image texture's storage (SYGL_SURF_ADOPT) and hands it
+    # back before it is freed (SURF2TEX third word 1): alf made ~18 a second, each a full-size copy in and one out
+    def batch(cmds, outlen=128):
+        b = struct.pack('<%dI' % len(cmds), *cmds)
+        RAM[0:len(b)] = b
+        RAM[out:out + outlen] = b'\xaa' * outlen
+        c.wr('BUF', PHYS); c.wr('LEN', len(b)); c.wr('OUT', PHYS + out); c.wr('OUTLEN', outlen)
+        c.wr('PID', 5); c.wr('FLAGS', 1)
+        c.wr('EXEC', 1)
+        return list(struct.unpack_from('<%dI' % (outlen // 4), RAM, out))
+    red, green = 0xff0000ff, 0xff00ff00
+    px = batch([8, 3, 5, 3, 8 + 32, 0xA000, 1, 8, 4, 0, 4] + [red] * 32 +      # TEX 0xA000 8x4 red
+               [1, 6, 0xA001, 8, 4, 2 | 8] +                                  # SURF 0xA001 8x4 stencil|ADOPT
+               [16, 6, 0xA000, 0, 0, 4])                                      # TEXREAD (the live target)
+    check(px == [red] * 32, 'SYGL_SURF_ADOPT: the target starts with the image\'s pixels (not cleared)')
+    px = batch([8, 3, 5, 10, 9, 0xA001, 0xff00ff00, 1, 3, 1, 2, 2] +           # VG_CLEAR target, 2x2 green at 3,1
+               [12, 5, 0xA001, 0xA000, 1] + [2, 3, 0xA001] +                  # SURF2TEX hand back, SURF_FREE
+               [16, 6, 0xA000, 0, 0, 4])                                      # TEXREAD the texture
+    inside = {(x, y) for x in (3, 4) for y in (1, 2)}
+    want = [green if (i % 8, i // 8) in inside else red for i in range(32)]
+    check(px == want, 'SURF2TEX hand-back: the texture holds what was drawn into the target (%s)' % (
+        'ok' if px == want else ['%08x' % v for v in px[:16]]))
+    px = batch([8, 3, 5, 3, 8 + 32, 0xB000, 1, 8, 4, 0, 4] + [red] * 32 +      # TEX 0xB000 8x4 red
+               [1, 6, 0xB001, 4, 4, 2 | 8] +                                  # SURF 0xB001 4x4: not adoptable
+               [16, 6, 0xB000, 0, 0, 4], 64)                                  # TEXREAD the 4x4 target
+    check(px == [red] * 16, 'SYGL_SURF_ADOPT not possible (another size): the device copies the image in')
+    # bug 2026-11-28 (Pixel 3a): eglChooseConfig took 20-30 ms a call: syvg_egl.cpp attribs() read the attribute list
+    # 4 bytes per guest read, each a memory round trip. Now in page-bounded pieces: one read for a short list, and a
+    # list whose EGL_NONE is the last word before an unreadable page still reads.
+    def egl_kick(fn, args):
+        cmds = [8, 3, 6, 31, 4 + len(args), fn, 1] + list(args)
+        cbuf = struct.pack('<%dI' % len(cmds), *cmds)
+        kva2, cva2, ova2 = 0x00500000, 0x00600000, 0x00700000
+        kick = struct.pack('<5I', cva2, len(cbuf), ova2, 16, 0)
+        return c.req(2, 'KICK', kva2, pre=(('PID', 6), ('FLAGS', 1)), pf=((kva2, kick), (cva2, cbuf)))
+
+    def logged(va):
+        n, off = c.get('WLOG_N'), 0
+        for _ in range(n):
+            a, ln = struct.unpack_from('<2I', c.m, WLOG + off)
+            if a == va:
+                return bytes(c.m[WLOG + off + 8:WLOG + off + 8 + ln])
+            off += 8 + ((ln + 3) & ~3)
+        return None
+    egl_kick(2, [1, 0, 0])                                            # eglInitialize(dpy 1)
+    pairs = [0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3033, 4, 0x3040, 1, 0x3025, 0, 0x3026, 0,
+             0x3032, 0, 0x3031, 0, 0x3027, 0x3038, 0x3029, 0]       # 12 pairs (sizes, surface/renderable type, ...)
+    for where, what in ((0, 'a list at the start of a page'), (4096 - 4 * (len(pairs) + 1), 'EGL_NONE the last word before an unreadable page')):
+        lst = struct.pack('<%dI' % (len(pairs) + 1), *(pairs + [0x3038]))
+        VRAM[where:where + len(lst)] = lst
+        before = dict(CB_COUNT)
+        egl_kick(6, [1, VIRT + where, 0, 0, VIRT + 1024])           # ChooseConfig(dpy, attribs, NULL, 0, num)
+        reads = CB_COUNT.get(1, 0) - before.get(1, 0)
+        num = logged(VIRT + 1024)
+        check(1 <= reads <= 2 and num is not None and len(num) == 4,
+              'eglChooseConfig, %s: %d read callbacks (word by word: 24), configs matched %s' % (
+                  what, reads, struct.unpack('<I', num)[0] if num and len(num) == 4 else num))
+    # the same change for VG outputs (vg2.cpp GuestBuf OutNoRead): an output that is not an image is not read first,
+    # and a call the RI refuses (no context here) writes nothing back: guest memory stays as it was
+    VRAM[2048:2048 + 36] = b'\x5a' * 36
+    before = dict(CB_COUNT)
+    cmds = [8, 3, 6, 30, 5, 23, 1, VIRT + 2048]                       # VG2 vgGetMatrix(m) without a context
+    cbuf = struct.pack('<%dI' % len(cmds), *cmds)
+    kick = struct.pack('<5I', 0x00600000, len(cbuf), 0x00700000, 16, 0)
+    c.req(2, 'KICK', 0x00500000, pre=(('PID', 6), ('FLAGS', 1)), pf=((0x00500000, kick), (0x00600000, cbuf)))
+    check(CB_COUNT.get(1, 0) == before.get(1, 0), 'vgGetMatrix output: no read callback (it is not an input)')
+    check(logged(VIRT + 2048) is None and bytes(VRAM[2048:2084]) == b'\x5a' * 36,
+          'vgGetMatrix refused (no context): the output is not written (no garbage from the unread buffer)')
     c.put('MAGIC', 0)
     try:
         srv.wait(10)

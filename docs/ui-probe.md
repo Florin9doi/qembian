@@ -111,8 +111,8 @@ items. The target is the focused window group's thread unless one is given.
 - **Capabilities:** All-TCB, as CONE. A DLL needs every capability of the process it loads into and
   may link only to DLLs that have all of its own. With All it could not load (CONE lacks TCB), and
   akncapserver died at boot (-46).
-- **No writable static data:** state lives on the stack and heap; `Dll::Tls` comes from our entry stub
-  (`startup.s`, as src/khr).
+- **No writable static data:** state lives on the stack and heap; `Dll::Tls` reads the code segment ID at `_E32Dll`+12
+  (the SDK's edll.lib entry in the GCC build, `startup.s` in the clang one; as src/khr).
 
 ## Line format
 

@@ -1,0 +1,46 @@
+# The N8's modem software ISASW run on its own CPU, started the way its host (Symbian, sisa_wrapper.dll / karap.dll)
+# starts the partner OS on the real phone, where both share one ARM1176 (docs/research/n8-cmt-emulation.md).
+# Run: probe.py --boot map --map tools/cmt/n8-isasw.map (the "start" line sets the entry).
+# Memory comes from a snapshot of the real boot chain (n8-cmt.map run to RAP3NAND's "Start SOS" jump at 0x10900000:
+# ISASW at 0x10480000, DSP0 at 0x10200000, the TOC at 0x101ff000, hw_conf records at 0x1ffff000, PDRAM/MDI set up):
+# tools/cmt/n8snap.sh writes build/n8-cmt/snap/.
+
+include n8-hw.map
+
+load 0x10000000 build/n8-cmt/snap/sdram_10000000.bin
+load 0x11400000 build/n8-cmt/snap/sdram_11400000.bin
+load 0x1fff0000 build/n8-cmt/snap/sdram_1fff0000.bin
+load 0x30000000 build/n8-cmt/snap/sram_30000000.bin
+
+# ISASW's scatter-load table (0xc66e33b0) [V]: 0xcf4 bytes copied to 0xc60f0000, RW data 0x7fa4 bytes at 0xc6807000,
+# zero-init 0xd0288 bytes at 0xc680efa4. 0xc60f0000 is in the peripheral window (VA 0xc6000000 = PA 0x20000000
+# [V: ISASW reads the chip id at VA 0xc6030300]): on-chip RAM there [I]
+ram 0x200f0000 0x00010000 cmt.isram
+
+# The host's page table [I: the layout Symbian's partner-OS support (karap DSpecialMemoryBlock "SOS-ISASW") gives
+# ISASW; its own code uses VA 0xc6000000.. (peripherals), 0xc6300000.. (the image: record at 0xc6300000, entry
+# 0xc6301000 = record +0x148's 0x1000 [V]), 0xc6800000.. (data, stacks)]. Physical memory flat as well.
+section 0xc6000000 0x20000000 0x00300000
+section 0xc6300000 0x10480000 0x00500000
+# the boot ROM at VA 0xc6070000 [V: ISASW calls 0xc607120d = the ROM service 0xfffd120d (hw_conf: "ROM jump table:
+# FFFD1200"); unmapped, it slid through zeroed peripheral space for seconds and its watchdog fired]
+section 0xc6070000 0xfffd0000 0x0002f000
+section 0xc6800000 0x10980000 0x00700000
+# the trace port (XTI), one 4 KB window per channel [V: ISASW FUN_c6352188 writes 0xc7, the format string and the
+# arguments to VA 0xc6f00000 + channel * 0x1000, the N95's XTI message form]: onto the captured stream
+section 0xc6f00000 0x40100000 0x00100000
+section 0x10000000 0x10000000 0x10000000
+section 0x20000000 0x20000000 0x01000000
+section 0x30000000 0x30000000 0x00100000
+section 0x40000000 0x40000000 0x00200000
+section 0x09000000 0x09000000 0x00100000
+section 0x00000000 0x00000000 0x00100000
+
+# the host program (tools/cmt/build-n8host.sh) and its start line: start TTBR ENTRY SP R0 R1 R2 R3: r2 = the hw_conf records [V: bse_pre_init_novirtual(r0, r1, r2 = hw_conf, r3);
+# RAP3NAND enters the system with r2 = 0x1ffff000]; r0 / r1 / r3: the host's (docs/research/n8-sos-dispatcher.md)
+# sp: the top of the data mapping, below the trace window at 0xc6f00000 (bug: 0xc6fffff0 put the stack into the
+# trace port: stack writes in the trace stream)
+load 0x1fd00000 build/n8-cmt/n8host.bin
+start 0x1ff00000 0xc6301000 0xc6effff0 0 0 0x1ffff000 0
+
+include isasw-common.map

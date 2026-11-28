@@ -14,5 +14,13 @@ typedef enum { NGAGE_KPD_NGAGE, NGAGE_KPD_NHL10, NGAGE_KPD_RM51 } NgageKpdLayout
 void ngage_keys_init(MemoryRegion *sys, qemu_irq irq, NgageKpdLayout layout);
 /* CTSI status 2 (0x0C150102): raise bits (bit 4 = Bluetooth module), same interrupt source */
 void ngage_ctsi2_raise(uint16_t bits);
+/* CTSI status 1 (0x0C150100): raise bits (bit 7 = the real NOS's OS timer), the same IRQ line */
+void ngage_ctsi_raise(uint16_t bits);
+/* CTSI enable bits of status group 0..2 (ngage.c, H-nos-ctsi-en) */
+uint16_t ngage_ctsi_enabled(int group);
+/* the UEM register file (ngage.c) */
+uint32_t ngage_cbus_uem(unsigned reg);
+/* nos=real: the 6600 GPIO port's self-test loop-backs (H-nos-selftest), the CTSI software interrupt (H-nos-softirq) */
+void ngage_keys_nos_real(bool on);
 
 #endif

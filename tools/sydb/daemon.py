@@ -5,8 +5,16 @@ One process per session dir (default build/sydb). It starts QEMU through scripts
   serial0  -> stdout, timestamped into SESSION/serial.log (kernel debug port, RDebug)
   serial1  -> SESSION/agent.sock (devagent.exe on the phone, line protocol, see devagent.cpp)
   QMP      -> SESSION/qmp.sock (keys, screenshots, HMP)
+  QMP      -> SESSION/pwr.sock (the daemon's own: power events)
   gdbstub  -> tcp port SESSION/gdb.port (persistent gdb, sydb dbg ...)
 and listens on SESSION/ctl.sock for one JSON object per line: {"op": ..., ...} -> one JSON reply.
+
+Power: a switch-off (the phone's platform POWER register, the fake modem after MTC_POWER_OFF_REQ, the real
+modem's machine ending) leaves QEMU running, stopped in its "shutdown" run state (-action shutdown=pause); the
+daemon sees QEMU's SHUTDOWN event, the session's power becomes "off" (status "power", event power.off) and
+{"op": "power", "sub": "on"} switches the phone on again (the real modem restarted, the machine reset). The window
+(phone.py) shows that state instead of the last picture. A reset the real modem asks for (Restart.exe) is a power
+cycle: off, then on by itself (event power.reset).
 """
 import struct, shutil, base64, hashlib, io, json, os, re, signal, socket, socketserver, subprocess, sys, threading, time, zlib
 
@@ -231,6 +239,9 @@ class Session:
         self.events, self.ev_seq = [], 0
         self.ev_cv = threading.Condition()
         self.state = 'booting'
+        self.power = 'on'              # 'off' after a switch-off (QEMU's SHUTDOWN event), until power_on
+        self.power_lock = threading.Lock()
+        self.modem_real, self.modem_proc, self.modem_args = False, None, []
         self.last_shot_hash = None
         self.qemu = None
         self.log = open(os.path.join(sdir, 'serial.log'), 'w')
@@ -267,7 +278,7 @@ class Session:
             os.unlink(self.ram_path())
         except FileNotFoundError:
             pass
-        for f in ('agent.sock', 'qmp.sock', 'vnc.sock'):   # vnc.sock: left by older sessions
+        for f in ('agent.sock', 'qmp.sock', 'pwr.sock', 'vnc.sock'):   # vnc.sock: left by older sessions
             try:
                 os.unlink(os.path.join(sd, f))
             except FileNotFoundError:
@@ -293,7 +304,10 @@ class Session:
                 '-global', 'syborg-rtc.offset-file=' + os.path.join(dd, 'rtc-offset'),
                 # snapshots may be taken while gdb holds the machine ('debug'), a run state an incoming
                 # machine cannot enter: do not carry the run state; restores start paused (-S)
-                '-global', 'migration.store-global-state=off'] + self.extra
+                '-global', 'migration.store-global-state=off',
+                # a switch-off stops the machine instead of ending QEMU: the session's power state (_power_watch)
+                '-action', 'shutdown=pause',
+                '-qmp', 'unix:%s,server=on,wait=off' % os.path.join(sd, 'pwr.sock')] + self.modem_args + self.extra
         try:                                   # session overrides of the GPU settings (sydb gl set --save)
             for k, v in sorted(json.load(open(os.path.join(sd, 'gl.json'))).items()):
                 cmd += ['-global', 'syborg-gl.%s=%s' % (k, v)]
@@ -313,7 +327,123 @@ class Session:
         self.t0 = time.time()
         threading.Thread(target=self._pump, daemon=True).start()
         self.agent = AgentLink(self, os.path.join(sd, 'agent.sock'))
+        threading.Thread(target=self._power_watch, daemon=True).start()
         self.event('session.start', rom=self.rom, restored=self.restore)
+
+    # ---- power: on, off (QEMU stopped in its shutdown state), on again ----
+    def start_modem(self):
+        """--modem real: (re)start the modem machine (its probe saves its kept memory when it ends). Always from
+        one long-lived thread: the probe dies with the thread that started it (PR_SET_PDEATHSIG is per thread), and
+        a power on runs in a request thread that ends with the request. Bug (2026-11-27): the restarted modem was
+        killed as the "power on" request returned, its link closed and the phone switched off again at once"""
+        self.modem_real = True
+        if not hasattr(self, '_keeper'):
+            import queue
+            self._keeper = queue.Queue()
+
+            def keeper():
+                while True:
+                    fn, box, done = self._keeper.get()
+                    try:
+                        box.append(('ok', fn()))
+                    except BaseException as e:      # SystemExit from start_real_modem included
+                        box.append(('err', e))
+                    done.set()
+            threading.Thread(target=keeper, daemon=True, name='modem-keeper').start()
+        box, done = [], threading.Event()
+        self._keeper.put((lambda: start_real_modem(self.sdir, self.drives), box, done))
+        done.wait()
+        kind, val = box[0]
+        if kind == 'err':
+            raise AgentError('modem machine: %s' % val)
+        self.modem_proc, self.modem_args = val
+
+    def stop_modem(self, timeout=15):
+        p = self.modem_proc
+        if p and p.poll() is None:
+            p.terminate()                  # the probe saves the modem's kept memory, then ends its QEMU
+            try:
+                p.wait(timeout)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+    def _power_watch(self):
+        """QEMU's SHUTDOWN event on the daemon's own QMP monitor: the phone switched itself off"""
+        path = os.path.join(self.sdir, 'pwr.sock')
+        s = None
+        while self.qemu.poll() is None:
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(path)
+                break
+            except OSError:
+                s.close()
+                s = None
+                time.sleep(0.1)
+        if s is None:
+            return
+        f = s.makefile('rw')
+        try:
+            json.loads(f.readline())
+            f.write(json.dumps({'execute': 'qmp_capabilities'}) + '\n')
+            f.flush()
+            for line in f:
+                e = json.loads(line)
+                if e.get('event') == 'SHUTDOWN' and not self.stopping:
+                    self.powered_off(e.get('data', {}).get('reason', ''))
+        except (OSError, ValueError):
+            pass
+
+    def powered_off(self, reason):
+        with self.power_lock:
+            self.power, self.state = 'off', 'off'
+        if getattr(self, 'agent', None):   # its link stays open (QEMU lives on); the agent is gone with the phone
+            self.agent.hello = None
+        self.event('power.off', reason=reason)
+        modem_says = None
+        if self.modem_real:                # the modem machine ends first (it cut the power); its probe says why
+            p = self.modem_proc
+            try:
+                p.wait(15)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                with open(os.path.join(self.sdir, 'modem', 'power.txt')) as f:
+                    modem_says = f.read().strip()
+            except OSError:
+                pass
+        if modem_says == 'reset':          # the modem's reset generate (Restart.exe): the whole phone restarts
+            self.event('power.reset')
+            threading.Thread(target=self.power_on, daemon=True).start()
+
+    def power_on(self):
+        """switch a switched-off phone on: the real modem started again, the machine reset and run"""
+        with self.power_lock:
+            if self.power == 'on':
+                return False
+            if self.modem_real:
+                self.stop_modem()
+                try:
+                    os.unlink(os.path.join(self.sdir, 'modem', 'power.txt'))
+                except FileNotFoundError:
+                    pass
+                self.start_modem()
+            self.qmp('system_reset')       # from "shutdown" to "prelaunch" (QEMU resets in its main loop)
+            for _ in range(100):
+                if self.qmp('query-status')['status'] != 'shutdown':
+                    break
+                time.sleep(0.05)
+            if self.modem_real:            # the phone's link reconnects to the new modem (reconnect-ms)
+                for _ in range(100):
+                    ch = [c for c in self.qmp('query-chardev') if c.get('label') == 'cmt']
+                    if ch and not ch[0].get('filename', '').startswith('disconnected'):
+                        break
+                    time.sleep(0.05)
+            self.qmp('cont')
+            self.power, self.state = 'on', 'booting'
+        self.event('power.on')
+        return True
 
     def _pump(self):
         for raw in self.qemu.stdout:
@@ -361,6 +491,7 @@ class Session:
                 self.qemu.wait(5)
             except subprocess.TimeoutExpired:
                 os.killpg(self.qemu.pid, signal.SIGKILL)
+        self.stop_modem()
         try:
             os.unlink(self.ram_path())
         except FileNotFoundError:
@@ -572,7 +703,14 @@ def handle(sess, req):
                 'qemu_pid': sess.qemu.pid if sess.qemu else None, 'session': sess.sdir,
                 'gdb_port': sess.gdb_port, 'log_lines': sess.log_lines, 'events': sess.ev_seq,
                 'ram': sess.ram_path(), 'rom': os.path.abspath(sess.rom), 'rom_mtime': sess.rom_mtime,
-                'device': DEVICE['_id']}
+                'device': DEVICE['_id'], 'power': sess.power, 'modem': 'real' if sess.modem_real else 'table'}
+    if op == 'power':                     # the phone's power: status, or switch a switched-off phone on
+        sub = req.get('sub', 'status')
+        if sub == 'on':
+            return {'power': 'on', 'switched_on': sess.power_on()}
+        if sub != 'status':
+            raise AgentError("power: status or on (switch off with the phone's own Power key, held)")
+        return {'power': sess.power}
     if op == 'gpu_capture':
         sd = sess.sdir
         dest = os.path.join(sd, 'gpu-captures')
@@ -763,6 +901,8 @@ def handle(sess, req):
         if sub == 'pause':
             sess.qmp('stop')
         elif sub == 'resume':
+            if sess.power == 'off':
+                raise AgentError('the phone is switched off: sydb power on')
             d = getattr(sess, 'dbg', None)
             if d and d.p and d.p.poll() is None and not d.running:
                 # gdb holds the target: resume through it, or it never puts its breakpoints in
@@ -816,11 +956,13 @@ def _die_with_parent():
     ctypes.CDLL(None).prctl(1, signal.SIGKILL)     # PR_SET_PDEATHSIG = 1
 
 
-def start_real_modem(sdir):
+def start_real_modem(sdir, drives):
     """--modem real: the phone's own modem firmware on its emulated modem CPU (profile [modem_cpu], the
     n95-cmt machine run by tools/cmt/probe.py until it powers off), linked to syborg-modem through a unix
     socket in the session. Returns (process, the phone's extra QEMU arguments). Its logs (access.log: every ISI
-    message both ways) are in <session>/modem; the probe and its QEMU die with this daemon."""
+    message both ways) are in <session>/modem; the probe and its QEMU die with this daemon. The modem memory a phone
+    keeps in flash (map "keep" lines: the RAPUYAMA PMM drive) is kept in the phone's drives directory (probe --state),
+    saved when the modem powers off or the session stops."""
     m = devmodel.get(DEVICE, 'modem_cpu.map')
     if not m:
         raise SystemExit('%s has no [modem_cpu] in its profile: only --modem table' % DEVICE['_id'])
@@ -829,8 +971,22 @@ def start_real_modem(sdir):
     sock = os.path.join(sdir, 'cmt.sock')
     if os.path.exists(sock):
         os.unlink(sock)
+    for f in ('access.log', 'probe.log', 'int.log', 'qemu.err'):     # a power cycle: the previous run's logs kept once
+        if os.path.exists(os.path.join(out, f)):
+            os.replace(os.path.join(out, f), os.path.join(out, f + '.prev'))
+    # a PC on USB PhoNet (a flasher's --qemu transport, docs/research/n95-cmt-pc-port.md): devices whose modem
+    # map has the SSI peer (the N95 8GB); others have no PC port yet
+    pc = ['--pc', os.path.join(sdir, 'pc.sock')] if re.search(r'(?m)^ssi ', open(os.path.join(ROOT, m)).read()) else []
+    # [modem_cpu] args: more probe.py arguments (the N8: --cpu arm1176 --boot map ..., its partner-OS host)
+    extra_args = [str(a) for a in (devmodel.get(DEVICE, 'modem_cpu.args') or [])]
+    if os.environ.get('SYBORG_CMT_ICOUNT'):          # the modem machine's -icount options (probe.py --icount)
+        extra_args += ['--icount', os.environ['SYBORG_CMT_ICOUNT']]
+    if os.environ.get('SYBORG_CMT_ARGS'):            # more probe.py arguments, shell words (e.g. --gdb 1240)
+        import shlex
+        extra_args += shlex.split(os.environ['SYBORG_CMT_ARGS'])
     p = subprocess.Popen([sys.executable, os.path.join(ROOT, 'tools', 'cmt', 'probe.py'), '--secs', '0',
-                          '--map', os.path.join(ROOT, m), '--link', sock, '--out', out, '--device', DEVICE['_id']],
+                          '--map', os.path.join(ROOT, m), '--link', sock, '--out', out, '--device', DEVICE['_id'],
+                          '--state', os.path.abspath(drives), *pc, *extra_args],
                          stdout=open(os.path.join(out, 'probe.log'), 'w'), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, cwd=ROOT, preexec_fn=_die_with_parent)
     for _ in range(300):
@@ -839,18 +995,30 @@ def start_real_modem(sdir):
         time.sleep(0.1)
     if not os.path.exists(sock):
         raise SystemExit('the modem machine did not come up, see %s' % os.path.join(out, 'probe.log'))
-    return p, ['-chardev', 'socket,id=cmt,path=%s' % sock, '-global', 'syborg-modem.link=cmt']
+    # reconnect-ms: after a power off the phone's link finds the modem machine started again (Session.power_on)
+    margs = ['-chardev', 'socket,id=cmt,path=%s,reconnect-ms=200' % sock, '-global', 'syborg-modem.link=cmt']
+    if pc:     # a flasher may program the application side too: its flash is modelled in the session (pc-port "Step 6")
+        margs += ['-global', 'syborg-modem.apeflash=%s' % os.path.join(sdir, 'ape-flash.img')]
+        try:
+            sys.path.insert(0, os.path.join(ROOT, 'tools', 'cmt'))
+            import nor
+            rkh, papub = nor.ape_info(DEVICE['_id'])
+            if rkh:
+                margs += ['-global', 'syborg-modem.aperkh=%s' % rkh.hex()]
+            if papub:
+                margs += ['-global', 'syborg-modem.apepapub=%s' % papub.hex()]
+        except Exception as e:                       # no flash file: the update server reports no keys
+            print('no APE key values for the update server: %s' % e, file=sys.stderr)
+    return p, margs
 
 
 def serve(sdir, rom, drives, gui, extra, restore=None, audio='wav', gl='host', owner=None, modem='table'):
     # $SYDB_QEMU_EXTRA: more QEMU arguments (shell words)
     import shlex
     extra = list(extra) + shlex.split(os.environ.get('SYDB_QEMU_EXTRA', ''))
-    modem_proc = None
-    if modem == 'real':
-        modem_proc, margs = start_real_modem(sdir)
-        extra += margs
     sess = Session(sdir, rom, drives, gui, extra, restore, audio, gl)
+    if modem == 'real':
+        sess.start_modem()
     sess.start()
     if owner:                          # sydb phone: the session ends with its window, however that goes
         def owner_watch():
@@ -898,5 +1066,3 @@ def serve(sdir, rom, drives, gui, extra, restore=None, audio='wav', gl='host', o
     signal.signal(signal.SIGTERM, lambda *a: (sess.stop(), os._exit(0)))
     srv.serve_forever()
     sess.stop()
-    if modem_proc and modem_proc.poll() is None:
-        modem_proc.terminate()

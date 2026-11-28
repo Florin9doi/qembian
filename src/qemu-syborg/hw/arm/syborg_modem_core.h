@@ -35,16 +35,20 @@ typedef QEMUTimer SybModemTimer;
 #define MODEM_LINK_RES  8           /* link mode: resources remembered per channel object */
 #define MODEM_HANDLES   64          /* guest channel objects per port (handle 0 unused) */
 #define MODEM_MAX_MSG   2048        /* ISI messages (the guest driver's are <= 256) and packet data frames */
+#define MODEM_LINK_MAX  65535       /* link mode: one message from the modem link (a PC's 0x21 flash blocks run to
+                                       64 KiB); not MODEM_MAX_MSG, which sizes the guest FIFO and its vmstate */
 #define MODEM_FIFO      64
 #define MODEM_SUBS      128
 #define MODEM_LATE      16
+#define MODEM_SERVED    8
 #define MODEM_SMS_HELD  8
 #define MODEM_BUF       0x800
 #define MODEM_WINDOW    0x2000      /* register window per port */
 #define SYBMODEM_ID     0xc51d0020  /* SYBORG_ID_MODEM (syborg.h) */
 
 enum { TX_SEND = 1, TX_SUBSCRIBE = 2, TX_OPEN = 3, TX_CLOSE = 4, TX_DATA = 5,   /* 5: ISA DataSend on a data channel */
-       TX_CAIF = 6 };              /* 6: a CAIF packet from the P1i's bridgedrv (channel number = its unit), syborg_ccpu.c */
+       TX_CAIF = 6,                /* 6: a CAIF packet from the P1i's bridgedrv (channel number = its unit), syborg_ccpu.c */
+       TX_SERVE = 7 };             /* 7: the resources this channel object serves (ISC/ISA open's list, one byte each) */
 enum { RX_DELIVER = 1, RX_LOG = 2, RX_DATA = 3,            /* 3: for the channel's DataReceive */
        RX_CAIF = 4 };              /* 4: a CAIF packet from the fake CCPU for bridgedrv */
 
@@ -72,6 +76,10 @@ typedef struct ModemChannel {
     uint32_t link_key;
     uint8_t link_res[MODEM_LINK_RES];
     uint32_t link_seq[MODEM_LINK_RES];
+    /* the resources the object serves (TX_SERVE; EInfoServer: 0x62): in link mode registered with the modem's
+       name service so the modem can send requests to them */
+    uint32_t served_len;
+    uint8_t served[MODEM_SERVED];
 } ModemChannel;
 
 typedef struct ModemLate {
@@ -107,7 +115,7 @@ typedef struct SybModemHost {
     void (*timer_mod)(void *ctx, SybModemTimer *t, int ms);    /* fire ms milliseconds from now (guest time) */
     void (*timer_del)(void *ctx, SybModemTimer *t);
     void (*guest_error)(void *ctx, const char *text);          /* a malformed guest access (host log) */
-    void (*power)(void *ctx, int what);                        /* 1 switch off, 2 reset */
+    void (*power)(void *ctx, int what);                        /* 1 switch off, 2 reset, 3 flash mode (link) */
     bool (*net_present)(void *ctx);                            /* packet data has a host network */
     void (*net_send)(void *ctx, const uint8_t *frame, size_t len);
     void (*net_flush)(void *ctx);                              /* room again: resend held packets */
@@ -119,6 +127,9 @@ typedef struct SybModemHost {
     /* a real modem behind a link (the n95-cmt machine running the phone's own modem firmware): every ISI
        message the guest sends goes here, complete with its PhoNet header; may be NULL (no link) */
     void (*link_send)(void *ctx, const uint8_t *msg, size_t len);
+    /* link mode, flash mode: the application side's flash as the PC programs it (sybmodem_ape_adl): kind 'E' erase
+       [off, off + len), 'W' write data at off, 'N' a note for the journal (data = text); may be NULL */
+    void (*ape_flash)(void *ctx, char kind, uint64_t off, const uint8_t *data, size_t len);
 } SybModemHost;
 
 typedef struct SyborgModemState {
@@ -156,6 +167,23 @@ typedef struct SyborgModemState {
     uint8_t link_subs[32];          /* resources last subscribed at the modem (PN_COMMGR 10/10), sorted */
     uint32_t link_subs_n;
     uint32_t link_seq;              /* link mode: requests sent (orders ModemChannel.link_seq) */
+    uint32_t link_names_tid;        /* link mode: transaction ids of our name-service requests */
+    /* link mode: the application side's ADL server (PN 0x21) for a PC on USB PhoNet, played here (sybmodem_ape_adl):
+       the update-server upload it received, and flash mode (after REBOOT 21/04 00: Symbian is gone, the modem was
+       warm-reset into its update agent) */
+    uint32_t ape_ups_size, ape_ups_bytes, ape_ups_next, ape_ups_crc;
+    bool flash_mode;
+    /* flash mode: the application side's update server (the PC's BLOCK_ADDR region being written; the values its
+       6F-like 0x84 reports: root key hash and PAPUB ID, from the board config "ape.rkh" / "ape.papub") */
+    uint64_t ape_blk_addr;
+    uint32_t ape_blk_left;
+    uint32_t ape_regions, ape_blocks, ape_bad;
+    bool ape_flash_end;
+    uint8_t ape_rkh[16], ape_papub[20];
+    struct { uint32_t id, attr, start, len; } ape_part[8];      /* the partition table the PC sent (0x10) */
+    uint32_t ape_nparts;
+    uint32_t ape_fail_at;           /* fault injection (board config "ape.fail_data"): refuse this DATA block (1 = the first) */
+    bool ape_rkh_ok, ape_papub_ok;
 } SyborgModemState;
 
 /* set-up: host and config first, then the host creates the timers (late[i].timer with sybmodem_late_fire

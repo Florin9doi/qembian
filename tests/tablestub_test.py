@@ -53,5 +53,21 @@ class TableStub(unittest.TestCase):
         self.assertIn('epocallowdlldata', src('extsoundldd/extsoundldd.mmp'))
 
 
+class CustomFlashList(unittest.TestCase):
+    """Bug 2026-11-25: Custom control 1024 (flash chip entry by index, EInfoServer's einfoflashtypeplugin.dll loops
+    until KErrArgument) answered 0 for every index; the plugin appended 255 subblocks and EInfoServer died with
+    USER 23, so the modem's ADL server never answered a flasher's 6F/01."""
+
+    def test_list_ends_with_kerrargument(self):
+        c = src('custom/custom.cpp')
+        self.assertIn('TABLE_STUB_LDD_HOOKS("Custom", KCtl, EFalse, CustomReq, CustomCtl)', c)
+        self.assertRegex(c, r'KFlashTypeEntry = 1024')
+        self.assertRegex(c, r'return KErrArgument;\s*// end of the list')
+
+    def test_n95_declares_its_flash_entry(self):
+        m = open(os.path.join(ROOT, 'models/nokia-n95-8gb-rm320/model.toml')).read()
+        self.assertIn('config = { flash = "ec00400000000000" }', m)
+
+
 if __name__ == '__main__':
     unittest.main()

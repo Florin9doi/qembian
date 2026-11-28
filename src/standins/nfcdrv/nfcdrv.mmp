@@ -1,0 +1,12 @@
+// nfcdrv.ldd stand-in: the NFC chip's driver (channel "NfcDriver") with a PN544 model, no field (nfcdrv.cpp)
+#include "../../variant.mmh"
+#include <kernel/kern_ext.mmh>
+target			VariantTarget(nfcdrv,ldd)
+linkas			nfcdrv.ldd
+targettype		ldd
+sourcepath		.
+source			nfcdrv.cpp
+noexportlibrary
+vendorid		0x70000001
+capability		all
+epocallowdlldata	// the chip's memory (SChipMem), one per phone

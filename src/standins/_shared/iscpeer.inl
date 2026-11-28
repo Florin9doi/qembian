@@ -64,7 +64,8 @@ const TUint KModemBase = KHwBaseModem + KModemPort * 0x2000;
 const TInt KModemIrq = KModemPort ? EIntModem1 : EIntModem0;
 enum { KMTxChannel = 0x04, KMTxLen = 0x08, KMTxGo = 0x0C, KMRxCount = 0x10, KMRxChannel = 0x14, KMRxLen = 0x18,
 	KMRxKind = 0x1C, KMRxPop = 0x20, KMIntEnable = 0x24, KMTxBuf = 0x1000, KMRxBuf = 0x1800 };
-enum { KMSend = 1, KMSubscribe = 2, KMOpen = 3, KMClose = 4, KMData = 5 };	// TX kinds (5: ISA DataSend)
+enum { KMSend = 1, KMSubscribe = 2, KMOpen = 3, KMClose = 4, KMData = 5,	// TX kinds (5: ISA DataSend)
+	KMServe = 7 };	// 7: the resources the object serves (the open's list): the host registers them with a linked modem
 enum { KMDeliver = 1, KMLog = 2, KMDataDeliver = 3 };				// RX kinds (3: for DataReceive)
 // packet data (ISA DataSend/DataReceive on a DATAPORT channel, the virtual SIM's contexts): IP packets up to
 // KMaxData through the same port buffers (2 KB each way); a small queue per channel, allocated on first use
@@ -430,6 +431,8 @@ TInt DIscPeerChannel::Control(TInt aFn, TAny* a1)
 		if (w[2])
 			Kern::ThreadDesRead(iClient, (TAny*)w[2], res, 0);
 		Log("open, serves resources", res.Ptr(), res.Length());
+		if (res.Length())
+			Forward(KMServe, res.Ptr(), res.Length());	// a linked modem must know where these live
 		if (w[0])
 			{
 			TRequestStatus* s = (TRequestStatus*)w[0];

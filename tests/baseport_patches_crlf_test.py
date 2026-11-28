@@ -74,6 +74,31 @@ class Checkout:
 
 
 class RepoPatches(unittest.TestCase):
+    @unittest.skipUnless(HAVE_PATCH and HAVE_CHECKOUTS, 'GNU patch and pinned checkouts required')
+    def test_clang_patch_preserves_each_line_ending_on_clean_sources(self):
+        normal = next(ps for ps in pe.patch_sets() if ps.pkg == 'sf/os/kernelhwsrv')
+        clang = next(ps for ps in pe.patch_sets(with_clang=True) if ps.pkg == normal.pkg)
+        self.assertEqual(clang.patches[:len(normal.patches)], normal.patches)
+        extra = clang.patches[len(normal.patches):]
+        self.assertTrue(extra, 'clang patches must be checked without enabling them in GCCE builds')
+        for p in extra:
+            self.assertEqual(pe.lint_patch(p, pe.styles_for(clang)), [])
+        with tempfile.TemporaryDirectory(prefix='clang_patch_eol_test.') as tree:
+            pe.clean_tree(clang, tree)
+            for p in clang.patches:
+                before = {}
+                if p in extra:
+                    for fd in pe.parse_patch(pe.read_bytes(p))[1]:
+                        before[fd.path] = pe.read_bytes(os.path.join(tree, fd.path))
+                ok, out = pe.run_patch(tree, pe.read_bytes(p))
+                self.assertTrue(ok, out)
+                if p in extra:
+                    self.assertNotIn('fuzz', out)
+                for path, old in before.items():
+                    new = pe.read_bytes(os.path.join(tree, path))
+                    self.assertEqual([pe.eol_of(l) for l in pe.split_lines(old)],
+                                     [pe.eol_of(l) for l in pe.split_lines(new)], path)
+
     def test_every_patch_has_its_targets_line_endings(self):
         if not HAVE_CHECKOUTS:
             self.skipTest('pinned checkouts missing (scripts/fetch.sh)')

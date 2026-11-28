@@ -4,6 +4,9 @@ Goal: run the modem CPU's own software (RAP3G, ARM1136) instead of ISI reply tab
 own modem firmware implements its ISI services. Background, flash layout and the decision to try it:
 docs/research/modem-firmware-in-flash-files.md. [V] = seen in the code or a run, [I] = inferred.
 
+PC side (2026-11-25): a PC on the phone's USB PhoNet (device 0x10) talks to this modem firmware through the
+`pcport` map line; flasher test bench: docs/research/n95-cmt-pc-port.md.
+
 ## State (2026-11-22; section 10 is the newest)
 
 NOLO -> MCUSW boot to the modem OS; **interrupts and timers** (intc 0x20400000, OS timer 0x20040100 at
@@ -303,7 +306,7 @@ values NOLO sets from its tables, not measurements; our PLLs only report "locked
 | 0x18000000 | SDRAM controller | NOLO FUN_080a1062 | learning |
 | 0x20030300 | chip id: write a selector, read `[3:0]` type (0 "3G", 1 GSM, 2 CDMA, 3 IDO, 4 U, 5 IDO2G, 6 TOR), `[19:8]` version | NOLO FUN_080a194c, MCUSW FUN_f049c8c8 | `val 0x1100` = "RAP3Gv1.10 PA"; MCUSW knows 0x1000, 0x1100, 0x1200, 0x2000, 0x11100, 0x21100, 0x31100; the N95's own value is not known [I] |
 | 0x20032d24/44/84/a4 (+8) | PLLs 0..3: config, control (lock = bit 4) | NOLO FUN_080a11b8 | `orbits` (lock bit set) |
-| 0x20032d14 | reset control (`hw_reset_generate` writes it) | MCUSW FUN_f010523c | learning (a reset does nothing yet) |
+| 0x20032d14 | reset control (`hw_reset_generate` writes it) | MCUSW FUN_f010523c | a non-zero write warm-resets the machine (H-cmt-reset-request; until 2026-11-25 only logged) |
 | 0x20040480 (+0x10) | free-running counter, read after a write of 0 to +0x14 | MCUSW delay calibration FUN_f010aeac, NOLO | `counter 32768` [I: rate] |
 | 0x20031d40/80/c0 | timer channels (enabled by MCUSW after the calibration) | access log | learning |
 | 0x30000000 | internal SRAM: NOLO's data and code copies, boot stacks | NOLO's scatter table, sp | learning (quiet) |
@@ -394,3 +397,43 @@ the OS tick timer (the timer channels at 0x20031d40/80/c0), then the SSI with a 
   MCUSW will look for IMEI, RF tuning and security data there (the `.pm` files of the flash package hold
   part of it).
 - DSP0 is in flash but nothing runs it; the modem DSP (layer 1) will need at least a boot/mailbox stand-in.
+
+## Host CPU: the modem never idles (measured 2026-11-26)
+
+Linked N95 at the Offline idle screen (`sydb start --modem real`, seed): the phone's QEMU uses ~2% of a host core,
+the modem machine 100%, with `-icount shift=2,sleep=off` (probe.py's default) and with `sleep=on` alike
+(`SYBORG_CMT_ICOUNT=shift=2,sleep=on` passes it through sydb). So it is not a QEMU pacing setting: MCUSW's idle
+loop (0xF01792AE: kick 0xD8016F69, then 0xF017922A) only goes on to its sleep path (0xF010C5E4 / 0xF011BD20, IRQs
+off) when the byte 0xD8016F61 is 0, and that byte is a sleep-veto count: 0xF01792E6 decrements it, some driver took
+a veto and never gave it back, so it stays 1 and the loop spins. Next: find who increments it (likely a peripheral we
+answer once and never complete, e.g. a DSP or SSI wake), then make the sleep path halt the CPU until the next
+interrupt (the real chip stops its clock there). With `sleep=off` an idle modem would still race virtual time
+ahead of the phone's real time; `sleep=on` keeps them in step (now the default for a linked modem, below).
+
+Who held the veto, and the fix (2026-11-25; gdb on the modem machine through `SYBORG_CMT_ARGS="--gdb PORT
+--gdb-from-start"`, which passes probe.py arguments through sydb):
+- The counter is 0xD8016F61, taken by 0xF01792D2 and released by 0xF01792E6 (0xF01792FE / 0xF0179312 are the same
+  pair for 0xD8016F60, which only gates deep sleep) [V: code]. In a boot it was taken once, by the accessory
+  server's AV detection (acc_av.c, FUN_f01498da(0) at 0xF014A362) [V: gdb].
+- Root cause: the AV connector's plug detect, GenIO pin 23 (bank 0 level 0x20031d48 bit 23; hw_io.c pin table
+  0xf049f404), read 0 = "inserted" (learning memory) [V: FUN_f014c2da]. At start-up FUN_f014c3ee then sent event 6,
+  the server marked a plug (byte 0xD80135EC) and ran detection (FUN_f014a0b6, states 1 -> 2 -> 3 -> 5 -> 4) with
+  nothing to find; state 4 asked aci_lib.c (the MBUS block 0x20032000, interrupt 0x6e, handler 0xfe001410 in
+  internal RAM) for an ACI presence check and waited for its answer with the veto held. Fix: map `orbits
+  0x20031d48 0x00800000` (an empty jack reads high). The server then never starts detection (FUN_f0148cbc ->
+  FUN_f014a510, which allows sleep), the accessory answer stays 1C 39 "ff 00, 0x00000001", no veto [V].
+- Second bug on the way (model): the ACI command's 200 ms timeout fired 0 ms after its start. hal_timer.c's
+  handler (0xf0109d2c..) chains its software timers by reloading the 9.6 MHz timer with +0x48 only, and our
+  "oneshot" cleared an expiry only on +0x28: the line stayed up and the next timer ran at once. A +0x48 reload now
+  clears it (re-raised when already due). [V]
+- Rejected on the way: Retu 0x16 bit 6 = 1 (accessory input 0x67) and an ACI "no answer" interrupt: both let
+  detection finish and the modem sleep, but the modem then reported an accessory (1C 39 "80 01, 0x10" or
+  "ff 00, 0x08") and the phone asked "Select enhancement:". The plug detect is where an empty jack differs.
+- The halt needs no device work: the light-sleep path FUN_f010c36e(0) ends in FUN_f049be40 (ARM: writes 0 to
+  0xFF600730, then `mcr p15, 0, r0, c7, c0, 4` = wait for interrupt at 0xF049BE7C), and QEMU's ARM1136 halts the
+  vCPU there until an interrupt is pending [V: PC samples at 0xF049BE80].
+- Measured (linked, Offline idle, 30 s windows): modem QEMU 100% -> 0% with `sleep=on`, phone ~3%; phone idle at
+  ~21 s, Menu opens, ISI both ways in modem/access.log. With `sleep=off` the modem still uses a whole core (its
+  virtual clock races over idle periods), the phone works the same. So probe.py now defaults to `shift=2,sleep=on`
+  with `--link` (sydb --modem real) and keeps `shift=2,sleep=off` for stand-alone runs (deterministic, faster;
+  `--icount` / `SYBORG_CMT_ICOUNT` override). Tests: tests/cmt_idle_test.py (boot test with CMT_IDLE_BOOT=1).

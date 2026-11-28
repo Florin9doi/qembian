@@ -1,0 +1,22 @@
+# n95-cmt probe machine running the Nokia N8 (RM-596) modem side: RAPUYAMA's CMT MCU, its loader RAP3NAND
+# ("nloader_92_201034") and the modem software ISASW. Format: src/qemu-syborg/hw/arm/syborg_cmtprobe.c.
+# Notes: docs/research/n8-cmt-emulation.md. [V] = seen in the code or a run, [I] = inferred.
+# Images: tools/cmt/n8img.py (build/n8-cmt/: onenand.img + .spare, ADA.part, RAP3NAND.part).
+# Run: probe.py --boot map --map tools/cmt/n8-cmt.map --entry 0x300003d0
+
+include n8-hw.map
+
+# ADA in SRAM (see the boot chain above)
+load 0x30000000 build/n8-cmt/ADA.part
+
+# the previous stage's stack: RAP3NAND's reset code calls 0x1001952a before it sets its own stacks [V]; the value
+# is ours [I] (its own SVC stack top, 0x30003e00)
+sp 0x30003e00
+
+# The boot ROM's boot information for ADA [stand-in for the boot ROM, which is in no flash file]: ADA
+# (FUN_300004d4) takes the TOC block from a structure at 0x300003e0 (u16 +0x1c = 0x5342, u16 +0x1e = block; else
+# the one at 0x300004e0) and reads the TOC at block << (page shift + pages-per-block shift) [V]. Both addresses
+# are inside ADA's own code as we load it (its reset prologue at 0x300003e0..0x300003ff runs once, first), so
+# where the boot ROM really puts ADA is open [I]. The TOC with the RAP3NAND entry is the SWBL TOC at 0x140000 =
+# block 10 [V: onenand.img]. Written at 1 ms, after the prologue has run.
+pokev 1 0x300003fc 0x000a5342 4

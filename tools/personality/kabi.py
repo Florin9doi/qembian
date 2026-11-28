@@ -17,7 +17,9 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import device as devmodel                       # the device's build dir ($SYBORG_DEVICE / the registry default)
 N95 = devmodel.paths(devmodel.load())['dir']
 DEF = os.path.join(ROOT, 'build', 'epocroot', 'sf', 'os', 'kernelhwsrv', 'kernel', 'eka', 'eabi', 'ekernu.def')
-SYM = os.path.join(ROOT, 'build', 'epocroot', 'epoc32', 'release', 'armv5', 'udeb', '_syborg_ekern.exe.sym')
+# our kernel's symbols: the device's own baseport build (syborgfx for Symbian^3/Belle, ...), not always syborg's
+SYM = os.path.join(ROOT, 'build', 'epocroot', 'epoc32', 'release', 'armv5', 'udeb',
+                   '_%s_ekern.exe.sym' % devmodel.get(devmodel.load(), 'kernel.baseport', 'syborg'))
 BASE = 0x80000000
 
 

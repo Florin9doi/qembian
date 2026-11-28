@@ -18,6 +18,8 @@ void OSAcquireMutex(void);
 void OSReleaseMutex(void);
 }
 
+extern "C" unsigned khr_thread_id(void);	/* gles.c: no exec call per VG call */
+
 extern "C" unsigned int khrVgCall(int aFn, const unsigned int *aArgs, int aCount)
 {
 	OpenVGRI::OSAcquireMutex();
@@ -25,7 +27,7 @@ extern "C" unsigned int khrVgCall(int aFn, const unsigned int *aArgs, int aCount
 	unsigned int *p = OpenVGRI::khrHostOn() ? OpenVGRI::khrHostEmit(SYGL_VG2, 2 + aCount) : NULL;
 	if (p) {
 		p[0] = aFn;
-		p[1] = (unsigned int)RThread().Id();
+		p[1] = khr_thread_id();
 		for (int i = 0; i < aCount; i++)
 			p[2 + i] = aArgs[i];
 		if (OpenVGRI::khrHostFlush(4) == KErrNone)
@@ -61,7 +63,7 @@ extern "C" void khrVgPost(int aFn, const unsigned int *aArgs, int aCount, const 
 	unsigned int *p = OpenVGRI::khrHostOn() ? OpenVGRI::khrHostEmit(SYGL_VG2, 2 + aCount + bytes / 4) : NULL;
 	if (p) {
 		p[0] = aFn;
-		p[1] = (unsigned int)RThread().Id();
+		p[1] = khr_thread_id();
 		for (int i = 0; i < aCount; i++)
 			p[2 + i] = aArgs[i];
 		unsigned int *d = p + 2 + aCount;
@@ -88,7 +90,7 @@ extern "C" const VGubyte *khrVgString(VGStringID aName)
 	unsigned int *p = OpenVGRI::khrHostOn() ? OpenVGRI::khrHostEmit(SYGL_VG2, 3) : NULL;
 	if (p) {
 		p[0] = VG2_FN_vgGetString;
-		p[1] = (unsigned int)RThread().Id();
+		p[1] = khr_thread_id();
 		p[2] = aName;
 		if (OpenVGRI::khrHostFlush(4 + 255) == KErrNone && OpenVGRI::khrHostOutArea()[0] != ~0u) {
 			TInt len = Min((TInt)OpenVGRI::khrHostOutArea()[0], 255);

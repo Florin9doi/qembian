@@ -1,0 +1,93 @@
+# What every RAPUYAMA ISASW (N8, 701, 808) needs from its host and board once started: included by n8-isasw.map and
+# belle-isasw.map after their phone's page table and entry (docs/research/n8-cmt-emulation.md).
+
+# the interrupt controller, at its RAPU address 0x20060000 (VA 0xc6060000): the N95's model, the same layout
+# [V: ISASW's hal_int FUN_c63dac86 / FUN_c63daca2 write a line number to +0x0c (enable) / +0x10 (disable), its
+# critical sections +0x88 / +0x8c, its OS lock +0x88 and end +0x90 = 0]. Device models raise lines by the RAPU
+# numbers ISASW binds with sos slot 0x00; the host program reads them through HOST_IRQ. Bug fixed: at a
+# host-private address ISASW's masking went nowhere, a cancelled hal_timer timeout (line 0x24) still fired and
+# asserted "hal_timer.c 867 func_to_call". nolock: the lock registers do not gate the CPU [V: ISASW's OS leaves
+# its +0x88 lock held across its idle (Symbian masks with the CPU's I bit); gated, the OS timer stopped after one
+# tick]
+intc 0x20060000 nolock
+
+# hw_conf records Symbian adds before starting ISASW (beyond the loader's, and record 0x0b the host writes itself)
+# 0x1a "rampage" config [V: sbif_ramdrive.c FUN_c633b51c asserts "rampage_config != 0" (line 456) without it;
+# +8 a size (sectors = it * 50 / 51200), +0xc the base of the modem's SBIF RAM drive]. Values ours [I]: 2 MB at
+# 0x1e000000 (identity-mapped SDRAM, unused by the boot chain), empty
+hwconf 0x1a 0x200000 0x1e000000
+# The drive holds ISASW's PMM (pmm_file2; on the phone the loader's PMM Loader copies NAND partition 10 there): empty,
+# ISASW formats it with default records at every start, among them the stored modem time, group 8 index 1/2 with
+# type 2 = never set, so the RTC read 19 0A answered time status 2 (invalid) and the 808 asked for date and time at
+# every start. tools/cmt/n8pmm.sh saves a drive this ISASW formatted with the time records set (type 3,
+# tools/cmt/pmmram.py; H-cmt-n8-time); without it the drive starts empty as before.
+# Kept like the phone's NAND keeps it ("keep", probe.py --state): a sydb session loads the phone's own copy
+# (<drives>/modem-pmm.bin) and saves the drive back to it when the modem powers off or the session stops, so what
+# ISASW writes (a time the user set, its other PMM records) survives; the first start of a phone takes n8pmm.sh's
+# file (the seed; --map-dir points it at that phone's)
+keep 0x1e000000 0x200000 modem-pmm.bin build/n8-cmt/snap/pmm_1e000000.bin
+# The time is kept only with the power chip's "RTC kept" marker too [V: 808 ISASW FUN_c622f1c6 reads Gazoo reg 5
+# bits [5:0] = 0x3d ('=') and FUN_c622f074 derives the fingerprint 0x1a5e0 that PMM group 8 index 8 must hold;
+# FUN_c622d86e: with the records but no marker still status 2]: the N95's Retu lines (n95-cmt.map "Modem time
+# kept"; Gazoo has Retu's RTC layout: reg 3 days|seconds, reg 4 hours|minutes, hal_rtc_if.c FUN_c622f120), the RTC
+# running with virtual time
+cbusreg 1 0x05 0x007d
+retortc
+
+# the free-running counter at 0x20033350 as ISASW runs it: 163.84 kHz [V: os_timer.c FUN_c63c12fc turns its ticks
+# into ms as ticks / 32.768 / 5; with 32.768 kHz (the loader's view, ms = ticks * 1000 >> 15) the timer list
+# measured 208 ms for 1.04 s, MTC_WD_TASK's 800 ms check timer came too late and the HI ASIC timer fired first
+# ("MTC:ASIC WD reset is about to happen")]. 4 x the OS timer's 40.96 kHz; who changes the prescaler between
+# the loader and ISASW is [I]. Overrides n8-hw.map's line (the later map line wins).
+counter 0x20033350 163840
+
+# ISI to/from the phone: probe.py --link SOCKET turns "-" into the socket's chardev (sydb --modem real)
+isilink -
+# Symbian's side activates the SOS media first, as DSisaExtension does at start [I: the sender]: router media
+# control (resource 0xD7) id 3 for media 0x15, byte 0 = 2 [V: the SOS media task's FUN_c6352b3e takes media control
+# only as 02 .. .. d7 with byte 10 = 0x15; FUN_c6352ab8 id 3 moves the SOS media state 0 -> 2 (active) and sends what
+# it held]. Without it ISASW keeps every answer (state 0: the config reply to 09 15 05 is only stored)
+isisend raw 02006cd7 0600 0000 0103 1500
+# the phone's messages wait until MTC_STATE_INFO_IND went out [V: before that the router answered the phone's
+# start-up requests with f0 14 (entity not reachable): its servers did not exist yet]; Symbian starts the partner
+# OS early in its own boot, so on the phone they come later [I]
+isihold
+
+# the fake DSP on the MCU-DSP interface, the N95's model (docs/research/n95-cmt-mdi-protocol.md): PDRAM mailboxes
+# at 0x30003800 / 0x30003c00, doorbell / clear at 0x20040284 / 0x20040288 (bits 0..5 = lines 0x12..0x17), DSP
+# buffers at SDRAM + 0x140000 [V: hw_conf "MDI buffer: 764 kB at 10140000", PDRAM 16 kB at 0x30000000]. Running from
+# reset: the loader starts the DSP ("DSP code started"). The doorbell's bits 14/15 are ISASW's own software
+# interrupts 0x20/0x21 (fiqueue: FUN_c66e40d0 writes 0x4000 to +4; the handler clears 0x4000 at +8) [V]
+# Mailboxes at PDRAM 0x30003ce0 (MCU->DSP) / 0x30003df0 (DSP->MCU) [V: ISASW's M2D writer FUN_c63cc53c through the
+# pointers at 0xc682326c / 0xc6823270; the N95's 0x30003800 / 0x30003c00 saw nothing: bug fixed, MTC reset with
+# "Device 0x7c synchronization failed"]
+# Long messages in the N8's entry form (fmt=n8) [V: FUN_c63cb562 asserts "hal_mdi.c 2570" on the N95's flags 0x06]
+dsp running sdram=0x10000000 m2d=0x30003ce0 d2m=0x30003df0 fmt=n8
+
+# the DSP's answers the phone waits for, as the stand-in modem gives them (platform/isi/replies-bb5.txt "F3 30 -> 31")
+# [V: ISASW forwards the phone's F3 30 (MmfAudioServer's DSP control server, Aamm.dll) to the DSP as an inline
+# mailbox entry; unanswered, the linked N8 stayed on its start-up logo]. 58 bytes of zeros: no DSP memory to map
+# [I: the real DSP's values]
+dspreply 0xf3 0x30 0x31 len=58
+# the phone's other DSP control requests, as the stand-in answers them (platform/isi/replies-bb5.txt, the modem
+# stand-in's F3 34 echo in syborg_modem_core.c) [I: the real DSP's values; V: the phone's parsers accept these]:
+# F3 32 -> 33 (playback set-up, sample-rate code checked), F3 34 -> 35 (data written: stream type + position
+# echoed), F3 36 -> 37 (position), 3B/3D/3F/41 (other commands). Without them the start-up tone never played and
+# the linked N8 held at system state 104
+dspreply 0xf3 0x32 0x33 000000020200
+dspreply 0xf3 0x34 0x35 echo=6
+dspreply 0xf3 0x36 0x37 0000000000000000 0200
+dspreply 0xf3 0x3b 0x3c 00000000
+dspreply 0xf3 0x3d 0x3e 00000000
+dspreply 0xf3 0x3f 0x40 0000
+dspreply 0xf3 0x41 0x42 0000
+# the self-test server's DSP test (st_forward_dsp_tests, N8 FUN_c63e3804): ISASW sends the DSP E6 03 {00 01} and waits
+# for message 0x82 ("DSP continue") [V: docs/research/n8-cmt-emulation.md 5c]. The Belle ISASW runs it at start-up on
+# its own: unanswered, the test timed out in a state the server does not expect and asserted (st_data.c 3621)
+dspreply 0xe6 0x03 0x82 0000
+# then the DSP self-test's run (EB 00 {02 ..}) and results get (EB 02): answers are the odd ids, [10] = status, [11] =
+# the number of result sub-blocks [V: N8 st_store_dsp_results FUN_c63e19a6 takes ids 1/3/5/7/9 with those fields].
+# Status 0 = passed, no sub-blocks [I]. Unanswered on the Belle ISASW (its background self-tests run them at start):
+# the DSP 1 timer expired in an unexpected state, assertion st_data.c 1191 / 3621, the modem powered off
+dspreply 0xeb 0x00 0x01 0000
+dspreply 0xeb 0x02 0x03 0000

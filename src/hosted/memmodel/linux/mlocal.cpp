@@ -140,16 +140,74 @@ static void SpaceClose(SLocalSpace* aSpace)
 	}
 
 // aUnits free in the process's allocator, unused by every other process: the first such run
+// the process's largest free run if [aFirst, aFirst + aUnits) were taken
+static TInt LargestFreeIf(SLocalSpace* aSpace, TInt aFirst, TInt aUnits)
+	{
+	TInt best = 0;
+	for (TInt u = 0, run = 0; u < KUnits; ++u)
+		{
+		TBool used = aSpace->iUnits->NotFree(u, 1) || (u >= aFirst && u < aFirst + aUnits);
+		run = used ? 0 : run + 1;
+		best = Max(best, run);
+		}
+	return best;
+	}
+
+// Placement keeps a process able to reserve a large chunk later: a choice that would leave its largest free run under
+// half the window is replaced by one at an edge of a free run (packed against its other chunks or the window's ends).
+// Bug 2026-11-28: the N8 Delight's widgetui got its 544 MB heap and a 34 MB chunk mid-window, its free space split
+// into 175 + 148 + 90 MB, and its 256 MB chunk had no room (OSAllocator -4, state 117, reset), although 834 of the
+// window's 992 MB fit, as on the phone. Only then: placing every chunk at an edge tripled the 808's displacements.
+static const TInt KKeepFree = KUnits / 2;
+
+// an edge position of a free run of the process where aOk(first) holds; -1 if none
+template <class T> static TInt EdgeUnits(SLocalSpace* aSpace, TInt aUnits, T aOk)
+	{
+	for (TInt u = 0; u < KUnits; )
+		{
+		if (aSpace->iUnits->NotFree(u, 1))
+			{
+			++u;
+			continue;
+			}
+		TInt end = u;
+		while (end < KUnits && !aSpace->iUnits->NotFree(end, 1))
+			++end;
+		if (end - u >= aUnits)
+			{
+			if (aOk(u))
+				return u;
+			if (aOk(end - aUnits))
+				return end - aUnits;
+			}
+		u = end;
+		}
+	return -1;
+	}
+
+static TBool UnusedByOthers(TInt aFirst, TInt aUnits)
+	{
+	for (TInt i = aFirst; i < aFirst + aUnits; ++i)
+		if (UnitUse[i])
+			return EFalse;
+	return ETrue;
+	}
+
+// addresses no other process has reserved: the lowest run (first fit), or an edge (see KKeepFree)
 static TInt FindUnits(SLocalSpace* aSpace, TInt aUnits)
 	{
-	for (TInt u = 0, run = 0; u < KUnits; ++u)
+	TInt found = -1;
+	for (TInt u = 0, run = 0; u < KUnits && found < 0; ++u)
 		{
 		TBool ok = !aSpace->iUnits->NotFree(u, 1) && !UnitUse[u];
 		run = ok ? run + 1 : 0;
 		if (run == aUnits)
-			return u - aUnits + 1;
+			found = u - aUnits + 1;
 		}
-	return -1;
+	if (found < 0 || LargestFreeIf(aSpace, found, aUnits) >= KKeepFree)
+		return found;
+	TInt e = EdgeUnits(aSpace, aUnits, [aUnits](TInt f) { return UnusedByOthers(f, aUnits); });
+	return e >= 0 ? e : found;
 	}
 
 // a unit's heat for placement: pages mapped there now, and chunks whose committed range (+ margin) covers it
@@ -196,7 +254,30 @@ static TInt FindSharedUnits(SLocalSpace* aSpace, TInt aUnits)
 				break;
 			}
 		}
-	return best;
+	if (best < 0 || LargestFreeIf(aSpace, best, aUnits) >= KKeepFree)
+		return best;
+	// see KKeepFree: the coolest edge position instead
+	TInt edge = -1;
+	TUint32 edgeCost = 0xffffffffu;
+	EdgeUnits(aSpace, aUnits, [&](TInt f) {
+		TUint32 c = HostedLocalPlacementCost(f, aUnits);
+		if (c < edgeCost) { edgeCost = c; edge = f; }
+		return EFalse; });				// visit every edge
+	return edge >= 0 ? edge : best;
+	}
+
+// tests (kn_efile): a process's free units and its largest free run (placement keeps them equal)
+void HostedLocalFree(DProcess* aProcess, TInt& aFree, TInt& aLargest)
+	{
+	SLocalSpace* s = ((DWin32Process*)aProcess)->iLocalSpace;
+	aFree = aLargest = 0;
+	for (TInt u = 0, run = 0; u < KUnits; ++u)
+		{
+		TBool used = s && s->iUnits->NotFree(u, 1);
+		run = used ? 0 : run + 1;
+		aFree += used ? 0 : 1;
+		aLargest = Max(aLargest, run);
+		}
 	}
 
 // tests (kn_efile): a run of aUnits that neither process has reserved (others may share it), -1 if none

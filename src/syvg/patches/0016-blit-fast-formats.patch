@@ -1,0 +1,107 @@
+qembian: Image::blit converts the common 8-bit-per-channel formats (and 16-bit sources) without the per-pixel
+Color objects and temporary array (the float steps kept, bit-exact); vgImageSubData of a 3x full screen took over a second
+on the Pixel 3a. tests/vg_blit_fast_test.py
+
+--- a/riImage.cpp	2026-11-28 00:17:01.458293916 +0100
++++ b/riImage.cpp	2026-11-28 00:18:40.992360799 +0100
+@@ -723,6 +723,88 @@
+ 	dy = dstsy;
+ }
+ 
++//qembian: integer conversions between the 8-bit-per-channel 32-bit formats (any channel order, with or without
++//alpha, premultiplied or not) and from 16-bit sources (565, 5551, 4444) into them, for Image::blit
++//(vgImageSubData, vgGetImageSubData, vgCopyImage). The float path below costs ~0.6 us a pixel: on the Pixel 3a a
++//full-screen 808 upload at 3x (1080x1920) took over a second and stalled every client of the GL server
++//(2026-11-28, docs/hosted-eka2/pixel-3a-native-plan.md). Results equal the float path's: tests/vg_blit_fast_test.py.
++//Not taken: luminance, linear<->sRGB, other bit depths, dithering. riBlitFastOff (tests) forces the float path.
++int riBlitFastOff = 0;
++unsigned long long riBlitFastPixels = 0, riBlitSlowPixels = 0;
++
++static inline bool riFastDst(const Color::Descriptor& d)
++{
++	return d.bitsPerPixel == 32 && !d.isLuminance() && d.redBits == 8 && d.greenBits == 8 && d.blueBits == 8 &&
++	       (d.alphaBits == 8 || d.alphaBits == 0);
++}
++
++static inline bool riFastSrc(const Color::Descriptor& d)
++{
++	if(d.isLuminance())
++		return false;
++	if(d.bitsPerPixel == 32)
++		return riFastDst(d);
++	return d.bitsPerPixel == 16 && d.redBits && d.greenBits && d.blueBits && d.redBits <= 8 && d.greenBits <= 8 &&
++	       d.blueBits <= 8 && d.alphaBits <= 8;
++}
++
++static bool riBlitFast(Image& dst, const Image& src, int sx, int sy, int dx, int dy, int w, int h,
++                       const Color::Descriptor& dd, const Color::Descriptor& sd, RIuint8* dData, int dStride,
++                       const RIuint8* sData, int sStride)
++{
++	if(riBlitFastOff || !riFastDst(dd) || !riFastSrc(sd) || dd.isNonlinear() != sd.isNonlinear())
++		return false;
++	//the float path's own steps (Color::unpack, convert, pack, with intToColor/colorToInt) without its per-pixel
++	//objects, virtual reads and the temporary array: the same results, bit for bit
++	const bool sPre = sd.isPremultiplied(), dPre = dd.isPremultiplied(), conv = sPre != dPre;
++	const unsigned int rm = (1u << sd.redBits) - 1u, gm = (1u << sd.greenBits) - 1u, bm = (1u << sd.blueBits) - 1u,
++	                   am = sd.alphaBits ? (1u << sd.alphaBits) - 1u : 0u;
++	const bool up = dData == sData && dy > sy;
++	for(int k=0;k<h;k++)
++	{
++		int j = up ? h - 1 - k : k;
++		const RIuint8* sr = sData + (sy + j) * sStride;
++		RIuint32* dr = (RIuint32*)(dData + (dy + j) * dStride) + dx;
++		for(int i=0;i<w;i++)
++		{
++			unsigned int p = sd.bitsPerPixel == 32 ? ((const RIuint32*)sr)[sx + i] : ((const RIuint16*)sr)[sx + i];
++			RIfloat r = intToColor(p >> sd.redShift, rm);
++			RIfloat g = intToColor(p >> sd.greenShift, gm);
++			RIfloat b = intToColor(p >> sd.blueShift, bm);
++			RIfloat a = am ? intToColor(p >> sd.alphaShift, am) : (RIfloat)1.0f;
++			if(sPre)
++			{
++				r = RI_MIN(r, a);
++				g = RI_MIN(g, a);
++				b = RI_MIN(b, a);
++			}
++			if(conv)
++			{
++				if(sPre)
++				{
++					RIfloat ooa = (a != 0.0f) ? 1.0f / a : (RIfloat)0.0f;
++					r *= ooa;
++					g *= ooa;
++					b *= ooa;
++				}
++				if(dPre)
++				{
++					r *= a;
++					g *= a;
++					b *= a;
++				}
++			}
++			unsigned int o = (colorToInt(r, 255) << dd.redShift) | (colorToInt(g, 255) << dd.greenShift) |
++			                 (colorToInt(b, 255) << dd.blueShift);
++			if(dd.alphaBits)
++				o |= colorToInt(a, 255) << dd.alphaShift;
++			dr[i] = o;
++		}
++	}
++	riBlitFastPixels += (unsigned long long)w * h;
++	return true;
++}
++
+ void Image::blit(const Image& src, int sx, int sy, int dx, int dy, int w, int h, bool dither)
+ {
+ 	khrHostSync(this);	//qembian
+@@ -752,6 +834,11 @@
+ 		}
+ 		return;
+ 	}
++	//qembian: the common format pairs in integers (riBlitFast above)
++	if(!dither && riBlitFast(*this, src, src.m_storageOffsetX + sx, src.m_storageOffsetY + sy, m_storageOffsetX + dx,
++	                         m_storageOffsetY + dy, w, h, m_desc, src.m_desc, m_data, m_stride, src.m_data, src.m_stride))
++		return;
++	riBlitSlowPixels += (unsigned long long)w * h;
+ 	//qembian: big areas in strips of rows: the temporary below is 20 bytes per pixel (4.6 MB for
+ 	//360x640), more than a heap may give, and without exceptions a failed new is a crash
+ 	if(w * h > 8192 && !overlaps(&src))

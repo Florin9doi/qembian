@@ -291,6 +291,7 @@ static void kbd_class_init(ObjectClass *oc, const void *data)
  * when the FIFO is nearly full a move replaces the newest queued move of its slot (COALESCED).
  */
 #define PTR_FIFO_MAX 256
+#define PTR_SLOTS 8                 /* fingers: syborg_pointer_touch slots (exyin: pointer number = slot) */
 enum { PTR_DOWN = 1, PTR_UP = 2, PTR_MOVE = 4, PTR_COALESCED = 8, PTR_CANCEL = 16 };
 
 typedef struct SyborgPointerEvent {
@@ -323,7 +324,19 @@ struct SyborgPointerState {
     int32_t dz;
     SyborgPointerEvent fifo[PTR_FIFO_MAX];
     QemuInputHandlerState *hs;
+    /* syborg_pointer_touch (multitouch hosts: the Android app): per finger, as the input path's fields above */
+    uint32_t mt_buttons[PTR_SLOTS];
+    bool mt_have[PTR_SLOTS];
+    SyborgPointerEvent mt_held[PTR_SLOTS];
+    int64_t mt_last[PTR_SLOTS];
+    /* QEMU input-layer multitouch (INPUT_EVENT_KIND_MTT: QMP input-send-event "mtt", UIs with touch): per slot
+       until the sync, then through syborg_pointer_touch */
+    int32_t mtt_x[PTR_SLOTS], mtt_y[PTR_SLOTS];
+    uint8_t mtt_down[PTR_SLOTS], mtt_dirty[PTR_SLOTS], mtt_cancel[PTR_SLOTS];
+    bool mtt_seen;
 };
+
+static SyborgPointerState *ptr_dev;     /* the machine's touch device (syborg_pointer_touch) */
 
 static void ptr_update(SyborgPointerState *s)
 {
@@ -381,6 +394,30 @@ static void ptr_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
             s->pending.buttons &= ~bmap[evt->btn.button];
         }
         break;
+    case INPUT_EVENT_KIND_MTT: {
+        InputMultiTouchEvent *m = &evt->mtt;
+        int sl = (int)m->slot;
+        s->mtt_seen = true;
+        if (sl < 0 || sl >= PTR_SLOTS) {
+            break;
+        }
+        switch (m->type) {
+        case INPUT_MULTI_TOUCH_TYPE_BEGIN: s->mtt_down[sl] = 1; s->mtt_cancel[sl] = 0; break;
+        case INPUT_MULTI_TOUCH_TYPE_END: s->mtt_down[sl] = 0; break;
+        case INPUT_MULTI_TOUCH_TYPE_CANCEL: s->mtt_down[sl] = 0; s->mtt_cancel[sl] = 1; break;
+        case INPUT_MULTI_TOUCH_TYPE_DATA:
+            if (m->axis == INPUT_AXIS_X) {
+                s->mtt_x[sl] = (int32_t)m->value;
+            } else if (m->axis == INPUT_AXIS_Y) {
+                s->mtt_y[sl] = (int32_t)m->value;
+            }
+            break;
+        default:
+            break;
+        }
+        s->mtt_dirty[sl] = 1;
+        break;
+    }
     default:
         break;
     }
@@ -405,7 +442,66 @@ static void ptr_flush_held(SyborgPointerState *s, int64_t now)
 static void ptr_sample(void *opaque)
 {
     SyborgPointerState *s = opaque;
-    ptr_flush_held(s, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL));
+    int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    ptr_flush_held(s, now);
+    for (int i = 0; i < PTR_SLOTS; i++) {
+        if (s->mt_have[i]) {
+            s->mt_have[i] = false;
+            s->mt_held[i].ts = now;
+            ptr_push(s, &s->mt_held[i]);
+            s->mt_last[i] = now;
+        }
+    }
+}
+
+/* Multitouch from a host that knows its fingers (2026-11-28: the Android app; QEMU's input layer has no finger
+   number): one sample of finger `slot` (0 = the first; exyin's pointer number), x/y absolute 0..0x7fff, down,
+   cancel (the host withdrew the gesture: the release is cancelled). Main loop (BQL). Per finger as the input
+   path: DOWN/UP from its own button edges, its moves merged to the panel rate (sample-hz), a press or release
+   never delayed (it first sends the finger's merged move). */
+void syborg_pointer_touch(int slot, int x, int y, int down, int cancel);
+void syborg_pointer_touch(int slot, int x, int y, int down, int cancel)
+{
+    SyborgPointerState *s = ptr_dev;
+    if (!s || slot < 0 || slot >= PTR_SLOTS) {
+        return;
+    }
+    int64_t t = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    uint32_t was = s->mt_buttons[slot] & 1, now = down ? 1 : 0;
+    SyborgPointerEvent e = { .x = (uint32_t)x & 0x7fff, .y = (uint32_t)y & 0x7fff, .buttons = now,
+                             .slot = (uint32_t)slot, .ts = t };
+    e.flags = now && !was ? PTR_DOWN : !now && was ? PTR_UP : PTR_MOVE;
+    if (e.flags == PTR_MOVE && !now) {
+        return;                         /* no finger: nothing to report */
+    }
+    if (e.flags == PTR_UP && cancel) {
+        e.flags |= PTR_CANCEL;
+    }
+    if (e.flags == PTR_MOVE && s->sample_hz) {
+        int64_t period = 1000000 / s->sample_hz;
+        if (!s->mt_have[slot] && t - s->mt_last[slot] >= period) {
+            ptr_push(s, &e);
+            s->mt_last[slot] = t;
+        } else {
+            if (!s->mt_have[slot]) {
+                timer_mod_anticipate(s->sample_timer, s->mt_last[slot] + period);
+            }
+            s->mt_held[slot] = e;
+            s->mt_have[slot] = true;
+            s->coalesced++;
+        }
+    } else {
+        if (s->mt_have[slot]) {         /* the finger's merged move first: the edge happens where it was */
+            s->mt_have[slot] = false;
+            s->mt_held[slot].ts = t;
+            ptr_push(s, &s->mt_held[slot]);
+        }
+        ptr_push(s, &e);
+        if (e.flags == PTR_MOVE) {
+            s->mt_last[slot] = t;
+        }
+    }
+    s->mt_buttons[slot] = now;
 }
 
 /* one entry per sync: a left-button edge is DOWN or UP (both, in order, if a tap fell inside one sync is
@@ -413,6 +509,17 @@ static void ptr_sample(void *opaque)
 static void ptr_sync(DeviceState *dev)
 {
     SyborgPointerState *s = SYBORG_POINTER(dev);
+    if (s->mtt_seen) {                  /* a multitouch report: each changed finger, nothing for the single path */
+        s->mtt_seen = false;
+        for (int i = 0; i < PTR_SLOTS; i++) {
+            if (s->mtt_dirty[i]) {
+                s->mtt_dirty[i] = 0;
+                syborg_pointer_touch(i, s->mtt_x[i], s->mtt_y[i], s->mtt_down[i], s->mtt_cancel[i]);
+                s->mtt_cancel[i] = 0;
+            }
+        }
+        return;
+    }
     SyborgPointerEvent e = s->pending;
     uint32_t was = s->synced_buttons & 1, now = e.buttons & 1;
     int64_t t = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
@@ -447,7 +554,7 @@ static void ptr_sync(DeviceState *dev)
 
 static const QemuInputHandler ptr_handler = {
     .name = "syborg-pointer",
-    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
+    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS | INPUT_EVENT_MASK_MTT,
     .event = ptr_event,
     .sync = ptr_sync,
 };
@@ -466,7 +573,7 @@ static uint64_t ptr_read(void *opaque, hwaddr offset, unsigned size)
     case 7: return s->int_enabled;
     case 8: return s->fifo_size;
     case 9: return 2;
-    case 10: return 3 | 1 << 8;    /* timestamps, typed events; one slot (multitouch: later) */
+    case 10: return 3 | PTR_SLOTS << 8;    /* timestamps, typed events; fingers (syborg_pointer_touch) */
     case 11: return s->cur.slot;
     case 12: return (uint32_t)s->cur.ts;
     case 13: return (uint32_t)(s->cur.ts >> 32);
@@ -521,6 +628,9 @@ static void ptr_realize(DeviceState *dev, Error **errp)
         s->hs = qemu_input_handler_register(dev, &ptr_handler);
     }
     s->sample_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, ptr_sample, s);
+    if (s->input) {
+        ptr_dev = s;
+    }
 }
 
 static const VMStateDescription vmstate_ptr_event = {
@@ -576,6 +686,9 @@ static void ptr_reset(DeviceState *dev)
     s->dz = 0;
     s->have_held = false;
     s->last_move = 0;
+    memset(s->mt_buttons, 0, sizeof(s->mt_buttons));
+    memset(s->mt_have, 0, sizeof(s->mt_have));
+    memset(s->mt_last, 0, sizeof(s->mt_last));
     if (s->sample_timer) {
         timer_del(s->sample_timer);
     }

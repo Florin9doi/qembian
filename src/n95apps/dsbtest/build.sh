@@ -29,17 +29,18 @@ CXXFLAGS=(
 
 echo ">> compile"
 "$GCC-g++" "${CXXFLAGS[@]}" -o "$OBJ/dsbtest.o" "$HERE/dsbtest.cpp"
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/startup.s"
 
 LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 DSOS=(euser ws32 scdv hal scppnwdl drtaeabi dfpaeabi)
 DSOPATHS=(); for d in "${DSOS[@]}"; do DSOPATHS+=("$LIBDIR/$d.dso"); done
 
 echo ">> link"
+# startup: the SDK's own eexe.lib + usrt2_2.lib (RunThread, C++ exception globals, the image's exception
+# descriptor, without which a Leave dies USER-EXEC 3; docs/research/clang-apps.md)
 "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 \
   --default-symver --entry _E32Startup -u _E32Startup \
   -soname "dsbtest{000a0000}[e0001db5].exe" \
-  "$OBJ/startup.o" "$OBJ/dsbtest.o" "${DSOPATHS[@]}" "$LIBGCC" \
+  "$SDK/release/armv5/urel/eexe.lib" "$OBJ/dsbtest.o" "$SDK/release/armv5/urel/usrt2_2.lib" "${DSOPATHS[@]}" "$LIBGCC" \
   -Map "$OBJ/dsbtest.map" -o "$OBJ/dsbtest.elf"
 
 echo ">> elf2e32"

@@ -70,7 +70,7 @@ extracted XIP and ROFS binaries), **[I]** inferred. No decompilation was used.
 | magnetometerldd.ldd | XIP (kernel-side image) | LDD | ekern only | magnetometerpdd.pdd (name convention) [I] | magnetometer_ssy.dll (name 'magnetometer') [V] | omitted (missing_drivers) | runs as-is on our kernel over our PDD [I: ekern-only] |
 | me_drv.ldd | XIP (kernel-side image) | LDD | ekern only | me_drv.pdd (PDD string 'Rapu_Cost5GpsDriver': GPS) [I] | unknown (no user string hit for 'me_drv') [V] | omitted (kernel-side image not used; not declared) | runs as-is over our PDD [I: ekern-only]; GPS receiver; opener unknown, so defer |
 | mobilecrashdriver.ldd | XIP (kernel-side image) | LDD | ekern only | none [V] | unknown (strings 'MINKDA', 'KERN-EXEC'; a stand-in dir src/standins/mobilecrashdriver exists) [I] | omitted (missing_drivers) | could run as-is [I: ekern-only, uses kernel debug agent hooks]; omit |
-| NfcDrv.LDD | XIP (kernel-side image) | LDD | ekern + platform: egpio.dll, i2c0.dll, powerresourcemanager.dll | none: the LDD drives the NFC chip itself (egpio, i2c0, PRM) [V] | unknown ('nfc' too common: 80 hits) [V] | omitted (kernel-side image not used; not declared) | defer: must be rewritten whole over an NFC chip model; no PDD seam [V] |
+| NfcDrv.LDD | XIP (kernel-side image) | LDD | ekern + platform: egpio.dll, i2c0.dll, powerresourcemanager.dll | none: the LDD drives the NFC chip itself (egpio, i2c0, PRM) [V] | nfcdalnative.dll (nfcserver.exe's adaptation) [V 2026-11-28] | stand-in `src/standins/nfcdrv` (2026-11-28) | done: rewritten whole over a PN544 model (`pn544.h`, H-nfc-pn544) |
 | ostbufferwriter.ldd | XIP (kernel-side image) | LDD | ekern + platform: tracecore.dll | none (tracecore) [V] | ostbuffer.dll / tracebuffer.dll (name 'RTraceBuffer') [V] | omitted (kernel-side image not used; not declared) | omit: OST tracing [V] |
 | otgdi.ldd | XIP (kernel-side image) | LDD | ekern + platform: usbhost.dll | none (usbhost) [V] | unknown (no strings) [V] | omitted (missing_drivers) | defer: USB OTG host [V imports] |
 | pipelib.ldd | XIP | LDD | ekern only | none [V] | rpipe.dll [V] | our EPL build in the ROM (same name) [also listed in missing_drivers] | runs: our EPL build (OURS) [V] |
@@ -217,7 +217,7 @@ extracted XIP and ROFS binaries), **[I]** inferred. No decompilation was used.
    otgdi over usbhost) is a second, separate model. Defer.
 7. **A WLAN chip over SPI: wlanldd/wlanpdd.** LDD ekern-only but 165 KB of MAC logic; PDD 395 KB chip
    driver (spi2, wlanhpa) [V]. Too big to mock as a PDD; defer (a user-side stub over syborg-net is cheaper).
-8. **NFC chip: NfcDrv.LDD** drives i2c0/egpio itself, no PDD seam [V]; opener unknown. Defer.
+8. **NFC chip: NfcDrv.LDD** drives i2c0/egpio itself, no PDD seam [V]; opened by nfcdalnative.dll in nfcserver.exe. Done 2026-11-28: stand-in with a PN544 model (docs/hacks.md H-nfc-pn544).
 9. **VideoCore (BCM2763): everything else** (khbridge, khegl, khmonitor, sgdevice, vcdispmanldd, vcfilesys,
    audiopipeldd, camldd + dcam*, cec_access, ddc_accessldd, tv_out, the vc*/dvc* kexts, and the LDDs that
    embed VideoCore clients: d_display, secldd). Strategy `defer` (registry `video-core`); the gcebe
@@ -229,7 +229,7 @@ extracted XIP and ROFS binaries), **[I]** inferred. No decompilation was used.
 Open questions:
 - Kernel ABI: "imports only ekern" is necessary, not sufficient (hctl-bc02-808.md: kernel-internal APIs,
   object layouts). One binding test per LDD (load it on our kernel with an empty PDD) settles it.
-- Openers unknown: me_drv (GPS), NfcDrv, khbridge/khmonitor, usbhubdriver/otgdi, vcfilesys, tcldd,
+- Openers unknown: me_drv (GPS), khbridge/khmonitor, usbhubdriver/otgdi, vcfilesys, tcldd,
   dvfs_interface, mobilecrashdriver, rm_debug.
 - PRM: PowerResourceManager.dll is ekern-only [V]; a PRM stub kext would let PRM-only LDDs
   (aamdaifdriver) bind, but their PSL (power_resources.dll) is platform class [V].

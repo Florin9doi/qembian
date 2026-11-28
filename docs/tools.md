@@ -288,6 +288,21 @@ build/hosted/htest/phone.shm; serial log build/hosted/htest/phone.log); keys as 
 (arrows, Enter = OK, F5/F7 = soft keys, digits); Ctrl+T shows the VM's Linux `top` beside the phone (each Symbian
 thread is a named Linux thread of the one process "symbian"); closing the window stops the VM.
 
+## GL probe: `tools/glprobe/glcap.py`, `glserver --replay`, `src/n95apps/glplay`
+
+An app's GPU work recorded with every byte the host read from its memory, then played again without the app:
+- Record: start QEMU (sydb) or the hosted phone with `SYBORG_GL_JOURNAL=FILE SYBORG_GL_JOURNAL_PAYLOADS=1` (2: also
+  window-surface pixels; `SYBORG_GL_JOURNAL_LIMIT_MB`, default 2048). A sydb session journals to
+  `<session>/gpu-history.bin` already; add the PAYLOADS variable to its environment. ~20 MB/s for re3.
+- `glcap.py stat|frames JOURNAL`: owners, calls, swaps, bytes per frame.
+- `glserver ... --replay JOURNAL [--replay-fps OWNER]`: host-only replay (no phone): the host's share of a frame.
+- `glcap.py cut JOURNAL OUT.glp [--frames N --end K | --full]`: a probe file; `src/n95apps/glplay/build.sh` builds
+  the player. On a phone: `glplay.exe` in `C:\sys\bin`, the file as `C:` or `E:\data\glplay\probe.glp`
+  (optional `args.txt`: `loops N`, `norotate`); the boot hook starts it after the home screen; results as `GLPLAY:`
+  lines in the serial / phone log and `result.txt`. A `--full` file is streamed (fps every 60 frames). Large files:
+  a disk with room (a whole recording is 1-2 GB).
+- Plan and results: docs/hosted-eka2/gl-speedup-plan.md.
+
 ## Interactive runs: `scripts/run-gui.sh`
 
 `INSTANCE=NAME scripts/run-gui.sh` (default: the primary instance of `$SYBORG_DEVICE` / the default
@@ -352,6 +367,49 @@ trap level with `User::MarkCleanupStack()` so cleanup-stack pushes work, but a l
 distinct request through the fake modem core in table mode (the device's table and board config) and reports
 same / differs / missing; `--emit` proposes `reply` lines for constant answers. Serial-number answers are never
 written. Findings and decisions: docs/research/n95-cmt-recorded-isi.md; tests: tests/isirecord_test.py.
+
+### `tools/cmt/pcport.py`: a PC on the emulated N95's USB PhoNet
+
+`python3 tools/cmt/pcport.py send SOCKET HEX...` sends USB PhoNet frames (`1b 00 10 RES ...`, the PC is device
+0x10) to the modem firmware of a `--modem real` session (`<session>/pc.sock`) and prints the answers;
+`replay SOCKET CAPTURE.jsonl [--all --from F --to F --json OUT]` replays a USB capture's PC requests (nokia_flash
+jsonl format) and compares each answer with the real phone's (same / same-msg / differ / missing / extra).
+The owner's flasher has a matching transport (`NOKIA_FLASH_QEMU=SOCKET`). Docs: docs/research/n95-cmt-pc-port.md;
+tests: tests/pcport_test.py.
+
+### `tools/cmt/bb5sign.py`: the N95 modem's signature chain, offline
+
+`python3 tools/cmt/bb5sign.py verify NOR.img [--device ID | --rkh HEX]` checks every software bank of a modem NOR
+image as the boot chain does: KEYS against the OTP root key hash (the profile's `[modem_cpu] root_key_hash`),
+KEYS' self-signature, the NOLO/UPDAPP/DSP0/MCUSW headers and image hashes, PAPUBKEYS (prints the PAPUB ID); exit 0
+when a bank is bootable. Use it on a NOR dumped after a (virtual) flash, or on what a flasher would write. The board
+checks the same rules at boot (map `otp-rkh`). Docs: docs/research/n95-cmt-pc-port.md "Step 5"; tests:
+tests/cmt_probe_test.py (Bb5Chain, BootRomChecks, NorFromC0r).
+
+### `tools/cmt/n8usb.py`: the PC side of the N8's USB flash route
+
+`python3 tools/cmt/n8usb.py SOCK boot` drives the emulated N8 boot ROM (`probe.py --cpu arm1176 --boot map --map
+tools/cmt/n8-usbboot.map --usb SOCK --rkh HEX --secs 0`; build the ROM program first with
+`tools/cmt/build-n8usbrom.sh`): ROM handshake, the secondary boot composed for the phone's root key hash, its ALIVE and
+queries, the flash algorithm loaded and started. Needs Nokia's RAPUv11 .fg files:
+- `--fg-dir`, or N8USB_FG_DIR;
+- Phoenix's copies, rebuilt from the owner's capture: build/evidence/n8-phoenix/fg, made by
+  `tools/cmt/fg_from_capture.py CAPTURE TEMPLATE_DIR OUT`;
+- the default ~/Documents/nokia_tool/Flash is Infinity Best's 2012 copy, which a real N8 does not run.
+
+The module also parses .fg files (`frames`, `second_image`, `alg_frames`) and has `flash` (control-transfer route),
+`check`, `image` and `judge`. The ROM logs "USBROM ..." lines in the probe's access.log. The real flasher is the
+owner's `nokia_flash n8` (bulk mode, as Phoenix). Docs: docs/research/n8-usb-flash.md; tests:
+tests/n8_usbflash_test.py.
+
+### `tools/cmt/flashbench.py`: a whole flash against a `--modem real` session
+
+`python3 tools/cmt/flashbench.py run SESSION [--stop-after FRAME]` replays the RM-320 USB captures (normal mode,
+then phase 2, both processors) against `<session>/pc.sock`, stopping after FRAME if given (a pulled cable);
+`check-ape SESSION/ape-flash.img` compares the application flash model with every region of the capture;
+`regions CAPTURE [--res 21|6f]` lists them. Application-side chain: `tools/cmt/bb5sign.py verify-ape IMG --device
+ID [--extra 0x5140000]`. Docs: docs/research/n95-cmt-pc-port.md "Step 6"/"Step 7"; tests: tests/flashbench_test.py
+(`FLASHBENCH_BOOT=1` for the whole flash on a booted phone).
 
 ### `src/n95apps/isiprobe`: ISI messages to the modem, from the phone
 

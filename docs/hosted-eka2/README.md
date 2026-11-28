@@ -22,6 +22,10 @@ or a cited source, [inferred] = best guess.
 | `nanokernel.md` | the nanokernel's Linux platform layer as built, bugs found, the kernel layer |
 | `tests.md` | every hosted test and what it pins |
 | `future.md` | future designs: speed steps, one host thread, one process per Symbian process, SMP, JIT/AOT |
+| `../symbian-on-your-linux-phone.md` | **run it on your own phone** (postmarketOS): requirements, likely phones, the tested Pixel 3a steps |
+| `pixel-3a.md`, `pixel-3a-native-plan.md`, `pixel-3a-night-2026-11-28.md` | the Pixel 3a: first-run notes, the native-boot plan and its progress log, the GL night |
+| `gl-transport-design.md`, `gl-speedup-plan.md` | the GL channel (one round trip made cheap), then fewer round trips (status table: what was done, measured with the GL probe) |
+| `debugging.md` | ROM code right on QEMU but wrong on hosted: the ABI checklist, probes; SIGILL from CP15 barriers on the Pixel |
 | `chunk-address-space.md` | why the user window fills (one window for every process's chunks), how the real memory models do it, options, the per-process local window plan |
 | `pixel-3a.md` | the first run on a real Pixel 3a: postmarketOS (netboot without installing, or installed), the device bundle, what can go wrong |
 | `debugging.md` | ROM code right on QEMU, wrong on hosted: the 808 SQLite case (user stack alignment), ABI checklist per CPU flavour, probe tools |

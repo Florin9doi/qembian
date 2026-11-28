@@ -520,9 +520,15 @@ static void SetScreenRotation(Backend *b, TInt r)
 	b->rotation = r & 3;
 }
 static TInt UseDirtyRects(Backend *b) { return 0; }
-/* every rotation: the host composition turns the scene onto the panel (SYGL_COMPOSE rotation bits),
-   as the N8's composition hardware does; apps in landscape get a 640x360 screen */
-static TInt SupportsRotation(Backend *b, TInt r) { return r >= 0 && r <= 3; }
+/* the screen rotations the display reports (MDisplayControl resolution flags ERotation{Normal,90,180,270}Supported,
+   bits 0..3) and SupportsRotation answers: the profile's [composition] rotations (build.sh -DGCEBE_ROTATIONS). A
+   real Nokia 603 (Belle FP2) reports 0x1 (ngprobe): its landscape is the window server's virtual rotation, never a
+   screen rotation. Default 0xf: every rotation, the host composition turns the scene onto the panel
+   (SYGL_COMPOSE rotation bits) */
+#ifndef GCEBE_ROTATIONS
+#define GCEBE_ROTATIONS 0xf
+#endif
+static TInt SupportsRotation(Backend *b, TInt r) { return r >= 0 && r <= 3 && (GCEBE_ROTATIONS >> r & 1); }
 
 static void ScreenSize(TSize *out, Backend *b)
 {
@@ -638,7 +644,7 @@ static TInt NumberOfResolutions(Backend *b) { return 1; }
 
 static TInt GetResolutions(Backend *b, void *array)
 {
-	TResolution r = { { b->w, b->h }, { b->twW, b->twH }, 0xfu, 0 };      /* ERotation{Normal,90,180,270}Supported */
+	TResolution r = { { b->w, b->h }, { b->twW, b->twH }, GCEBE_ROTATIONS, 0 };   /* ERotation{Normal,90,180,270}Supported */
 	RArray_Reset(array);
 	return RArray_Append(array, &r);
 }
@@ -657,7 +663,7 @@ static void GetConfiguration(Backend *b, TDisplayConfiguration1 *c)
 
 static TInt SetConfiguration(Backend *b, const TDisplayConfiguration1 *c)
 {
-	if ((c->iDefined & 2) && (c->iRotation < 0 || c->iRotation > 3))
+	if ((c->iDefined & 2) && !SupportsRotation(b, c->iRotation))
 		return KErrArgument;
 	if (c->iDefined & 1) {           /* the one resolution, in either orientation */
 		TInt rw = c->iResolution.w, rh = c->iResolution.h;

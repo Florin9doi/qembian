@@ -8,6 +8,7 @@ machine, without another boot.
 
   ngage_sess.py [-s NAME] start [--catch fatal,pabt,dabt,VA=LABEL] [--debug unimp,guest_errors]
   ngage_sess.py [-s NAME] wait [SECS]        until a catch freezes the machine (prints the summary)
+  ngage_sess.py [-s NAME] cpu [SECS]         host CPU used by the session's QEMU (idle check: ~0% when the guest sleeps)
   ngage_sess.py [-s NAME] status | regs | x VA [N] | objects | stack THREAD | shot FILE.png
   ngage_sess.py [-s NAME] break VA[=LABEL][?EXPR] | del VA | cont | pause | mon 'MONITOR COMMAND'
   ngage_sess.py [-s NAME] dump [DIR]         SDRAM + registers to files (done by itself on a catch)
@@ -121,7 +122,8 @@ class Daemon:
         a, d = self.a, self.d
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
         mach = nr.M['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
-            + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '')
+            + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
+            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.nos == 'real' and a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         cmd = [str(nr.QEMU), '-M', mach, '-bios', a.rom, '-display', 'none',
                '-serial', 'file:%s' % (d / 'serial'),
                '-serial', 'file:%s' % (d / 'serial2'), '-serial', 'file:%s' % (d / 'serial3'),
@@ -202,7 +204,7 @@ class Daemon:
         cond = self.conds.get(regs['pc'])
         if cond and self.state == 'running':
             try:
-                hold = eval(cond, {}, dict(regs))
+                hold = eval(cond.replace('$', ''), {}, dict(regs))     # gdb spelling ($r1) accepted too
             except Exception as e:
                 hold = True
                 self.log('condition %r: %s' % (cond, e))
@@ -225,7 +227,7 @@ class Daemon:
             self.hit['dump'] = str(self.dump(self.d / ('crash-%d' % self.crashes), label))
 
     def trace(self, regs):
-        """VA=~LABEL catches: time, label, thread, r0-r3, lr and the descriptor at r1 (if any)."""
+        """VA=~LABEL catches: time, label, thread, r0-r3, lr, the descriptor at r1 (if any) and 24 bytes at r0."""
         line = '%7.2f %s r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x' % (
             time.time() - self.t0, self.bps[regs['pc']][1:], regs['r0'], regs['r1'], regs['r2'],
             regs['r3'], regs['lr'])
@@ -237,6 +239,10 @@ class Daemon:
                 n = w0 & 0xfff
                 b = self.rsp.mem(regs['r1'] + (4 if w0 >> 28 == 0 else 8), 2 * n)
                 line += ' "%s"' % b.decode('utf-16-le', 'replace')
+        except Exception:
+            pass
+        try:                                                        # the first bytes at r0 (a frame or a struct)
+            line += ' @r0 ' + self.rsp.mem(regs['r0'], 24).hex(' ')
         except Exception:
             pass
         with open(self.d / 'trace.log', 'a') as f:
@@ -433,6 +439,11 @@ def main():
     ap.add_argument('--rom', help="default: the model's ROM.bin")
     ap.add_argument('--ppm', help="default: the model's PPM segments")
     ap.add_argument('--flash', default='', help="the phone's flash file (kept across boots, Q55); default none")
+    ap.add_argument('--nos', default='', choices=['', 'standin', 'real'],
+                    help='DCT4 boards: real = the phone\'s own NOS (descrambled ROM, nos_descramble.py)')
+    ap.add_argument('--dsp', help="nos=real: the DSP stand-in's reply table (default: the model's)")
+    ap.add_argument('--sim', default='', help='nos=real: the SIM card: none (empty slot) or a file of EF contents '
+                    '(default: the test card; H-nos-sim)')
     ap.add_argument('--mmc', default='', help='memory card image (E:), eka1/tools/ngage_card.py; default none')
     ap.add_argument('--isi', help='ISI reply table (Q50); "" = none; default: the model\'s')
     a = ap.parse_args()
@@ -450,6 +461,8 @@ def main():
     a.rom = str(m['rom']) if a.rom is None else a.rom
     a.ppm = str(m['ppm']) if a.ppm is None else a.ppm
     a.isi = (str(m['isi']) if m['isi'].exists() else '') if a.isi is None else a.isi
+    if a.dsp is None:
+        a.dsp = str(m['dsp']) if m.get('dsp') and m['dsp'].exists() else ''
     if a.op == '_daemon':
         dm = Daemon(a)
         try:
@@ -474,7 +487,7 @@ def main():
         args = [sys.executable, __file__, '-s', a.session, '_daemon', '--model', a.model, '--catch', a.catch,
                 '--debug', a.debug, '--dfilter', a.dfilter, '--rom', a.rom, '--ppm', a.ppm, '--isi', a.isi,
                 '--flash', os.path.abspath(a.flash) if a.flash else '',
-                '--mmc', os.path.abspath(a.mmc) if a.mmc else '']
+                '--mmc', os.path.abspath(a.mmc) if a.mmc else '', '--nos', a.nos, '--dsp', a.dsp, '--sim', a.sim]
         subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=open(d / 'daemon.out', 'w'), stderr=subprocess.STDOUT)
         for _ in range(100):
@@ -491,6 +504,18 @@ def main():
         words = struct.unpack('<%dI' % n, read(va, 4 * n))
         for i in range(0, n, 4):
             print('%08x: %s' % (va + 4 * i, ' '.join('%08x' % x for x in words[i:i + 4])))
+        return
+    if a.op == 'cpu':
+        # host CPU the session's QEMU uses over SECS (default 10): 100 = one host core busy; ~0 = the guest idles
+        secs = float(a.args[0]) if a.args else 10.0
+        pid = int((d / 'qemu.pid').read_text())
+
+        def ticks():
+            f = pathlib.Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()
+            return int(f[11]) + int(f[12])
+        t0 = ticks()
+        time.sleep(secs)
+        print('%.0f%% of a host core over %g s' % ((ticks() - t0) * 100.0 / os.sysconf('SC_CLK_TCK') / secs, secs))
         return
     if a.op == 'wait':
         end = time.time() + (float(a.args[0]) if a.args else 300)

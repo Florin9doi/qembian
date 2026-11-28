@@ -1,7 +1,10 @@
 # Running a hosted phone on the Pixel 3a (first time)
 
 A step-by-step for the first run of the hosted EKA2 phone (N95 or 808) on a real Pixel 3a (google-sargo). Written
-2026-11-13, before any run on the device. Steps marked [untested] have not been done by us yet; facts marked
+2026-11-13, before any run on the device. **Since then it runs** (2026-11-27 on): the short, tested recipe is
+[docs/symbian-on-your-linux-phone.md](../symbian-on-your-linux-phone.md) (packages, KMS mode, the service,
+`qembian-mode`); the Pixel's state and history: `pixel-3a-native-plan.md`. This page stays for the details below
+(netboot, what can go wrong). Steps marked [untested] have not been done by us yet; facts marked
 [verified] come from the cited pages or our own runs, [inferred] are expectations. Device facts:
 `cpu-and-device.md`. Design: `src/hosted/README.md`.
 

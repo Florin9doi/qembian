@@ -1,0 +1,14 @@
+# The 701 RM-774 113.010.1506 (also its Delight 1.1 variant: the same core) modem software ISASW on its own CPU (docs/research/n8-cmt-emulation.md 5f): belle-isasw.map plus what is
+# particular to this build. sydb --modem real uses it ([modem_cpu] in the profile).
+include belle-isasw.map
+
+# Their ISASW calls the boot ROM's services (the PA calls, image authentication) through the TrustZone secure monitor:
+# its gate wrapper packs the call as the N8's does (r0 = the handle, r1 -> {function, a1, a2, in, out, 2}) and its only
+# call into the secure gate enters the secure world with SMC #0 for every chip [V: the chip checks before it all lead
+# to the same call]. The probe has no secure world (an undefined-instruction fault): that call goes to the boot-ROM
+# stand-in's non-secure entry instead, the one the N8's ISASW calls (0xfffd120d = VA 0xc607120d): a Thumb
+# `bl 0xc607120c` over the `blx GATE` (identity-mapped physical address, so it holds before and after the MMU is on)
+# (H-cmt-belle-smc)
+# This build: the gate at 0xc628d700 (SMC at 0xc628d8d8), its caller `blx 0xc628d700` at 0xc628dada = PA 0x1050dada [V]
+pokev 1 0x1050dada 0xf5e3 2
+pokev 1 0x1050dadc 0xfb97 2

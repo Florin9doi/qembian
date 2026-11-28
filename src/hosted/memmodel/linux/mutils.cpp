@@ -161,7 +161,10 @@ void MM::Signal()
 	K::CheckFreeMemoryLevel(initial,final,failed);
 	}
 
+extern TBool HostedWsdTraced(DCodeSeg* aSeg);	// mprocess.cpp: WSD_TRACE
 TUint32 HostedWsdMaps, HostedWsdCopied;		// GLSTAT: DLL data switched by mapping, bytes copied
+static volatile TUint32 HostedAsLocal[2];		// AS_SEQ, AS_PID until the GL channel is attached (hgl.cpp)
+volatile TUint32* HostedAsWords = HostedAsLocal;
 
 void MM::DoProcessSwitch(TAny* aAddressSpace)
 // Kernel locked on entry and exit
@@ -174,6 +177,10 @@ void MM::DoProcessSwitch(TAny* aAddressSpace)
 	DWin32Process* proc = (DWin32Process*)aAddressSpace;
 
 	if (proc == K::TheKernelProcess) return;
+	// hosted: the GL server reads the requester's memory directly while this process is in place (syborg_glchan.h
+	// AS_SEQ/AS_PID, a seqlock: odd during the switch). HostedAsWords points into the GL channel once it is attached.
+	volatile TUint32* asw = HostedAsWords;
+	__atomic_store_n(&asw[0], asw[0] + 1, __ATOMIC_SEQ_CST);
 
 	ExeDataSwitch(proc);
 	LocalSwitch(proc);				// hosted: its local chunks displaced by another process's (mlocal.cpp)
@@ -212,12 +219,19 @@ void MM::DoProcessSwitch(TAny* aAddressSpace)
 			memcpy(oldProcData.iBssCopy, (const TAny*)codeSeg->iBssDest, codeSeg->iRealBssSize);
 			}
 		// copy new data in
+		if (HostedWsdTraced(codeSeg))
+			Kern::Printf("WSD switch %C: %O -> %O, live words %08x %08x, incoming %08x %08x", codeSeg, liveProc, proc,
+						 ((TUint32*)codeSeg->iDataDest)[0], codeSeg->iRealDataSize > 0x10 ? ((TUint32*)codeSeg->iDataDest)[4] : 0,
+						 ((TUint32*)procData.iDataCopy)[0],
+						 codeSeg->iRealDataSize > 0x10 ? ((TUint32*)procData.iDataCopy)[4] : 0);
 		HostedWsdCopied += 2 * (codeSeg->iRealDataSize + codeSeg->iRealBssSize);
 		++codeSeg->iWsdSwaps;
 		memcpy((TAny*)codeSeg->iDataDest, procData.iDataCopy, codeSeg->iRealDataSize);
 		memcpy((TAny*)codeSeg->iBssDest, procData.iBssCopy, codeSeg->iRealBssSize);
 		liveProc = proc;
 		}
+	__atomic_store_n(&asw[1], proc->iId, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&asw[0], asw[0] + 1, __ATOMIC_SEQ_CST);	// even: in place
 	}
 
 // ---- hosted: EXE .data/.bss (a fixed run address shared by every EXE) ----
@@ -230,6 +244,21 @@ void MM::DoProcessSwitch(TAny* aAddressSpace)
 static DWin32Process* LiveExeProcess;	// whose data is in the live window
 static TLinAddr LiveExeBase;			// the window (the EXE data run address, 0x00400000)
 static TInt LiveExeMapped;				// bytes mapped read/write there
+static TInt LiveExeShared;				// bytes of the window mapped from a process's own file (0: anonymous)
+volatile TUint32 HostedExeDataMaps;		// switches that mapped instead of copying
+volatile TUint64 HostedExeDataCopied;	// bytes copied by EXE data switches
+
+// large EXE data (re3: megabytes) is mapped from the process's own file at the window, as large DLL data
+// (KWsdMapMin): a switch is one mmap instead of copying the whole area out and in. 2026-11-28: re3 on the
+// Pixel 3a spent 74% of its thread in memcpy; each GL request lets another process run. EXEMAPMIN (hex bytes)
+// overrides the size from which an EXE's data is mapped (tests: 0 maps every EXE's)
+static TInt ExeMapMin()
+	{
+	static TInt min = -1;
+	if (min < 0)
+		min = (TInt)hgetenv_hex("EXEMAPMIN", KWsdMapMin);
+	return min;
+	}
 
 static TBool LiveExeWindow(TLinAddr aBase, TInt aSize)
 	{
@@ -253,9 +282,34 @@ void MM::ExeDataSwitch(DWin32Process* aProcess)
 	if (aProcess->iExeDataFd < 0 || aProcess == LiveExeProcess)
 		return;
 	__NK_ASSERT_ALWAYS(LiveExeWindow(aProcess->iExeDataBase, aProcess->iExeDataSize));
-	if (LiveExeProcess)
+	// the old owner's data: already in its file when the window was mapped from it, else copied back
+	if (LiveExeProcess && !LiveExeShared)
+		{
 		memcpy((TAny*)LiveExeProcess->iExeDataAlias, (const TAny*)LiveExeBase, LiveExeProcess->iExeDataSize);
-	memcpy((TAny*)LiveExeBase, (const TAny*)aProcess->iExeDataAlias, aProcess->iExeDataSize);
+		HostedExeDataCopied += LiveExeProcess->iExeDataSize;
+		}
+	if (aProcess->iExeDataSize >= ExeMapMin())
+		{
+		TAny* m = hmmap((TAny*)LiveExeBase, aProcess->iExeDataSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+		                aProcess->iExeDataFd, 0);
+		__NK_ASSERT_ALWAYS((TLinAddr)m == LiveExeBase);
+		LiveExeShared = Max(LiveExeShared, aProcess->iExeDataSize);	// what must turn anonymous again later
+		++HostedExeDataMaps;
+		}
+	else
+		{
+		if (LiveExeShared)
+			{
+			// a file's pages are still there: anonymous memory again before a copy lands on them (it would
+			// write into that process's data)
+			TAny* m = hmmap((TAny*)LiveExeBase, LiveExeShared, PROT_READ | PROT_WRITE,
+			                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+			__NK_ASSERT_ALWAYS((TLinAddr)m == LiveExeBase);
+			LiveExeShared = 0;
+			}
+		memcpy((TAny*)LiveExeBase, (const TAny*)aProcess->iExeDataAlias, aProcess->iExeDataSize);
+		HostedExeDataCopied += aProcess->iExeDataSize;
+		}
 	++HostedExeDataSwitches;
 	LiveExeProcess = aProcess;
 	}

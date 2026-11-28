@@ -1,0 +1,26 @@
+--- a/target/arm/tcg/translate.c
++++ b/target/arm/tcg/translate.c
+@@ -751,7 +751,22 @@
+ static inline void gen_bx(DisasContext *s, TCGv_i32 var)
+ {
+     s->base.is_jmp = DISAS_JUMP;
+-    tcg_gen_andi_i32(cpu_R[15], var, ~1);
++    if (!arm_dc_feature(s, ARM_FEATURE_V6) && !arm_dc_feature(s, ARM_FEATURE_M)) {
++        /*
++         * qembian: a pre-v6 core fetches ARM code with PC bits [1:0] ignored, so a Thumb "bx pc" at a
++         * halfword address (Rm = 4n + 2) runs the ARM code at 4n: the Nokia 6600 NOS (0x52964416) relies
++         * on it, its "adr r0, label + 1" return assumes the aligned PC. Clear bit 1 when bit 0 selects ARM
++         * (no PC alignment fault, which v5 cores do not have).
++         */
++        TCGv_i32 m = tcg_temp_new_i32();
++
++        tcg_gen_andi_i32(m, var, 1);
++        tcg_gen_shli_i32(m, m, 1);
++        tcg_gen_ori_i32(m, m, ~3);
++        tcg_gen_and_i32(cpu_R[15], var, m);
++    } else {
++        tcg_gen_andi_i32(cpu_R[15], var, ~1);
++    }
+     tcg_gen_andi_i32(var, var, 1);
+     store_cpu_field(var, thumb);
+     s->pc_save = -1;

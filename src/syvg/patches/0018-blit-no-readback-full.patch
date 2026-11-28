@@ -1,0 +1,51 @@
+qembian: Image::blit (vgImageSubData, vgCopyImage, vgGetPixels) skips the host read-back when it overwrites every
+pixel of a root image that is not a live render target. tests/vg_sync_skip_test.py
+
+--- a/riImage.cpp	2026-11-28 00:59:57.737005666 +0100
++++ b/riImage.cpp	2026-11-28 00:59:57.757396084 +0100
+@@ -843,9 +843,29 @@
+ 	return true;
+ }
+ 
++//qembian: an operation that overwrites every pixel of a root image (not a live render target) needs no read-back
++//of its host texture first: vgImageSubData / vgCopyImage / vgGetPixels of a whole image the GPU drew into read
++//2 Mpx back at 3x only to overwrite them (Pixel 3a, 2026-11-28: 6-27 Mpx of read-backs per 5 s). riClearFastOff
++//(tests) keeps the read-back. tests/vg_sync_skip_test.py
++extern int riClearFastOff;
++unsigned long long riSyncSkipped = 0;
++static bool riCoversRoot(Image* img, int sx, int sy, int dx, int dy, int w, int h, int srcW, int srcH)
++{
++	if(riClearFastOff || img->getParent() || img->root()->m_hostLive)
++		return false;
++	computeBlitRegion(sx, sy, dx, dy, w, h, srcW, srcH, img->getWidth(), img->getHeight());
++	return dx == 0 && dy == 0 && w == img->getWidth() && h == img->getHeight();
++}
++
+ void Image::blit(const Image& src, int sx, int sy, int dx, int dy, int w, int h, bool dither)
+ {
+-	khrHostSync(this);	//qembian
++	if(const_cast<Image&>(src).root() != root() && riCoversRoot(this, sx, sy, dx, dy, w, h, src.m_width, src.m_height))
++	{
++		root()->m_hostAhead = false;	//qembian: every pixel is overwritten below
++		riSyncSkipped++;
++	}
++	else
++		khrHostSync(this);	//qembian
+ 	khrHostSync(&src);	//qembian
+ 	touched();	//qembian
+ 	//img=>img: vgCopyImage
+@@ -949,7 +969,13 @@
+ 
+ void Image::blit(const Surface* src, int sx, int sy, int dx, int dy, int w, int h)
+ {
+-	khrHostSync(this);	//qembian
++	if(riCoversRoot(this, sx, sy, dx, dy, w, h, src->getWidth(), src->getHeight()))
++	{
++		root()->m_hostAhead = false;	//qembian: every pixel is overwritten below
++		riSyncSkipped++;
++	}
++	else
++		khrHostSync(this);	//qembian
+ 	touched();	//qembian
+ 	//fb=>img: vgGetPixels
+ 	//fb=>user: vgReadPixels

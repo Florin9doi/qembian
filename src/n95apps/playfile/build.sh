@@ -14,7 +14,6 @@ sed 's#"\.\.\\symcpp\.h"#<symcpp.h>#' "$SDK/include/gcce/gcce.h" > "$OBJ/gcce_fi
 # the SDK's MMF headers include with backslashes and mixed case (<Mmf\Common\MmfBase.h>): compile, link each header
 # the compiler misses under its literal name to the real file (case-insensitive), repeat
 SHIM="$OBJ/bs"; mkdir -p "$SHIM"
-"$GCC-as" -march=armv5t -mfloat-abi=soft -o "$OBJ/startup.o" "$HERE/../devagent/startup.s"
 compile() { "$GCC-g++" -c -march=armv5t -marm -mthumb-interwork -mfloat-abi=soft -O2 -std=gnu++98 \
   -nostdinc -fexceptions -fno-rtti -Wno-return-local-addr -fno-threadsafe-statics -fshort-wchar -fno-strict-aliasing -fno-builtin \
   -Wno-attributes -Wno-narrowing -D__SYMBIAN32__ -D__EPOC32__ -D__MARM__ -D__MARM_ARMV5__ -D__EABI__ -D__GCCE__ \
@@ -37,8 +36,10 @@ done
 LIBS="$OBJ/lib"; rm -rf "$LIBS"; mkdir -p "$LIBS"; ln -s "$LIBDIR"/* "$LIBS/"
 LIBGCC="$("$GCC-g++" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 LINK="playfile{000a0000}[e0001dc6].exe"
+# startup: the SDK's own eexe.lib + usrt2_2.lib (RunThread, C++ exception globals, the image's exception
+# descriptor, without which a Leave dies USER-EXEC 3; docs/research/clang-apps.md)
 "$GCC-ld" --target1-abs --no-undefined -nostdlib -shared -Ttext 0x8000 -Tdata 0x400000 --default-symver \
-  --entry _E32Startup -u _E32Startup -soname "$LINK" "$OBJ/startup.o" "$OBJ/playfile.o" \
+  --entry _E32Startup -u _E32Startup -soname "$LINK" "$SDK/release/armv5/urel/eexe.lib" "$OBJ/playfile.o" "$SDK/release/armv5/urel/usrt2_2.lib" \
   "$LIBDIR/euser.dso" "$LIBDIR/mediaclientaudio.dso" "$LIBDIR/scppnwdl.dso" "$LIBDIR/drtaeabi.dso" "$LIBDIR/dfpaeabi.dso" \
   "$(dirname "$GCC")/../arm-none-symbianelf/lib/libsupc++.a" "$LIBGCC" -o "$OBJ/playfile.elf"
 "$E2E" --elfinput="$OBJ/playfile.elf" --output="$OUT/playfile.exe" --targettype=EXE --linkas="$LINK" \

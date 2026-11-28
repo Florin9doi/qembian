@@ -70,8 +70,11 @@ What works beyond the home screen differs per phone; the reference devices get t
   fake modem (`--modem real`).
 - **Debugging**: `sydb` (also an MCP server): gdb with symbols, IPC tracing, crash catches, snapshots, the
   screen's UI as data, screen and sound recording.
-- **Hosted EKA2** (experimental): the kernel as a Linux process with the phone's code running natively; the
-  N95 8GB and the 808 boot this way.
+- **Hosted EKA2**: the kernel as a Linux process with the phone's code running natively (no emulation); the
+  N95 8GB and the 808 boot this way. On a real phone: a Google Pixel 3a with postmarketOS boots straight into the
+  808's Belle FP2 on its own panel, with multitouch, keys, sound and hardware 3D (re3, the GTA III port, plays at
+  30-60 fps). Do it on your phone: [`docs/symbian-on-your-linux-phone.md`](docs/symbian-on-your-linux-phone.md).
+- **Android app** (`android/`): the 808 full screen on an Android phone, QEMU inside the app.
 
 Per phone, what works and what does not: [`docs/device-matrix.md`](docs/device-matrix.md). Every shortcut taken:
 [`docs/hacks.md`](docs/hacks.md). Plans: [`docs/roadmap.md`](docs/roadmap.md).

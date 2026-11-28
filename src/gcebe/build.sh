@@ -17,6 +17,9 @@ DEVDIR="$("${DPY[@]}" paths dir)"
 pf() { "${DPY[@]}" file "$1"; }    # a profile file: the firmware overlay's, else the model's
 [ "$("${DPY[@]}" get composition.impl)" = gcebe ] || { echo "gcebe: profile has no [composition] impl = \"gcebe\""; exit 1; }
 BASE=$(printf '0x%x' "$("${DPY[@]}" get composition.blob_addr)")
+# [composition] rotations: the screen rotations the display reports (bits 0..3; default 0xf in gcebe.c)
+ROTV="$("${DPY[@]}" get composition.rotations 2>/dev/null || true)"
+ROT=""; [ -n "$ROTV" ] && ROT="-DGCEBE_ROTATIONS=$ROTV"
 OUT="$DEVDIR/gcebe"; GEN="$OUT/gen"; mkdir -p "$GEN"
 # a variant profile (extends) uses its parent's import list unless it has its own
 IMPORTS="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import device as d; p = d.load(sys.argv[2] or None); print(d.device_file(p, d.get(p, "composition.imports")))' "$ROOT/tools" "$DEV")"
@@ -26,7 +29,7 @@ python3 -I "$ROOT/tools/blob_glue.py" imports --list "$IMPORTS" \
   --asm "$GEN/imports.S" --header "$GEN/rom_imports.h"
 "$GCC-gcc" -c -march=armv5t -marm -mfloat-abi=soft -O2 -std=gnu11 -ffreestanding -fno-builtin -fno-common \
   -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections \
-  -Wall -Wextra -Wno-unused-parameter -I"$OUT" -o "$GEN/gcebe.o" "$HERE/gcebe.c"
+  -Wall -Wextra -Wno-unused-parameter -I"$OUT" $ROT -o "$GEN/gcebe.o" "$HERE/gcebe.c"
 "$GCC-as" -march=armv5t -o "$GEN/imports.o" "$GEN/imports.S"
 LIBGCC="$("$GCC-gcc" -march=armv5t -mfloat-abi=soft -print-libgcc-file-name)"
 "$GCC-ld" -nostdlib --no-undefined -T "$HERE/gcebe.ld" --defsym GCEBE_BASE=$BASE --gc-sections \

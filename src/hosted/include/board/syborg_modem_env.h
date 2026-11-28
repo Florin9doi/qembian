@@ -10,6 +10,7 @@
 extern "C" {
 #endif
 void *memcpy(void *d, const void *s, size_t n);
+void *memmove(void *d, const void *s, size_t n);   /* src/hosted/rt/hrt.c; used since 9321681 (bug 2026-11-27: hosted build broke) */
 void *memset(void *d, int c, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);

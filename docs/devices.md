@@ -146,7 +146,10 @@ ARMv6K phones such as the N8, with `kernel.baseport = "syborgfx"` (flexible memo
   mouse = finger in `sydb phone`);
   `caps_words` (size in words of the caps block the phone's DisplayDriver client reads: 28 on the
   N95, 27 on the 5730), `panel_rows`. `caps_words`, `native_orientation`, `line_pitch` and
-  `panel_rows` reach the `d_display` stand-in through the board config (`disp_*` keys).
+  `panel_rows` reach the `d_display` stand-in through the board config (`disp_*` keys);
+  `twips = [w, h]`: the phone's HAL DisplayX/YTwips at rotation 0 (from a real phone, e.g. ngprobe), sent as
+  `lcd.twips_w/_h` to our LCD HAL (src/standins/lcd, baseport patch 0029) and on to the composition backend's
+  display control; without it HAL reports the Syborg default 9638x7370.
 - `timing`: `fast_counter_hz`, `nanokernel_tick_us`, `rtc`.
 - `audio`: `device`, `host_default`, `dsp` (which stand-in feeds the device).
 - `gl`: `device`, `backend` default.
@@ -220,7 +223,9 @@ strings read from the device's own driver DLLs. `[gl.host]`: host GPU settings (
 **`[composition]`** (Symbian^3 GCE): `impl` (`gcebe`: our composition backend blob, src/gcebe),
 `blob_addr` (where the blob sits in the ROM: freed kernel-side space), `imports` (ROM exports it calls,
 resolved against the firmware's symbol index), `patches` (generated: the rebind of gce.dll's import),
-`rebind` (`module:ordinal=symbol@importer`). Read by tools/device.py build and src/gcebe/build.sh.
+`rebind` (`module:ordinal=symbol@importer`), `rotations` (the screen rotations the display control
+reports, bits 0..3 = 0/90/180/270; default 0xf; a real Belle FP2 phone reports 0x1). Read by tools/device.py build and
+src/gcebe/build.sh.
 
 **`[milestones]`** `idle`: the serial-log pattern sydb waits for (the firmware's own start-up line).
 No timing expectations: boot time depends on the host (the smoke test takes `--budget`). **`[props]`** P&S keys tools read.
@@ -408,7 +413,10 @@ guards), `tools/personality/kabi.py` (vtable check) and `scodeseg.cpp` loader-st
 personalities/sym92/
   personality.toml     os_version, memory model, which shims, loader struct deltas, guard policy
   exec.map             9.2 exec numbering -> our handlers (today personalities/sym92/exec.map)
-  kabi.toml            driver-facing classes to compare + known slot deltas (today in kabi92.py)
+  kabi.toml            driver_abi ("9.2" or "symbian3": the kernel driver ABI the phones' own drivers were
+                       built for; tools/device.py build compiles the device's baseport kernel and every
+                       kernel-side binary with it via baseport/<bp>/kabi.mmh, kernelhwsrv patch 0028; devices
+                       sharing a baseport must agree) + driver-facing classes to compare + known slot deltas
   patches/             kernel patches that implement it (today 0001, 0005, 0008, 0009)
   README.md            evidence: how the map was derived (swi_map + EKA2L1 cross-check), status
 ```

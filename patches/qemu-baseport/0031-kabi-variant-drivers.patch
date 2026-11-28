@@ -1,0 +1,69 @@
+Build the drivers whose class layout follows the kernel driver ABI per variant
+
+ELOCD, ECOMM, PIPELIB, ESOUNDSC, RM_DEBUG and EXSTART depend on the kernel object layout; built once into
+the shared armv5 release directory they carried one layout for every baseport. With the layout chosen per
+personality (kernelhwsrv patch 0028: 9.2 for Symbian 9.x baseports, EPL for syborgfx's Symbian^3 / Belle phones),
+each variant builds its own copy (_<variant>_elocd.ldd ..., the *_variant.mmp files) and its ROM takes that one.
+EXSTART (it calls DProcess virtuals) too; KDEBUG calls only DObject::Close (slot 2 in both layouts) and stays shared.
+
+--- a/baseport/syborg/bld.inf	2026-11-26 15:32:14.921454944 +0100
++++ b/baseport/syborg/bld.inf	2026-11-26 15:48:08.590090369 +0100
+@@ -50,6 +50,14 @@
+ ../../../../os/kernelhwsrv/kernel/eka/drivers/medint/medint
+ ../../../../os/kernelhwsrv/userlibandfileserver/fileserver/etshell/eshell
+ ../../../../os/kernelhwsrv/kernel/eka/drivers/trace/btracex
++// qembian (kernelhwsrv patch 0028): every kernel-side binary of our kernel image is built per variant, so it has
++// the kernel driver ABI of the personalities this variant serves (kabi.mmh)
++../../../../os/kernelhwsrv/kernel/eka/drivers/locmedia/elocd_variant
++../../../../os/kernelhwsrv/kernel/eka/drivers/ecomm/ecomm_variant
++../../../../os/kernelhwsrv/kernel/eka/drivers/pipe/pipe_variant
++../../../../os/kernelhwsrv/kernel/eka/drivers/soundsc/soundsc_variant
++../../../../os/kernelhwsrv/kernel/eka/drivers/debug/group/rm_debug_kerneldriver_variant
++../../../../os/kernelhwsrv/kernel/eka/kernel/exstart_variant
+ ../../../../os/kernelhwsrv/kernel/eka/euser/variant_euser
+ 
+ // SYBORG components
+--- a/baseport/syborg/rom/kernel.iby	2026-11-26 15:32:14.922236348 +0100
++++ b/baseport/syborg/rom/kernel.iby	2026-11-26 15:48:08.591090408 +0100
+@@ -35,19 +35,19 @@
+ 
+ extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_LCD.DLL		\sys\bin\LCD.DLL
+ device[VARID]=		\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_ESERIAL.PDD    	\sys\bin\EUART1.PDD
+-extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\ELOCD.LDD				\sys\bin\ELOCD.LDD
++extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_ELOCD.LDD				\sys\bin\ELOCD.LDD
+ 
+ extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_EPOINTER.DLL		\sys\bin\EPOINTER.DLL
+ 
+-device[VARID]=		\epoc32\release\##KMAIN##\##BUILD##\ECOMM.LDD				\sys\bin\ECOMM.LDD
+-extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\EXSTART.DLL				\sys\bin\EXSTART.DLL
++device[VARID]=		\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_ECOMM.LDD				\sys\bin\ECOMM.LDD
++extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_EXSTART.DLL				\sys\bin\EXSTART.DLL
+ 
+ extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_EKEYB.DLL		\sys\bin\EKEYB.DLL
+ 
+ file[VARID]=		\epoc32\release\##MAIN##\##BUILD##\_##VARIANT##_EKDATA.DLL		\sys\bin\EKDATA.DLL
+ 
+ // Kernel pipe
+-device[VARID]=      	\epoc32\release\##KMAIN##\##BUILD##\PIPELIB.LDD 		        \sys\bin\PIPELIB.LDD
++device[VARID]=      	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_PIPELIB.LDD 		        \sys\bin\PIPELIB.LDD
+ 
+ // Host Filesystem
+ extension[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_svphostfsdriver.ldd	\sys\bin\svphostfsdriver.ldd
+@@ -82,5 +82,5 @@
+ //device[VARID]=	\epoc32\release\##KMAIN##\##BUILD##\D_DEBUG.LDD					\sys\bin\D_DEBUG.LDD
+ 
+ device[VARID]	= \epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_soundsc.pdd	    \sys\bin\soundsc.pdd
+-device[VARID]	= \epoc32\release\##KMAIN##\##BUILD##\esoundsc.ldd				            \sys\bin\esoundsc.ldd
++device[VARID]	= \epoc32\release\##KMAIN##\##BUILD##\_##VARIANT##_esoundsc.ldd				            \sys\bin\esoundsc.ldd
+ 
+--- a/baseport/syborg/rom/base_syborg.iby	2026-11-26 15:32:30.885765494 +0100
++++ b/baseport/syborg/rom/base_syborg.iby	2026-11-26 15:48:08.592089537 +0100
+@@ -145,7 +145,7 @@
+ 
+ 
+ device[VARID]	=KERNEL_DIR\DEBUG_DIR\_PLATFORM_NAME_soundsc.pdd	    \sys\bin\soundsc.pdd
+-device[VARID]	=KERNEL_DIR\DEBUG_DIR\esoundsc.ldd				            \sys\bin\esoundsc.ldd
++device[VARID]	=KERNEL_DIR\DEBUG_DIR\_##VARIANT##_esoundsc.ldd				            \sys\bin\esoundsc.ldd
+ 
+ //add sampling profiler
+ file= KERNEL_DIR\DEBUG_DIR\profiler.exe		\sys\bin\profiler.exe

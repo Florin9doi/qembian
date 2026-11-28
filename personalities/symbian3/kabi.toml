@@ -1,0 +1,7 @@
+# Driver-facing kernel ABI of personality symbian3 (tools/personality/kabi.py, check.py).
+schema = 1
+# Kernel driver ABI (driver-facing class layout) this personality's phones were built for: [V] the N8 ekern (011.012..111.040): DObject 8 slots, SendMsg before HandleMsg (tools/personality/kabi.py, 2026-11-26).
+# tools/device.py build compiles the kernel and every kernel-side binary with it (baseport kabi.mmh,
+# kernelhwsrv patch 0028); devices sharing a baseport must agree.
+driver_abi = "symbian3"
+classes = ["DObject", "DLogicalDevice", "DPhysicalDevice", "DLogicalChannelBase", "DLogicalChannel", "DPowerHandler"]

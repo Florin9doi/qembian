@@ -37,12 +37,21 @@ void Dll::FreeTls()
 	UserSvr::DllFreeTls((TInt)&_E32Dll);
 }
 
+extern "C" unsigned khr_thread_id(void);
+extern "C" int khr_atomic_add(volatile int* aP, int aDelta);
+
 namespace OpenVGRI
 {
 
-/* one process-wide mutex for the RI's API functions (they are not thread safe) */
-static RMutex gMutex;
+/* one process-wide lock for the RI's API functions (they are not thread safe) and every forwarded GL/VG call.
+   A recursive benaphore: a count changed with ldrex/strex (khr_atomic_add, gles.c) and a semaphore only a
+   contended acquire waits on. 2026-11-28: it was an RMutex, whose Wait and Signal are exec calls: two kernel
+   entries per GL call (~300,000 a second for re3's frames on the hosted Pixel) */
+static RSemaphore gSem;
 static TInt gMutexState;         /* 0 none, 1 created */
+static volatile int gLockCount;  /* threads holding or waiting */
+static volatile unsigned gOwner; /* khr_thread_id of the holder, 0: none */
+static TInt gDepth;              /* the holder's nesting */
 
 void *OSGetCurrentThreadID(void)
 {
@@ -51,16 +60,28 @@ void *OSGetCurrentThreadID(void)
 
 void OSAcquireMutex(void)
 {
-	if (!gMutexState && gMutex.CreateLocal() == KErrNone)
+	if (!gMutexState && gSem.CreateLocal(0) == KErrNone)
 		gMutexState = 1;
-	if (gMutexState)
-		gMutex.Wait();
+	if (!gMutexState)
+		return;
+	unsigned me = khr_thread_id();
+	if (gOwner == me) {
+		++gDepth;
+		return;
+	}
+	if (khr_atomic_add(&gLockCount, 1) > 1)
+		gSem.Wait();                /* held by another thread: it signals at its release */
+	gOwner = me;
+	gDepth = 1;
 }
 
 void OSReleaseMutex(void)
 {
-	if (gMutexState)
-		gMutex.Signal();
+	if (!gMutexState || --gDepth > 0)
+		return;
+	gOwner = 0;
+	if (khr_atomic_add(&gLockCount, -1) > 0)
+		gSem.Signal();              /* a waiter */
 }
 
 void OSDeinitMutex(void)
@@ -253,7 +274,7 @@ void OSGetWindowSize(const void *context, int &width, int &height)
 }	/* namespace OpenVGRI */
 
 /* ---- guest services under the forwarders (gles.c): the calling thread, memory a call hands to the app */
-extern "C" unsigned khr_thread_id(void) { return (unsigned)RThread().Id(); }
+extern "C" unsigned khr_thread_id_exec(void) { return (unsigned)RThread().Id(); }	/* gles.c caches it */
 extern "C" void* khr_alloc(int aBytes) { return User::Alloc(aBytes); }
 extern "C" void khr_free(void* aPtr) { User::Free(aPtr); }
 /* large blocks (a mapped buffer): a chunk of their own, not the app's heap; its handle before the data */

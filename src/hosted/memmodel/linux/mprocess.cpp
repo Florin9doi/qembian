@@ -245,6 +245,26 @@ static void DllDataFree(DWin32CodeSeg* aSeg, SProcessDllDataBlock& aData)
 	aData.iFd = -1;
 	}
 
+// hosted debug switch: htest --env WSD_TRACE=name logs one DLL's static data (attach per process, each process
+// switch that swaps it, the first data words) - "WSD" lines. Written 2026-11-28 for the 808's dscstore.dll, whose
+// query length (data +0x10) was 0 in sysstatemgr on hosted only (USER 11)
+TBool HostedWsdTraced(DCodeSeg* aSeg)
+	{
+	static const char* want = (const char*)-1;
+	if (want == (const char*)-1)
+		want = hgetenv("WSD_TRACE");
+	if (!want || !aSeg)
+		return EFalse;
+	TBuf8<32> w, name;
+	for (const char* p = want; *p && w.Length() < w.MaxLength(); ++p)
+		w.Append(*p >= 'A' && *p <= 'Z' ? *p + 32 : *p);
+	name.Copy(aSeg->iRootName.Left(32));
+	for (TInt i = 0; i < name.Length(); ++i)
+		if (name[i] >= 'A' && name[i] <= 'Z')
+			name[i] = (TUint8)(name[i] + 32);
+	return name.Find(w) >= 0;
+	}
+
 TInt DWin32Process::MapCodeSeg(DCodeSeg* aSeg)
 	{
 	
@@ -280,6 +300,10 @@ TInt DWin32Process::MapCodeSeg(DCodeSeg* aSeg)
 
 	memcpy(data.iDataCopy, seg->iDataCopy, seg->iRealDataSize);	// start with init data
 	memclr(data.iBssCopy, seg->iRealBssSize);					// initialized to zeros
+	if (HostedWsdTraced(aSeg))
+		Kern::Printf("WSD map %C into %O by %O: live %O, current %O, at %08x data %d bss %d fd %d", aSeg, this,
+					 &Kern::CurrentThread(), seg->iLiveProcess, TheCurrentThread->iOwningProcess, seg->iDataDest,
+					 seg->iRealDataSize, seg->iRealBssSize, data.iFd);
 
 	NKern::Lock();
 	count = iDllData.Count();
@@ -310,6 +334,8 @@ void DWin32Process::UnmapCodeSeg(DCodeSeg* aSeg)
 		
 	SProcessDllDataBlock data;
 	data.iCodeSeg = seg;
+	if (HostedWsdTraced(aSeg))
+		Kern::Printf("WSD unmap %C from %O: live %O", aSeg, this, seg->iLiveProcess);
 	NKern::Lock();
 	if (seg->iLiveProcess == this)
 		seg->iLiveProcess = NULL;

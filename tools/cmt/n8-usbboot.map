@@ -1,0 +1,9 @@
+# n95-cmt probe machine as the Nokia N8 (RM-596) in its boot ROM's USB flash mode: the PC loads Nokia's secondary
+# boot and flash algorithm over USB (docs/research/n8-usb-flash.md). Format: src/qemu-syborg/hw/arm/syborg_cmtprobe.c.
+# The hardware is the N8's as far as known (n8-hw.map: SDRAM, SRAM, ASIC id, OneNAND with the flash files' image).
+# The boot ROM program and its USB endpoint come from probe.py --usb SOCKET (map line "usbrom", appended after
+# this file, so its ROM table replaces n8-hw.map's plain 0xfffd1209/0xfffd120d stubs).
+# Run: probe.py --cpu arm1176 --boot map --map tools/cmt/n8-usbboot.map --usb SOCK --rkh 916f7521...  --secs 0
+# then tools/cmt/n8usb.py SOCK ...
+
+include n8-hw.map

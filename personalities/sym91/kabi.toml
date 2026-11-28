@@ -1,0 +1,7 @@
+# Driver-facing kernel ABI of personality sym91 (tools/personality/kabi.py, check.py).
+schema = 1
+# Kernel driver ABI (driver-facing class layout) this personality's phones were built for: [I] Symbian 9.1 predates 9.2's driver classes; not measured.
+# tools/device.py build compiles the kernel and every kernel-side binary with it (baseport kabi.mmh,
+# kernelhwsrv patch 0028); devices sharing a baseport must agree.
+driver_abi = "9.2"
+classes = ["DObject", "DLogicalDevice", "DPhysicalDevice", "DLogicalChannelBase", "DLogicalChannel", "DPowerHandler"]

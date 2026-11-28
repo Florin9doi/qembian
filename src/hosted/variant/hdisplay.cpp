@@ -10,7 +10,10 @@
 //         (entry: bit 31 pressed, bits 0..15 the key code)
 //   0x080 diagnosis requests (host bumps: kn_efile PhoneDiag lists who waits on whom)
 //   0x400 pointer ring (touch phones): 0x400 head (host writes)  0x404 tail (guest writes)  0x408 + 8 * i: 64
-//         entries {x | y << 16 (absolute 0..32767 over the screen), buttons (bit 0: the finger is down)}
+//         entries {x | y << 16 (absolute 0..32767 over the screen), bit 0: the finger is down, bits 8-11: its
+//         slot (multitouch; 0 from single-touch writers), bit 16: cancelled (ended without a release: a palm)}
+//   0x0C0..0x0D0 (KMS mode, written by the GL server: glserver.c kms_count): 0xC0 pictures presented, 0xC4 page
+//         flips, 0xC8 late flip events; 0xCC screenshot request (tools bump it), 0xD0 the request done
 //   0x1000 pixels, XRGB8888, height rows of pitch bytes
 
 #include <kernel/kern_priv.h>
@@ -100,12 +103,14 @@ static void Present()
 
 TBool HostedDisplayNextKey(TUint32& aEntry);
 extern void HostedKeybPush(TUint32 aCode);
-extern void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons);
+extern void HostedPtrPush(TUint32 aX, TUint32 aY, TUint32 aButtons, TUint32 aSlot, TBool aCancel);
 extern void HostedGlStat();
 static TBool GlStat;
 
-// the pointer ring into the touch model: every press and release, of the moves between two only the last
-// (one sample per 10 ms poll: the panel's report rate)
+// the pointer ring into the touch model: entries {x | y << 16, down (bit 0) | slot << 8 (bits 8-11, the finger;
+// 0 from single-touch writers) | cancel << 16 (the contact ended without a release: a palm)}. Every press and
+// release in order; of a finger's moves between two of its edges only the last (one sample per 10 ms poll: the
+// panel's report rate). Multitouch: 2026-11-28 (glserver input_thread reads the panel's slots)
 static void DrainPointer()
 	{
 	if (!Shm)
@@ -114,36 +119,49 @@ static void DrainPointer()
 	if (head == tail)
 		return;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	TUint32 lastXy = 0, lastButtons = 0;
-	TBool held = EFalse;
-	static TUint32 Buttons;
+	const TInt KSlots = 8;
+	static TUint32 Buttons[KSlots];
+	TUint32 moveXy[KSlots], moveB[KSlots];
+	TBool held[KSlots];
+	for (TInt s = 0; s < KSlots; ++s)
+		held[s] = EFalse;
 	for (; tail != head; ++tail)
 		{
-		TUint32 xy = Shm[0x408 / 4 + 2 * (tail % 64)], b = Shm[0x408 / 4 + 2 * (tail % 64) + 1];
-		if ((b & 1) == (Buttons & 1))
+		TUint32 xy = Shm[0x408 / 4 + 2 * (tail % 64)], w = Shm[0x408 / 4 + 2 * (tail % 64) + 1];
+		TUint32 s = (w >> 8) & 0xf, b = w & 1;
+		TBool cancel = (w >> 16) & 1;
+		if (s >= (TUint32)KSlots)
+			continue;
+		if (b == Buttons[s])
 			{
-			lastXy = xy;
-			lastButtons = b;
-			held = ETrue;					// a move: the latest wins
+			moveXy[s] = xy;					// a move: this finger's latest wins
+			moveB[s] = b;
+			held[s] = ETrue;
 			continue;
 			}
-		if (held)
-			HostedPtrPush(lastXy & 0xffff, lastXy >> 16, lastButtons);
-		held = EFalse;
-		HostedPtrPush(xy & 0xffff, xy >> 16, b);
-		Buttons = b;
+		if (held[s])
+			HostedPtrPush(moveXy[s] & 0xffff, moveXy[s] >> 16, moveB[s], s, EFalse);
+		held[s] = EFalse;
+		HostedPtrPush(xy & 0xffff, xy >> 16, b, s, cancel);
+		Buttons[s] = b;
 		}
-	if (held)
-		HostedPtrPush(lastXy & 0xffff, lastXy >> 16, lastButtons);
+	for (TInt s = 0; s < KSlots; ++s)
+		if (held[s])
+			HostedPtrPush(moveXy[s] & 0xffff, moveXy[s] >> 16, moveB[s], s, EFalse);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	Shm[0x404 / 4] = tail;
 	}
+
 
 // keys every 10 ms (a host thread's poll of the shared ring, no system call), the screen every 30 ms
 static int DisplayThread(void*)
 	{
 	hsys(SYS_prctl, 15 /* PR_SET_NAME */, "h-display");	// its name in the Linux view (lxtop)
 	GlStat = hgetenv("GLSTAT") != NULL;
+	// NOMIRROR=1 (run.sh on a phone's own panel, KMS): the GL server shows the screen; mirroring the framebuffer
+	// into the shared memory only feeds a window nobody opens. Bug 2026-11-28: re3 on the Pixel 3a, h-display spent
+	// 206 ms/s comparing rows (memcmp) that nobody read. Keys and touch are still drained here.
+	const TBool mirror = !(hgetenv("NOMIRROR") && hgetenv("NOMIRROR")[0] == '1');
 	for (TInt n = 0;; ++n)
 		{
 		for (TUint32 v; HostedDisplayNextKey(v); )
@@ -153,7 +171,7 @@ static int DisplayThread(void*)
 			HostedKeybPush(0x40000000u | (v & 0xff) | ((v & 0x80000000u) ? 0 : 0x80000000u));
 			}
 		DrainPointer();
-		if (n % 3 == 0)
+		if (n % 3 == 0 && mirror)
 			Present();
 		if (n % 100 == 0 && GlStat)
 			HostedGlStat();

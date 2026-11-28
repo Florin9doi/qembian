@@ -1,0 +1,13 @@
+arm1176: VBAR also without EL3 (the N8's flash algorithm sets its vector base; docs/research/n8-usb-flash.md)
+
+--- a/target/arm/tcg/cpu32.c	2026-11-26 13:51:07.106250689 +0100
++++ b/target/arm/tcg/cpu32.c	2026-11-26 13:51:07.125724315 +0100
+@@ -185,6 +185,8 @@
+     set_feature(&cpu->env, ARM_FEATURE_CACHE_DIRTY_REG);
+     set_feature(&cpu->env, ARM_FEATURE_CACHE_BLOCK_OPS);
+     set_feature(&cpu->env, ARM_FEATURE_EL3);
++    /* qembian: the ARM1176JZF-S has VBAR (c12, c0, 0; Security Extensions) also when a board turns EL3 off */
++    set_feature(&cpu->env, ARM_FEATURE_VBAR);
+     cpu->midr = 0x410fb767;
+     cpu->reset_fpsid = 0x410120b5;
+     cpu->isar.mvfr0 = 0x11111111;

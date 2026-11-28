@@ -15,6 +15,9 @@ public class RawSeed extends GhidraScript {
 		MemoryBlock b = currentProgram.getMemory().getBlocks()[0];
 		Address s = b.getStart(), e = b.getEnd();
 		int n = 0;
+		if (mode.equals("thumb")) {                           // TMode before the entries, or they decode as ARM
+			currentProgram.getProgramContext().setValue(currentProgram.getRegister("TMode"), s, e, BigInteger.ONE);
+		}
 		for (int i = 1; i < getScriptArgs().length; i++) {      // further arguments: entry points (hex)
 			Address a = toAddr(Long.parseLong(getScriptArgs()[i].replace("0x", ""), 16));
 			disassemble(a);

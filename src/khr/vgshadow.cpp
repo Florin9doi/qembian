@@ -19,6 +19,7 @@
 #include <VG/openvg.h>
 #include "vgshadow_math.h"
 #include "../syvg/vg2_fn.h"
+extern "C" unsigned khr_thread_id(void);
 
 namespace OpenVGRI
 {
@@ -47,7 +48,7 @@ TUint gTick;
 /* the calling thread's copy, made if needed (evicting the least recently used); under the VG mutex */
 SShadow *Mine(TBool aMake)
 {
-	TUint id = (TUint)RThread().Id();
+	TUint id = khr_thread_id();				/* gles.c: no exec call */
 	SShadow *free = NULL, *old = &gShadows[0];
 	for (TInt i = 0; i < KThreads; i++) {
 		SShadow &s = gShadows[i];

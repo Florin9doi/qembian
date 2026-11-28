@@ -194,7 +194,10 @@ for r, n, ps in fs:
             raise SystemExit('gen-vg2: no size rule for %s(%s)' % (n, a))
         d, expr = sizes[a][:2]
         back = sizes[a][2] if len(sizes[a]) > 2 else None
-        h.append('\tGuestBuf %s_b(%s_va, %s, %s%s);' % (a, a, '(size_t)(%s)' % expr, 'true' if d == 'in' else 'false',
+        # outputs that are not images are not read first (GuestBuf::OutNoRead: a sentinel, changed words written
+        # back); image outputs (with a `back` rule) are read: the bytes between rows must survive the write-back
+        mode = 'GuestBuf::In' if d == 'in' else ('GuestBuf::Out' if back else 'GuestBuf::OutNoRead')
+        h.append('\tGuestBuf %s_b(%s_va, %s, %s%s);' % (a, a, '(size_t)(%s)' % expr, mode,
                                                      ', (size_t)(%s)' % back if back else ''))
         h.append('\tif (!%s_b.ok()) return badPointer(fn);' % a)
         h.append('\t%s *%s = (%s *)%s_b.host();' % (t if t != 'void' else 'void', a, t if t != 'void' else 'void', a))

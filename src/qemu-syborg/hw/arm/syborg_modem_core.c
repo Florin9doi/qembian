@@ -1381,6 +1381,25 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
     if (res == 0x8c && sim_present(s) && uicc_request(s, ch, m, len, tid, id)) {
         return;
     }
+    if (res == 0x8c && id == 0x21) {
+        /* UICC power control (UICC_PWR_CTRL [I name]) without a card, 808 NFC server. The TSY's parser [V: 701
+         * nokiatsy 0x80f7c6ac]: [10] the requested service echoed, [11] status, [15] nsb, sub-block 002A (16-bit
+         * id/len) at [16], [sb+7] = 0 no secure element. {F7} (at start-up: is there an SE?) -> "no SE": nfcserver
+         * logs "No SE support from UICC server" and starts (2026-11-13). {F5} (once the NFC chip is up, 2026-11-28)
+         * and any other service -> the generic UICC failure {svc, 01 FAIL}, as with a card (uicc_request). Until
+         * 2026-11-28 a table line answered every service with F7: the TSY dropped the {F5} answer, nfcserver's ETel
+         * request 36002 never completed, its server thread stopped serving and Bounce Boing Battle hung on its
+         * "nfc" splash. */
+        uint8_t svc = len > 10 ? m[10] : 0;
+        if (svc == 0xf7) {
+            const uint8_t d[14] = { 0xf7, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00 };
+            modem_reply(s, ch, res, tid, 0x22, d, sizeof(d));
+        } else {
+            const uint8_t d[6] = { svc, 0x01, 0x00, 0x00, 0x00, 0x00 };
+            modem_reply(s, ch, res, tid, 0x22, d, sizeof(d));
+        }
+        return;
+    }
     if (res == 0x8c && id == 0x0c) {
         /* PN_UICC application command (Belle FP1 701: EF reads): {service echoed, 01 failed, no sub-blocks},
          * there is no card; unanswered, start-up waited 40 s for the language */
@@ -1473,6 +1492,7 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
 }
 
 static void modem_forget_channel(SyborgModemState *s, uint32_t chn);
+static void modem_link_names(SyborgModemState *s, uint32_t chn, bool add);
 
 /* the fake CCPU's output: packets and log lines to the bridgedrv unit's open channel object on port 0 */
 static void ccpu_send(void *ctx, uint32_t unit, const uint8_t *pkt, uint32_t len)
@@ -1504,7 +1524,7 @@ static const SybCcpuOut ccpu_out_ops = { ccpu_send, ccpu_log, NULL };
 static void modem_link_send(SyborgModemState *s, uint32_t chn, const uint8_t *m, uint32_t len)
 {
     uint8_t out[MODEM_MAX_MSG];
-    if (!s->host->link_send || len > sizeof(out)) {
+    if (!s->host->link_send || len > sizeof(out) || s->flash_mode) {
         return;
     }
     memcpy(out, m, len);
@@ -1568,6 +1588,9 @@ uint32_t sybmodem_link_route(SyborgModemState *s, uint8_t obj, uint8_t res)
    phone waited for NORMAL forever (docs/research/n95-cmt-normal-state.md) */
 static void modem_link_subscribe(SyborgModemState *s)
 {
+    if (s->flash_mode) {
+        return;
+    }
     uint8_t res[sizeof(s->link_subs)];
     uint32_t n = 0;
     for (unsigned h = 0; h < MODEM_PORTS * MODEM_HANDLES; h++) {   /* every open object, not one per number */
@@ -1608,14 +1631,337 @@ void sybmodem_link_enable(SyborgModemState *s)
 
 /* a message from the modem: to the channel its receiver object names, else (object 0: an indication) to
    every open channel subscribed to (resource, message id) */
+/* ---- link mode: the application side's ADL server (PN_APE_ADL 0x21) for a PC (docs/research/n95-cmt-pc-port.md)
+ * On a phone, Symbian's kernel-side SOS ADL server (sosadlserver.ldd; our ROM has a do-nothing stand-in) takes the
+ * application CPU's update-server upload from the PC in normal mode, and REBOOT 21/04 00 restarts the phone into
+ * flash mode: the application CPU into the uploaded server, the modem into its update agent (NOLO reads SUSD). The
+ * PC's 0x21 messages arrive here from the n95-cmt machine's PC port (the application side is the PC's router, as
+ * with USB on a phone); answers go back to device 0x10. Message layout as the modem's own ADL server and the RM-320
+ * capture [V]: 02 init {u16 block size / 64, u32 total size} -> 22 {status, 0}; 03 data {u16 block number from 1,
+ * u32 length, data} -> 23 {block number, status, 0, 0, 0}; 09 READY_FOR_REBOOT -> 29 {0, 0}; 04 REBOOT {mode}: no
+ * answer. Status codes as the modem's server: 0 ok, 3 bad block number, 7 block skipped, 0x0e length mismatch [V
+ * MCUSW FUN_f019c962]. The image is not kept yet (only its size and CRC-32: the application side's flash mode, step 6). */
+#define RES_APE_ADL   0x21
+#define APE_ADL_OBJ   0x8e          /* the server's object on the phone (RM-320 capture) */
+#define DEV_PC        0x10
+
+static void SYBMODEM_PRINTF(2, 3) ape_note(SyborgModemState *s, const char *fmt, ...);
+
+static uint32_t ape_crc32(uint32_t crc, const uint8_t *p, size_t n)
+{
+    crc = ~crc;
+    while (n--) {
+        crc ^= *p++;
+        for (int k = 0; k < 8; k++) {
+            crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1));
+        }
+    }
+    return ~crc;
+}
+
+static void ape_adl_answer(SyborgModemState *s, const uint8_t *req, uint8_t id, const uint8_t *data, uint32_t n)
+{
+    /* the update server of flash mode answers from object 0 (RM-320 capture), the normal-mode server from 0x8e */
+    uint8_t m[96] = { 0x00, req[2], 0x00, RES_APE_ADL, 0, 0, req[7], s->flash_mode ? 0x00 : APE_ADL_OBJ, req[8], id };
+    if (n > sizeof m - 10) {
+        return;
+    }
+    memcpy(m + 10, data, n);
+    uint32_t len = 10 + n;
+    m[4] = (len - 6) & 0xff;
+    m[5] = (len - 6) >> 8;
+    if (s->host->link_send) {
+        s->host->link_send(s->host_ctx, m, len);
+    }
+}
+
+/* the PC asked to restart into flash mode: the modem is warm-reset (a link control message: 0xFE 0x01) and the
+   Symbian side stops (the board pauses it; nothing it sends reaches the modem any more) */
+static void ape_adl_flash_mode(SyborgModemState *s)
+{
+    static const uint8_t warm_reset[2] = { 0xfe, 0x01 };
+    s->flash_mode = true;
+    s->ape_blk_addr = s->ape_blk_left = s->ape_regions = s->ape_blocks = s->ape_bad = 0;
+    s->ape_flash_end = false;
+    ape_note(s, "REBOOT 00: flash mode");
+    modem_guest_error(s, "syborg-modem: APE ADL: REBOOT to flash mode (update server %u of %u bytes, crc32 %08x): "
+                      "modem warm reset, Symbian stopped\n", s->ape_ups_bytes, s->ape_ups_size, s->ape_ups_crc);
+    if (s->host->link_send) {
+        s->host->link_send(s->host_ctx, warm_reset, sizeof warm_reset);
+    }
+    s->host->power(s->host_ctx, 3);
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+
+static bool modem_config_bytes(SyborgModemState *s, const char *key, uint8_t *out, int n)
+{
+    char b[2 * 32 + 2];
+    if (modem_config(s, key, b, sizeof b) != 2 * n) {
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        int h = hex_nibble(b[2 * i]), l = hex_nibble(b[2 * i + 1]);
+        if (h < 0 || l < 0) {
+            return false;
+        }
+        out[i] = h << 4 | l;
+    }
+    return true;
+}
+
+static void ape_note(SyborgModemState *s, const char *fmt, ...)
+{
+    char t[160];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(t, sizeof t, fmt, ap);
+    va_end(ap);
+    if (s->host->ape_flash) {
+        s->host->ape_flash(s->host_ctx, 'N', 0, (const uint8_t *)t, MIN(n, (int)sizeof t - 1));
+    }
+}
+
+/* Flash mode: the application side's update server (the one the PC uploaded before REBOOT 21/04 00; on a phone it
+ * runs on the application CPU and programs its OneNAND). Not emulated: played here, as the RM-320 capture answers
+ * [V every answer below, layouts as the modem's agent]: 80 -> 81 {00 02 00 00 00 00}; 84 {count, types} -> 85 as
+ * 6F/84 with types 1 (the APE's root key hash) and 3 (PAPUB ID), all or nothing; 86 (hash table) -> 87 {00 00}; 10
+ * -> 30 {00 00}; 01 (memory info) -> 21 {00 01 01 08 00 00 00 02 00 00}; 08 -> 28 {00 00}; 42 erase {count, then
+ * per sub-block: 12 0c dev 00 start end (u32 big-endian, end inclusive)} -> 62 {00 x6}; 4c BLOCK_ADDR {dev u8, 00,
+ * length u32, address u32 (bytes), name[16]} -> 6c {00 00}; 4b DATA {length u16, 00 00, data} -> 6b {00 x6}; 09
+ * FLASH_END -> 29 {00 00}; 04 02 REBOOT after flashing: no answer, the phone restarts. 10 carries the partition
+ * table {01 01 00 count ...10 bytes, then per partition 06 14 00 00 id u32, attribute u32, start u32, length u32}
+ * (RM-320: 3 and 4 attribute 2 = the SOS core and ROFS images, 8 and 9 attribute 1 = FAT areas); a BLOCK_ADDR whose
+ * name is "SOS-USER" is relative to the first attribute-1 partition [I: the name's meaning; the regions fit it and
+ * that range was erased before], an unnamed one is absolute. Erases and data go to the
+ * host's model of the application flash (host->ape_flash) and its journal. Refusals [I: codes not seen]: data with
+ * no BLOCK_ADDR or beyond its length -> 6b {01 ...}, the bytes dropped. docs/research/n95-cmt-pc-port.md "Step 6" */
+static bool ape_update_server(SyborgModemState *s, const uint8_t *m, size_t len)
+{
+    uint8_t a[64] = { 0 };
+    switch (m[9]) {
+    case 0x80:
+        a[1] = 0x02;
+        ape_adl_answer(s, m, 0x81, a, 6);
+        break;
+    case 0x84: {
+        uint8_t b[60];
+        uint32_t bn = 0, cnt = len > 10 ? m[10] : 0, found = 0;
+        for (uint32_t i = 0; i < cnt && 12 + i < len; i++) {
+            uint8_t t = m[12 + i];
+            const uint8_t *d = t == 1 && s->ape_rkh_ok ? s->ape_rkh : t == 3 && s->ape_papub_ok ? s->ape_papub : NULL;
+            uint32_t dl = t == 1 ? 16 : 20;
+            if (!d || bn + 4 + dl > sizeof b) {
+                continue;
+            }
+            b[bn] = 0x13;
+            b[bn + 1] = 4 + dl;
+            b[bn + 2] = t;
+            b[bn + 3] = dl;
+            memcpy(b + bn + 4, d, dl);
+            bn += 4 + dl;
+            found++;
+        }
+        uint8_t ans[62] = { found < cnt ? 1 : 0, found < cnt ? 0 : found };
+        if (found == cnt) {
+            memcpy(ans + 2, b, bn);
+        } else {
+            bn = 0;
+        }
+        ape_adl_answer(s, m, 0x85, ans, 2 + bn);
+        break;
+    }
+    case 0x86:
+        ape_adl_answer(s, m, 0x87, a, 2);
+        break;
+    case 0x10:
+        s->ape_nparts = 0;
+        for (size_t p = 24; p + 20 <= len && s->ape_nparts < 8 && m[p] == 0x06 && m[p + 1] == 0x14; p += 20) {
+            s->ape_part[s->ape_nparts].id = be32(m + p + 4);
+            s->ape_part[s->ape_nparts].attr = be32(m + p + 8);
+            s->ape_part[s->ape_nparts].start = be32(m + p + 12);
+            s->ape_part[s->ape_nparts].len = be32(m + p + 16);
+            ape_note(s, "PARTITION %u attribute %u %#x-%#x", s->ape_part[s->ape_nparts].id,
+                     s->ape_part[s->ape_nparts].attr, s->ape_part[s->ape_nparts].start,
+                     s->ape_part[s->ape_nparts].start + s->ape_part[s->ape_nparts].len);
+            s->ape_nparts++;
+        }
+        ape_adl_answer(s, m, 0x30, a, 2);
+        break;
+    case 0x01: {
+        static const uint8_t info[10] = { 0x00, 0x01, 0x01, 0x08, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00 };
+        ape_adl_answer(s, m, 0x21, info, sizeof info);
+        break;
+    }
+    case 0x08:
+        ape_note(s, "PREPARE");
+        ape_adl_answer(s, m, 0x28, a, 2);
+        break;
+    case 0x42: {
+        uint32_t n = len >= 12 ? (uint32_t)m[10] << 8 | m[11] : 0;
+        for (uint32_t i = 0, p = 12; i < n && p + 12 <= len; i++, p += 2 + m[p + 1]) {
+            uint64_t st = be32(m + p + 4), en = be32(m + p + 8);
+            if (m[p] == 0x12 && en >= st && s->host->ape_flash) {
+                s->host->ape_flash(s->host_ctx, 'E', st, NULL, en + 1 - st);
+            }
+        }
+        ape_adl_answer(s, m, 0x62, a, 6);
+        break;
+    }
+    case 0x4c:
+        if (s->ape_blk_left) {
+            ape_note(s, "BLOCK_ADDR before the last region was complete (%u bytes missing)", s->ape_blk_left);
+        }
+        s->ape_blk_left = len >= 20 ? be32(m + 12) : 0;
+        s->ape_blk_addr = len >= 20 ? be32(m + 16) : 0;
+        s->ape_regions++;
+        if (len >= 36 && m[20]) {                       /* a named region: relative to its partition */
+            uint32_t i = 0;
+            if (!memcmp(m + 20, "SOS-USER", 9)) {
+                while (i < s->ape_nparts && s->ape_part[i].attr != 1) {
+                    i++;
+                }
+            } else {
+                i = s->ape_nparts;
+            }
+            if (i < s->ape_nparts && s->ape_blk_addr + s->ape_blk_left <= s->ape_part[i].len) {
+                s->ape_blk_addr += s->ape_part[i].start;
+            } else {
+                ape_note(s, "BLOCK_ADDR %.16s %#llx: no partition for it, data refused", (const char *)m + 20,
+                         (unsigned long long)s->ape_blk_addr);
+                s->ape_blk_left = 0;
+                a[0] = 0x01;
+            }
+        }
+        ape_adl_answer(s, m, 0x6c, a, 2);
+        break;
+    case 0x4b: {
+        uint32_t n = len >= 14 ? (uint32_t)m[10] << 8 | m[11] : 0;
+        if (s->ape_fail_at && s->ape_blocks + s->ape_bad + 1 == s->ape_fail_at) {
+            s->ape_bad++;                               /* fault injection: a failing write (step 7) */
+            ape_note(s, "DATA block %u refused (fault injected)", s->ape_fail_at);
+            a[0] = 0x01;
+        } else if (n + 14 > len || n > s->ape_blk_left) {
+            s->ape_bad++;
+            ape_note(s, "DATA of %u bytes refused (%u left in the region)", n, s->ape_blk_left);
+            a[0] = 0x01;
+        } else {
+            if (s->host->ape_flash) {
+                s->host->ape_flash(s->host_ctx, 'W', s->ape_blk_addr, m + 14, n);
+            }
+            s->ape_blk_addr += n;
+            s->ape_blk_left -= n;
+            s->ape_blocks++;
+        }
+        ape_adl_answer(s, m, 0x6b, a, 6);
+        break;
+    }
+    case 0x09:
+        s->ape_flash_end = true;
+        ape_note(s, "FLASH_END (%u regions, %u data blocks, %u refused)", s->ape_regions, s->ape_blocks, s->ape_bad);
+        ape_adl_answer(s, m, 0x29, a, 2);
+        break;
+    case 0x04:
+        ape_note(s, "REBOOT %02x", len >= 11 ? m[10] : 0xff);
+        modem_guest_error(s, "syborg-modem: APE update server: REBOOT %02x (FLASH_END %s): the phone restarts\n",
+                          len >= 11 ? m[10] : 0xff, s->ape_flash_end ? "received" : "NOT received");
+        s->flash_mode = false;
+        s->host->power(s->host_ctx, 4);
+        break;
+    default:
+        ape_note(s, "message %02x not handled", m[9]);
+        modem_guest_error(s, "syborg-modem: APE update server: message %02x not handled\n", m[9]);
+        break;
+    }
+    return true;
+}
+
+/* true when m was the ADL server's */
+static bool sybmodem_ape_adl(SyborgModemState *s, const uint8_t *m, size_t len)
+{
+    if (m[3] != RES_APE_ADL || m[2] != DEV_PC) {
+        return false;
+    }
+    if (s->flash_mode) {
+        return ape_update_server(s, m, len);
+    }
+    uint8_t a[6] = { 0 };
+    switch (m[9]) {
+    case 0x02:                          /* update server upload starts */
+        s->ape_ups_size = len >= 16 ? (uint32_t)m[12] << 24 | m[13] << 16 | m[14] << 8 | m[15] : 0;
+        s->ape_ups_bytes = s->ape_ups_crc = 0;
+        s->ape_ups_next = 1;
+        ape_adl_answer(s, m, 0x22, a, 2);
+        break;
+    case 0x03: {                        /* one block */
+        uint32_t blk = len >= 12 ? m[10] << 8 | m[11] : 0;
+        uint32_t n = len >= 16 ? (uint32_t)m[12] << 24 | m[13] << 16 | m[14] << 8 | m[15] : 0;
+        a[0] = m[10];
+        a[1] = len >= 12 ? m[11] : 0;
+        if (!blk || !s->ape_ups_next) {
+            a[2] = 0x03;
+        } else if (blk != s->ape_ups_next) {
+            a[2] = 0x07;
+        } else if (n != len - 16) {
+            a[2] = 0x0e;
+        } else {
+            s->ape_ups_crc = ape_crc32(s->ape_ups_crc, m + 16, n);
+            s->ape_ups_bytes += n;
+            s->ape_ups_next++;
+        }
+        ape_adl_answer(s, m, 0x23, a, 6);
+        break;
+    }
+    case 0x09:                          /* READY_FOR_REBOOT */
+        a[0] = s->ape_ups_next && s->ape_ups_bytes == s->ape_ups_size ? 0x00 : 0x01;
+        ape_adl_answer(s, m, 0x29, a, 2);
+        break;
+    case 0x04:                          /* REBOOT: 00 = into flash mode (02, after flashing: not handled yet) */
+        if (len >= 11 && m[10] == 0x00) {
+            ape_adl_flash_mode(s);
+        } else {
+            modem_guest_error(s, "syborg-modem: APE ADL: REBOOT mode %02x not handled\n", len >= 11 ? m[10] : 0xff);
+        }
+        break;
+    default:
+        modem_guest_error(s, "syborg-modem: APE ADL: message %02x not handled\n", m[9]);
+        break;
+    }
+    return true;
+}
+
 void sybmodem_link_receive(SyborgModemState *s, const uint8_t *m, size_t len)
 {
-    if (len < 10 || len > MODEM_MAX_MSG) {
+    if (len < 10 || len > MODEM_LINK_MAX) {
         s->link_dropped++;
         return;
     }
     s->link_received++;
+    if (sybmodem_ape_adl(s, m, len)) {
+        return;
+    }
+    if (s->flash_mode) {
+        s->link_dropped++;                  /* Symbian is gone: nothing for its channels */
+        return;
+    }
     uint8_t obj = m[6];
+    if (!obj && m[3] == 0xdb && (m[9] == 0x06 || m[9] == 0x08)) {
+        return;                             /* the name service's answer to our own add/remove (modem_link_names) */
+    }
+    if (m[3] == 0x15 && m[9] == 0xc0) {
+        /* MTC_STATE_INFO_IND: the modem's servers are up. Servers that opened before (EInfoServer does, early) were
+           registered while the modem was still starting and the name service dropped that add [V: no DB 06 for
+           it, 6F/01 then never reached 0x62], so register every served resource again (a repeated add for the same
+           name is answered and changes nothing [I]) */
+        for (unsigned h = 0; h < MODEM_PORTS * MODEM_HANDLES; h++) {
+            if (s->ch[h].link_key && s->ch[h].served_len) {
+                modem_link_names(s, s->ch[h].link_key, true);
+            }
+        }
+    }
     bool sent = false;
     if (obj) {
         uint32_t key = sybmodem_link_route(s, obj, m[3]);
@@ -1681,8 +2027,21 @@ static void modem_tx(SyborgModemState *s, unsigned port, uint32_t kind)
             modem_link_subscribe(s);
         }
         break;
+    case TX_SERVE:
+        if (s->link && c->served_len) {
+            modem_link_names(s, chn, false);
+        }
+        c->served_len = MIN(len, MODEM_SERVED);
+        memcpy(c->served, p->tx, c->served_len);
+        if (s->link) {
+            modem_link_names(s, chn, true);
+        }
+        break;
     case TX_OPEN:
     case TX_CLOSE:
+        if (s->link && c->served_len) {
+            modem_link_names(s, chn, false);        /* the object's resources go with it */
+        }
         /* a channel object opened or closed: nothing addressed to its earlier life reaches it (the guest reuses
            handles): delayed replies cancelled, queued frames purged, SMS registration and data route dropped */
         memset(c, 0, sizeof(*c));
@@ -1701,6 +2060,29 @@ static void modem_tx(SyborgModemState *s, unsigned port, uint32_t kind)
         modem_guest_error(s, "syborg-modem: port %u bad kind %u\n", port, kind);
     }
     p->in_tx = 0;
+}
+
+/* link mode: the resources a channel object serves, registered with (add) or removed from the modem's PhoNet name
+   service (PN_NAMESERVICE 0xDB: PNS_NAME_ADD_REQ 0x05 {00 00, name u32 = the resource, device, object, flags 00,
+   00}, PNS_NAME_REMOVE_REQ 0x07 {00 00, name u32}). The modem's router sends a request for a resource that is not
+   its own to the entry's device and object; without the entry it drops it [V: the ADL server's 6F/01 asks
+   PN_EPOC_INFO 0x62 (EInfoServer) and got nothing until 0x62 -> 6c/0b was added]. On a phone the APE side registers
+   its resources the same way [I: the N95's Symbian side sends its own PNS_NAME_ADD_REQ, docs/research/
+   n95-cmt-recorded-isi.md; which component does it for ISC servers is not known]. The router's answer (DB 06 /
+   DB 08) is addressed to object 0 and dropped in sybmodem_link_receive. docs/research/n95-cmt-pc-port.md */
+static void modem_link_names(SyborgModemState *s, uint32_t chn, bool add)
+{
+    ModemChannel *c = modem_chan(s, chn);
+    for (uint32_t i = 0; i < c->served_len && s->host->link_send && !s->flash_mode; i++) {
+        uint8_t m[20] = { 0x00, 0x00, DEV_APE, 0xdb, 0, 0, 0x00, 0x00, (uint8_t)++s->link_names_tid,
+                          add ? 0x05 : 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, c->served[i],
+                          DEV_APE, (uint8_t)CH_NUM(chn), 0x00, 0x00 };
+        uint32_t len = add ? 20 : 16;
+        m[4] = (len - 6) & 0xff;
+        m[5] = (len - 6) >> 8;
+        s->link_sent++;
+        s->host->link_send(s->host_ctx, m, len);
+    }
 }
 
 /* everything pending for channel object chn: delayed replies, queued frames, SMS and data routing */
@@ -1868,6 +2250,9 @@ void sybmodem_init(SyborgModemState *s, const SybModemHost *host, void *ctx, con
         s->late[i].s = s;
         s->late[i].snd_slot = -1;
     }
+    s->ape_rkh_ok = modem_config_bytes(s, "ape.rkh", s->ape_rkh, 16);
+    s->ape_papub_ok = modem_config_bytes(s, "ape.papub", s->ape_papub, 20);
+    s->ape_fail_at = modem_config_int(s, "ape.fail_data", 0);
 }
 
 static unsigned hex_value(const char *w)
