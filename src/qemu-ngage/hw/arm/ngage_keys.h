@@ -22,5 +22,12 @@ uint16_t ngage_ctsi_enabled(int group);
 uint32_t ngage_cbus_uem(unsigned reg);
 /* nos=real: the 6600 GPIO port's self-test loop-backs (H-nos-selftest), the CTSI software interrupt (H-nos-softirq) */
 void ngage_keys_nos_real(bool on);
+/* 7650: a device on the joystick port's free lines (the camera's I2C pins: 0x0C15020C bits 7/8 in,
+   0x0C150210 written = which lines it pulls low) */
+void ngage_keys_gpio_peer(uint16_t (*lines)(void *opaque), void (*drive)(void *opaque, uint16_t drive),
+                          void *opaque);
+/* 7650: the keypad slide on the switch line (0x0C15020C bit 9); present, and its position */
+void ngage_keys_slide(bool present, bool closed);
+bool ngage_keys_slide_closed(void);
 
 #endif
