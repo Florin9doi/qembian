@@ -124,7 +124,8 @@ class Daemon:
         mach = nr.M['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
             + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.nos == 'real' and a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
-        cmd = [str(nr.QEMU), '-M', mach, '-bios', a.rom, '-display', 'none',
+        cmd = [str(nr.QEMU), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none',
+
                '-serial', 'file:%s' % (d / 'serial'),
                '-serial', 'file:%s' % (d / 'serial2'), '-serial', 'file:%s' % (d / 'serial3'),
                '-monitor', 'unix:%s,server,nowait' % (d / 'mon'),
