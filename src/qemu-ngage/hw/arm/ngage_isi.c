@@ -17,8 +17,10 @@
  * then the ISI message: transaction id, message id, data.
  *
  * Replies come from a table (-M ngage,isi=FILE; the BB5 fake modem's format, `reply RES REQ
- * RESP [@XX] BYTES...`; `@XX`: only when the request's byte 10, its subtype, is XX; such a line
- * wins over one without). A reply frame mirrors the request [I]: same resource, receiver = the
+ * RESP [@XX] [dN=XX...] BYTES...`; `@XX`: only when the request's byte 10, its subtype, is XX;
+ * `dN=XX` (up to 4): only when the request's data byte N (frame byte 10 + N) is XX, for requests
+ * whose first data bytes are all alike (the 9300's product-profile read 1B 02 has the item at
+ * data[6]); such a line wins over one without). A reply frame mirrors the request [I]: same resource, receiver = the
  * request's sender object, sender object 0, the request's transaction id, RESP, BYTES. It is
  * queued on the channel the request came from and handed to the stub when that channel has a
  * receive (request 0) outstanding: the stub's DFC fetches it (device +0x30..), writes it into
@@ -71,6 +73,8 @@ typedef struct {
     uint8_t res, req, resp, len;
     bool echo;                  /* "echo": the request's data, first byte 0 (BB5 H-light) */
     int sub;                    /* "@XX": only for requests whose byte 10 (subtype) is XX; -1 any */
+    uint8_t mpos[4], mval[4];   /* "dN=XX": only for requests whose data byte N (frame byte 10 + N) is XX */
+    uint8_t nmatch;
     bool more;                  /* "reply+": an extra frame sent after the request's reply (3230 audio) */
     uint8_t data[200];          /* len= up to 200 (the 9500's SIM 09 31 reply needs a 76-byte frame) */
     uint8_t rq10[4];            /* "rq10": data positions that take the request's byte 10 (N70 ISC channel) */
@@ -320,6 +324,11 @@ void ngage_isi_load(const char *path)
                 r.sub = strtoul(*w + 1, NULL, 16);
                 continue;
             }
+            if (**w == 'd' && g_ascii_isdigit((*w)[1]) && strchr(*w, '=') && r.nmatch < sizeof(r.mpos)) {
+                r.mpos[r.nmatch] = strtoul(*w + 1, NULL, 10);
+                r.mval[r.nmatch++] = strtoul(strchr(*w, '=') + 1, NULL, 16);
+                continue;
+            }
             if (!strncmp(*w, "len=", 4)) {
                 pad = strtoul(*w + 4, NULL, 0);
                 continue;
@@ -370,6 +379,28 @@ void ngage_isi_load(const char *path)
     }
     qemu_log_mask(LOG_UNIMP, "ngage-isi: %u replies, %u indications from %s\n", nreplies, ninds,
                   path);
+}
+
+/* "@XX" and "dN=XX" conditions of a reply line against the request frame b */
+static bool reply_matches(const NgageIsiReply *r, const uint8_t *b, uint32_t len)
+{
+    if (r->res != b[3] || r->req != b[9]) {
+        return false;
+    }
+    if (r->sub >= 0 && (len <= 10 || r->sub != b[10])) {
+        return false;
+    }
+    for (unsigned i = 0; i < r->nmatch; i++) {
+        if (10u + r->mpos[i] >= len || b[10 + r->mpos[i]] != r->mval[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool reply_specific(const NgageIsiReply *r)
+{
+    return r->sub >= 0 || r->nmatch;
 }
 
 static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const NgageIsiReply *r)
@@ -456,13 +487,11 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
             if (replies[i].more) {
                 continue;                       /* reply+ lines only follow a reply */
             }
-            if (replies[i].res == b[3] && replies[i].req == b[9] && replies[i].sub < 0 &&
-                !(r && r->sub >= 0)) {
-                r = &replies[i];
+            if (!reply_matches(&replies[i], b, len)) {
+                continue;
             }
-            if (replies[i].res == b[3] && replies[i].req == b[9] && replies[i].sub >= 0 &&
-                len > 10 && replies[i].sub == b[10]) {
-                r = &replies[i];                /* a subtype match wins */
+            if (reply_specific(&replies[i]) || !(r && reply_specific(r))) {
+                r = &replies[i];                /* a subtype / data-byte match wins over a generic line */
             }
         }
         qemu_log_mask(LOG_UNIMP, "ngage-isi: unit %u send res %02x msg %02x tid %02x obj %02x: "
@@ -472,8 +501,7 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
             enqueue(c, b, len, r);
             /* reply+ RES REQ RESP ...: further frames for the same request, in table order */
             for (unsigned i = 0; i < nreplies; i++) {
-                if (replies[i].more && replies[i].res == b[3] && replies[i].req == b[9] &&
-                    (replies[i].sub < 0 || (len > 10 && replies[i].sub == b[10]))) {
+                if (replies[i].more && reply_matches(&replies[i], b, len)) {
                     enqueue(c, b, len, &replies[i]);
                 }
             }

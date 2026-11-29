@@ -287,3 +287,8 @@ no kernel change. Record/replay (3) is still open.
 - **The crash summary needs no ROM manifest:** it died on the 9500 (no `output/rom/manifest.json`), so the first
   data abort left no registers. Fixed (`rom_namer` returns no names); a 9500 module list would give names.
 - **pkill -f in a tool command** matched its own shell and killed it; use the PIDs (`pgrep -f ...` then `kill`).
+- **EKA1 sessions, from the 9300 Startup hunt (2026-11-29):** `ngage_sess.py stack` printed no frames on the 9300 (the
+  saved SP sits in the run-address window; a manual scan of the home address worked); `x` takes a decimal count only;
+  no memory-write op (forcing a branch flag needed a whole new boot); logging catches on hot kernel paths
+  (`DTimer::After`, the tick one-shot) from boot stalled the start-up, so add them later with `break` or use
+  `?r2==N` conditions; no delta-queue walker (the frozen tick queue was found by walking links by hand).

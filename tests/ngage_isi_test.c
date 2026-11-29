@@ -389,6 +389,67 @@ static void test_rtc_sends_utc(void)
     assert(out[18] == 11 && out[19] == 27 && out[20] == 3 && out[21] == 0);         /* 27/11 03:00 UTC */
 }
 
+/*
+ * "dN=XX": a reply picked by request data byte N (the 9300/9500 product-profile read 1B 02 always has data[0] 00, the
+ * item is at data[6], so "@XX" cannot tell items apart). Frames are the 9300's reads of item 0x19 (obj 0x66, one
+ * item) and of {19, 1A, 1B} (obj 0x69); other items, other blocks and short frames keep the generic echo line.
+ */
+static void test_reply_data_byte_match(void)
+{
+    static const uint8_t item19[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x66, 0x7d, 0x02,
+                                      0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x19, 0x00, 0x00, 0x00 };
+    static const uint8_t item12[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x4b, 0x02, 0x02,
+                                      0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x12, 0x05, 0x00, 0x00 };
+    static const uint8_t block0c[] = { 0x00, 0x00, 0x00, 0x1b, 0x12, 0x00, 0x00, 0x69, 0x9b, 0x02,
+                                       0x00, 0x01, 0x47, 0x0c, 0x00, 0x03, 0x19, 0x00, 0x1a, 0x00 };
+    static const uint8_t shortreq[] = { 0x00, 0x00, 0x00, 0x1b, 0x06, 0x00, 0x00, 0x66, 0x01, 0x02, 0x00, 0x01 };
+
+    ngage_isi_isa_send(item19, sizeof(item19));
+    assert(fetch());
+    assert(got[8] == 0x7d && got[9] == 0x03);
+    assert(got[16] == 0x19 && got[17] == 0x01);     /* the dummy value */
+    ngage_isi_isa_send(item12, sizeof(item12));     /* another item: the generic echo */
+    assert(fetch());
+    assert(got[10] == 0x00 && got[16] == 0x12 && got[17] == 0x05);
+    ngage_isi_isa_send(block0c, sizeof(block0c));   /* the three-item block has its own line */
+    assert(fetch());
+    assert(got[13] == 0x0c && got[16] == 0x19 && got[17] == 0x01 && got[18] == 0x1a && got[19] == 0x00);
+    ngage_isi_isa_send(shortreq, sizeof(shortreq)); /* too short for d6: echo, no overread */
+    assert(fetch());
+    assert(got[9] == 0x03 && got[11] == 0x01);
+}
+
+/*
+ * Regression "ra2_startup_never_finishes" (owner, 2026-11-29): on the 9300's second boot Startup asked the
+ * language again (product-profile item 0x19 read back as the echo's 00), the Desk then rebuilt its shortcuts
+ * and Images said "Unable to find the specified object"; answered 01, Startup hung in state 4 on DosServer
+ * fn 304 -> Custom.ldd request 3 -> modem 19 0A (network time), which the table never answered. The real
+ * table (src/qemu-ngage/isi-replies-ra2.txt, run from the repository root) must answer both: item 0x19 = 01
+ * and 19 0A -> 0B with data[0] 01, data[16] 01 (network time available) and an invalid month (frame byte 18
+ * = 0), because a valid date sets the clock and that froze the kernel's tick queue.
+ */
+static void test_ra2_table_startup(void)
+{
+    static const uint8_t lang[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x66, 0x7d, 0x02,
+                                    0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x19, 0x00, 0x00, 0x00 };
+    static const uint8_t other[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x4b, 0x02, 0x02,
+                                     0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x12, 0x00, 0x00, 0x00 };
+    static const uint8_t nitz[] = { 0x00, 0x00, 0x00, 0x19, 0x06, 0x00, 0x00, 0x69, 0x98, 0x0a, 0x00, 0x00 };
+
+    ngage_isi_load("src/qemu-ngage/isi-replies-ra2.txt");
+    ngage_isi_isa_send(lang, sizeof(lang));
+    assert(fetch());
+    assert(got[3] == 0x1b && got[9] == 0x03 && got[16] == 0x19 && got[17] == 0x01);
+    ngage_isi_isa_send(other, sizeof(other));       /* other items: still the echo */
+    assert(fetch());
+    assert(got[16] == 0x12 && got[17] == 0x00);
+    ngage_isi_isa_send(nitz, sizeof(nitz));
+    assert(fetch());
+    assert(got[3] == 0x19 && got[8] == 0x98 && got[9] == 0x0b);
+    assert(gotlen >= 27 && got[10] == 0x01 && got[26] == 0x01);
+    assert(got[18] == 0x00);                        /* month 0: the clock is not set */
+}
+
 int main(void)
 {
     shim_log = g_string_new(NULL);
@@ -397,7 +458,10 @@ int main(void)
          "ind 84 54 15 C0 01 03\n"
          "reply 0B 11 12 @05 05 01 02 08 08 00 00 00\n"
          "reply 0B 11 12 EE\n"
-         "reply 0B 11 12 @06 06 01 06 08 00 00\n");
+         "reply 0B 11 12 @06 06 01 06 08 00 00\n"
+         "reply 1B 02 03 echo\n"
+         "reply 1B 02 03 d2=47 d3=08 d6=19 00 01 47 08 00 01 19 01 00 00\n"
+         "reply 1B 02 03 d2=47 d3=0C d6=19 00 01 47 0C 00 03 19 01 1A 00 1B 00\n");
     test_isa_crc_reply();
     test_isa_reply_sender_object();
     test_isa_devices_swapped();
@@ -416,6 +480,8 @@ int main(void)
     test_ind_media();
     test_rtc_time_read();
     test_rtc_sends_utc();
+    test_reply_data_byte_match();
+    test_ra2_table_startup();         /* last: it appends the real 9300 table */
     printf("ngage_isi_test: all passed\n");
     return 0;
 }

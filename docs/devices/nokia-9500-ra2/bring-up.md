@@ -215,3 +215,23 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
 - Tools: `ngage_sess.py stack` cannot resolve threads whose process owner reads as 0 (the cover UI
   threads in CuiAppLauncher); monitor `xp` returns zeros for 16-bit OMAP registers (DMA, Microwire),
   hence the logs in patches 0009/0012/0015/0017.
+
+## Nokia 9300 (RAE-6): second boot, Startup and the network-time request (2026-11-29)
+
+Owner's report: on a fresh 9300 the route lid → OK (language) → Desk → Media → Images opens Images; on
+the second boot (same `flash=` file) "Language selection" came back and Images said "System: Unable to
+find the specified object". C: itself was fine (`fsck.fat` clean); `Shortcuts.dat` went from 35707 to
+4459 bytes when Desk rebuilt it after the second language pick.
+
+| Step | Found | Answer |
+|---|---|---|
+| 1 | Startup (Startup.app, Thumb at 0x50F60644) runs a step machine (state word +0x298, CIdle steps, jump table 0x50F61514). State 1 (0x50F615C4) calls 0x50F61C6C → 0x50F61D1C: SysUtil 0x5009B3C1 → SpeDeClient 0x500B2531 reads product-profile item **0x19** (`1B 02 {00 01 47 08 00 01 19 00 ..}`, obj 0x66), parses it as a number and compares it with `User::Language()`; different → "Language selection" [V]. The wizard writes 19 = 01 with `1B 04`; the table only echoed, so the read gave 00 every boot [V] | `reply 1B 02 03 d2=47 d3=08 d6=19 .. 19 01 ..` (new `dN=XX` match in ngage_isi.c) |
+| 2 | With 01, Startup stopped on the splash. State 4 (0x50F61702) ends in 0x50F61314: DSClient connect, subsession 0x65, **fn 304** (`SendReceive(0x130, TPckg<TInt>)`), synchronous [V]. DosServer → Nokia.dsy → Custom.ldd request 3 → `19 0A {00 00}` trans 0x98, never answered [V by catches at 0x50F6136C / 0x50F61374]. The old flow hung in the same place behind the empty "Startup" screen; pressing Desk hid it | handler 0x500ABE8C (Custom.ldd 0x500A9EC0, ARM): msg **0B**; data[0] 01 and data[16] 01/03 → the client gets 1 ("network time available"), else 0; frame bytes 16..22 = year (BE), month, day, h, m, s, set as the time when valid; another msg id → KErrGeneral [V] |
+| 3 | Value 0: Startup asks "Time and date" on every boot, then state 5 arms a 2 s CTimer, its RunL (0x50F606E0 → 0x50F61E70) exits Startup and Desk comes up [V]. Value 1: state 5 arms 45 s (0x2AEA540) instead [V] | |
+| 4 | Value 1 with a valid date (the `rtc` token): the 45 s timer never fired, and no `RTimer::After` in the system did. The tick queue (head 0x80404AE8) kept its first link (a DTimer at 0x80490868) at delta 3 for minutes while the OS timer ticked (TVR 0x1FF, autoreload) [V]. Without the clock change (invalid month) the timer fired, Startup exited, Desk came up [V] | month 00 in the reply (H-ra2-nitz) |
+
+Why setting the clock freezes the tick queue is open: Custom.ldd's handler computes the difference to the current
+time (0x500AC074..) and either shifts by `seconds << 6` ticks (|d| < 15 s, 0x500ACE60) or sets the time
+(0x500ACE6C) [V calls, I meaning]. Our `rtc` gives UTC while the board clock runs on host local time, so the second
+path ran. The same freeze may follow any large clock change (Clock app, sync) on the RA-2 boards [I, untested].
+Tests: `tests/ngage_isi_test.c` `test_reply_data_byte_match`, `test_ra2_table_startup`.
