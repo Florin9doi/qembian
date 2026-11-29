@@ -1,5 +1,5 @@
 """Checks on the Nokia N72 board (-M nokian72: src/qemu-ngage/hw/arm/nokia9500.c rm1_board_init + rm1_patches_n72,
-the 6630's nokia6630_soc.c devices, src/qemu-ngage/isi-replies-rm180.txt) that need no emulator run
+the 6630's nokia6630_soc.c devices, src/qemu-ngage/isi-replies-rm84.txt) that need no emulator run
 (docs/devices/nokia-n72-rm180/bring-up.md). The N72 is the N70 relinked: the N70's machine, keys and replies, its
 core patches moved to RM-180's addresses.
 
@@ -56,8 +56,8 @@ class Machine(unittest.TestCase):
         self.assertIn('cur_thread=0x8000295c', m)
         self.assertIn('containers=0x8000048c', m)
         self.assertIn('sdram=(0x10000000, 0x08000000)', m)
-        self.assertIn('isi-replies-rm180.txt', m)
-        self.assertTrue((REPO / 'src/qemu-ngage/isi-replies-rm180.txt').exists())
+        self.assertIn('isi-replies-rm84.txt', m)
+        self.assertTrue((REPO / 'src/qemu-ngage/isi-replies-rm84.txt').exists())
         phone = (REPO / 'eka1/tools/ngage_phone.py').read_text()
         self.assertIn("'nokian72': 'Nokia N72'", phone)
         self.assertIn("'nokian72': RM84_BUTTONS", phone)

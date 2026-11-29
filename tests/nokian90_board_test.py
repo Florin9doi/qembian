@@ -1,5 +1,5 @@
 """Checks on the Nokia N90 board (-M nokian90: src/qemu-ngage/hw/arm/nokia9500.c rm1_board_init + rm1_patches_n90,
-the 6630's nokia6630_soc.c devices + the OMAP1710 SPI, src/qemu-ngage/isi-replies-rm42.txt) that need no emulator
+the 6630's nokia6630_soc.c devices + the OMAP1710 SPI, src/qemu-ngage/isi-replies-rm84.txt) that need no emulator
 run. One regression test per stall fixed (docs/devices/nokia-n90-rm42/bring-up.md), named after it. The display
 core's own cases (controller mode, pixel formats) are in tests/nokia6630_lcd_ssi_test.c.
 

@@ -162,7 +162,7 @@ MODELS = {
     'nokian72': dict(
         machine='nokian72', root=ROOT / 'eka1/rm180/core',
         rom=ROOT / 'eka1/rm180/core/ROM.bin', ppm=ROOT / 'eka1/rm180/core',
-        isi=ROOT / 'src/qemu-ngage/isi-replies-rm180.txt',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm84.txt',
         fatal=0x5001fa8c,                   # as the N70's: ekern's code is the N70's word for word (only its pointers into other modules move) [V ROM]
         cur_thread=0x8000295c,              # as the N70 (21 users in both ROMs)
         containers=0x8000048c,              # as the N70 (17 users in both ROMs)
@@ -174,7 +174,7 @@ MODELS = {
     'nokian90': dict(
         machine='nokian90', root=ROOT / 'eka1/rm42/core',
         rom=ROOT / 'eka1/rm42/core/ROM.bin', ppm=ROOT / 'eka1/rm42/core',
-        isi=ROOT / 'src/qemu-ngage/isi-replies-rm42.txt',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm84.txt',
         fatal=0x500203a4,                   # the fault routine after Kern::Fault (0x5002039c: reason + 0x10000, then falls in), as the N70's [V code]
         cur_thread=0x800018c4,              # ported from the N70 (40 users agree)
         containers=0x80000488,              # ported from the N70 (16 users agree)
@@ -186,7 +186,7 @@ MODELS = {
     'nokia7650': dict(
         machine='nokia7650', root=ROOT / 'eka1/nhl2',
         rom=ROOT / 'eka1/nhl2/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl2/extracted/NHL23250.677',
-        isi=ROOT / 'src/qemu-ngage/isi-replies-nhl2.txt',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
         fatal=0x5030b0f4,                   # ported (unique 6-word match)
         cur_thread=0x80006740,              # as N-Gage (10 ported users agree)
         containers=0x80000398,              # as N-Gage (12 ported users agree)
@@ -252,7 +252,7 @@ MODELS = {
     'p900': dict(
         machine='p900', root=ROOT / 'eka1/p900/core',
         rom=ROOT / 'eka1/p900/core/ROM.bin', ppm=ROOT / 'eka1/p900',
-        isi=ROOT / 'src/qemu-ngage/p900-ose-replies.txt',
+        isi=ROOT / 'src/qemu-ngage/p910i-ose-replies.txt',
         fatal=0x50025364,                   # Kern::Fault, export 119 as the P910i's (16/16 words) [V]
         cur_thread=0x80001e88,              # literal voting from the P910i (15 agree, as the P800's)
         containers=0x800000c4,              # literal voting from the P910i (as the P800's)

@@ -478,8 +478,7 @@ no card), the camera cover switch (ekeyp's "Switch" on GPIO4 bit 5 [I]).
 ## Nokia N72 (RM-180, S60 2nd FP3, EKA1, OMAP1710) on the 6630's board (-M nokian72, src/qemu-ngage/hw/arm/nokia9500.c rm1_board_init + rm1_patches_n72, nokia6630_soc.c)
 
 Evidence: [devices/nokia-n72-rm180/bring-up.md](devices/nokia-n72-rm180/bring-up.md). The N70 relinked: every N70 hack
-that is not a core patch applies unchanged (H-rm84-omap1710, -ram, -nand, -ap-wake, -isc, -keys; ISI table copied as
-`isi-replies-rm180.txt`); the N72's own:
+that is not a core patch applies unchanged (H-rm84-omap1710, -ram, -nand, -ap-wake, -isc, -keys; the N72's own:
 
 | Hack | Where | Real implementation |
 |---|---|---|
@@ -565,7 +564,7 @@ videodriver.dll generation).
 
 | Hack | Where | Real implementation |
 |---|---|---|
-| **H-p900-ose:** `src/qemu-ngage/p900-ose-replies.txt` = the P910i's table unchanged; `eka1/tools/swbp_waits.py` finds the same reply numbers in the P900's stubs for every line it can check, payloads [I] | `p900-ose-replies.txt` | a GSM-side model |
+| **H-p900-ose:** `src/qemu-ngage/p910i-ose-replies.txt` = the P910i's table unchanged; `eka1/tools/swbp_waits.py` finds the same reply numbers in the P900's stubs for every line it can check, payloads [I] | `p910i-ose-replies.txt` | a GSM-side model |
 
 Not modelled / not working (P900): no network, calls, SMS; no sound; jog dial, flip keypad (critakeypad.dll, the
 P800's driver) not checked (the flip switch works, owner-tested); Memory Stick, camera, Bluetooth, IrDA; unanswered OSE 0x0370, 0x0533/B1, 0x13E0.

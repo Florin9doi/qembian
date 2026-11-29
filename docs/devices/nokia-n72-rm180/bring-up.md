@@ -70,7 +70,7 @@ N70's sizes but most are relinked at other addresses.
 
 | # | Stall | Evidence | Fix |
 |---|---|---|---|
-| 1 | (board) the N72 machine | the inventory above | `-M nokian72` (128 MB, OMAP1710 IDs, the N70's display and keys, `rm1_patches_n72`), `ngage_run.py` MODELS `nokian72`, `isi-replies-rm180.txt` (the N70's table, unchanged) |
+| 1 | (board) the N72 machine | the inventory above | `-M nokian72` (128 MB, OMAP1710 IDs, the N70's display and keys, `rm1_patches_n72`), `ngage_run.py` MODELS `nokian72`, `isi-replies-rm84.txt` (the N70's table, unchanged) |
 
 Nothing else stopped the boot. The unanswered modem requests are the N70's (`02 06`, `09 1F`, `09 DE`, `17 2F`,
 `19 0A`, `31 30`, `41 08`, `54 0D`, `D7 09`, `DB 01/05`, ...) and so are the three `38 0E` reports (`61 01 01 5A..5C`)
