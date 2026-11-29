@@ -1247,8 +1247,25 @@ static void ra2_ir_port_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
     qemu_register_reset(ra2_ir_reset, p);
 }
 
+/*
+ * H-ra2-rtc-utc: the 9500 / 9300 / 9300i take the OMAP1 RTC (0xFFFB4800) as UTC and add the Home city's offset
+ * [V run]. QEMU's RTC computes its registers at reset from qemu_get_timedate() and localtime_r(), so with the
+ * launchers' -rtc base=localtime they read local time + the host offset (Desk Monday 02:20 at host Sunday 22:20,
+ * UTC+2) [V]. This QEMU process runs only this phone, so its time zone is UTC and the RTC holds UTC from its first
+ * value (the N70's ISI time takes UTC from the same clock). Not a register write after QEMU's reset: the
+ * registers are refreshed only by the RTC's 1 s tick and the phone reads them before the first one [V run].
+ * At every boot the phone stops the RTC, writes 2006-01-01 10:10:00, starts it and reads the time back within that
+ * first second, so it gets the value from QEMU's reset, not its own (also with the RTC left running) [V run].
+ */
+static void ra2_rtc_utc_init(void)
+{
+    setenv("TZ", "UTC0", 1);
+    tzset();
+}
+
 static void ra2_devices_9500(MachineState *machine, struct omap_mpu_state_s *mpu)
 {
+    ra2_rtc_utc_init();                 /* the RTC holds UTC (H-ra2-rtc-utc) */
     ra2_ir_port_init(get_system_memory(), mpu);     /* IrDA on UART3 */
     ra2_cover_init(mpu);                /* the cover panel on Microwire CS0: graphic console 1 */
     ra2_kbd_init(OBJECT(machine), mpu); /* keyboard controller and lid on I2C 0x56, MPUIO 2 */

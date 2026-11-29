@@ -301,6 +301,13 @@ no kernel change. Record/replay (3) is still open.
   no memory-write op (forcing a branch flag needed a whole new boot); logging catches on hot kernel paths
   (`DTimer::After`, the tick one-shot) from boot stalled the start-up, so add them later with `break` or use
   `?r2==N` conditions; no delta-queue walker (the frozen tick queue was found by walking links by hand).
+- **From the 9210 boot clock (2026-11-29, H-rae3-rtc):** finding "where does the kernel keep the time" took a RAM diff
+  by hand (two `dump`s 10 s apart, words that grew by 10 or by 10^7: a `ngage_sess.py ramdiff SECS` op would print
+  them with their VAs); there is no physical-to-virtual lookup (`gva2gpa` the other way: 2048 monitor calls over the
+  kernel's VA range found 0x8040476C; the offline page-table walk read the wrong TTB for the 9210, ngage_run.py's
+  `ttb=0x03000000`); `cont` after a write watchpoint fired re-hit the same store (bootstrap clearing loop) for ever, so
+  a watch on a word that a loop clears is useless without a "skip N hits" or "value != 0" condition; the 9210 catch-all
+  logs only the first 16 accesses per word (`RAE3_LOGALL=1` added, minus the clock block's idle writes).
 - **Live GL server on the N9, from the swap-wait hunt (2026-12-03):** gdb attached to the running server (SCHED_FIFO)
   stalls the phone (0-2 fps in the measured run), and a gdb killed by `timeout` with breakpoints inserted kills the
   server at the next hit (end with SIGINT, then `detach`). gdb can't unwind TI's libraries, and an address breakpoint

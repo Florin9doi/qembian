@@ -213,7 +213,8 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
 - Cover keypad: digits, * #, softkeys, select, send, end confirmed; the four scroll keys (matrix (0,1)
   (2,1) (3,1) (4,1)) unconfirmed; the cover UI stopped reacting after some scroll presses and after
   Select -> Save ("Contacts not ready": the SIM phonebook path is not answered).
-- No persistence (see H-ra2-doc), no RTC model check (clock shows 10:14 at boot), no network/calls/SMS,
+- No persistence (see H-ra2-doc); the clock is the host's (the RTC holds UTC: the board runs QEMU in the UTC
+  time zone, H-ra2-rtc-utc; before, it showed local + twice the host offset); no network/calls/SMS,
   no audio, no camera, no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
 - The start-up logo appears only on the inner display; whether the real phone shows one on the cover
   is not known.
@@ -240,6 +241,7 @@ find the specified object". C: itself was fine (`fsck.fat` clean); `Shortcuts.da
 
 Why setting the clock freezes the tick queue is open: Custom.ldd's handler computes the difference to the current
 time (0x500AC074..) and either shifts by `seconds << 6` ticks (|d| < 15 s, 0x500ACE60) or sets the time
-(0x500ACE6C) [V calls, I meaning]. Our `rtc` gives UTC while the board clock runs on host local time, so the second
-path ran. The same freeze may follow any large clock change (Clock app, sync) on the RA-2 boards [I, untested].
+(0x500ACE6C) [V calls, I meaning]. Our `rtc` gives UTC while the board clock then ran on host local time plus the
+host offset (QEMU's OMAP RTC; now UTC, H-ra2-rtc-utc), so the second path ran; with both in UTC the first path may
+run now [I, untested]. The same freeze may follow any large clock change (Clock app, sync) on the RA-2 boards [I, untested].
 Tests: `tests/ngage_isi_test.c` `test_reply_data_byte_match`, `test_ra2_table_startup`.

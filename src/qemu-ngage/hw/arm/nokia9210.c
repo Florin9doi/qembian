@@ -40,6 +40,10 @@
 #include "nokia9210_ir.h"
 #include "ngage_irlink.h"
 #include "system/system.h"
+#include "system/rtc.h"
+#include "qemu/cutils.h"
+#include "nokia9210_rtc.h"
+#include "nokia9210_ccont.h"
 
 #define RAE3_BANK0      0x00000000u
 #define RAE3_BANK0_SIZE (8 * MiB)
@@ -75,7 +79,17 @@ static void rae3_unknown_log(Rae3Unknown *u, hwaddr addr, bool wr, uint64_t val,
 {
     gpointer k = GUINT_TO_POINTER((guint)(addr & ~3u));
     guint n = GPOINTER_TO_UINT(g_hash_table_lookup(u->seen, k));
+    static int logall = -1;     /* RAE3_LOGALL=1: every access, not only the first 16 per word (debugging) */
 
+    if (logall < 0) {
+        logall = getenv("RAE3_LOGALL") && atoi(getenv("RAE3_LOGALL"));
+    }
+    if (logall) {
+        if ((u->base + addr) >> 12 == 0x05002) {
+            return;             /* the clock block: written on every idle pass */
+        }
+        n = 0;
+    }
     if (n < 16) {
         g_hash_table_insert(u->seen, k, GUINT_TO_POINTER(n + 1));
         qemu_log_mask(LOG_UNIMP, "nokia9210: %s %08" HWADDR_PRIx " %u %08" PRIx64 " pc=%08x%s\n",
@@ -814,6 +828,82 @@ static void rae5_doc_patch(uint8_t *rom)
     info_report("nokia9210i: H-rae5-doc: Medata.pdd's TrueFFS -> block device stand-in");
 }
 
+/* The host's time in UTC seconds (QEMU -rtc): base=localtime gives local fields with tm_gmtoff set; base=utc or
+ * a date gives UTC fields, gmtoff 0 */
+static int64_t rae3_host_utc(void)
+{
+    struct tm tm;
+
+    qemu_get_timedate(&tm, 0);
+    return mktimegm(&tm) - tm.tm_gmtoff;
+}
+
+/* H-rae3-rtc / H-rae5-rtc-base (nokia9210_rtc.h): the kernel's cold-start time = the host's UTC time; on the
+ * 9210i also cmt.ext's factory clock date = the host's UTC midnight, from which the CCONT counters count */
+static void rae3_rtc_patch_rom(uint8_t *rom, size_t len, bool is_i)
+{
+    time_t utc = rae3_host_utc();
+    struct tm tm;
+    long off;
+
+    if (getenv("RAE3_NO_RTC")) {                /* experiments: the ROM's own 01/01 10:10 and 1984-04-01 */
+        return;
+    }
+    gmtime_r(&utc, &tm);
+    off = rae3_rtc_patch(rom, len, tm.tm_year + 1900, tm.tm_mon, tm.tm_mday - 1, tm.tm_hour, tm.tm_min,
+                         tm.tm_sec);
+    if (off < 0) {
+        warn_report("nokia9210: the kernel's cold-start time block was not found; H-rae3-rtc not applied");
+    } else {
+        info_report("nokia9210: H-rae3-rtc: boot clock %04d-%02d-%02d %02d:%02d:%02d UTC (kernel %08lx)",
+                    tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                    0x50000000ul + (unsigned long)off);
+    }
+    if (is_i) {
+        off = rae5_rtc_base_patch(rom, len, rae5_rtc_base_for(utc));
+        if (off < 0) {
+            warn_report("nokia9210i: cmt.ext's factory clock date was not found; H-rae5-rtc-base not applied");
+        } else {
+            info_report("nokia9210i: H-rae5-rtc-base: cmt.ext clock base = today 00:00 UTC (%08lx)",
+                        0x50000000ul + (unsigned long)off);
+        }
+    }
+}
+
+/* H-rae3-ccont (nokia9210_ccont.h): the CCONT's clock on cmt.ext's serial bus, +0xB0 out, +0x1B0 in */
+static Rae3Ccont rae3_ccont;
+
+static uint64_t rae3_ccont_mmio_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return opaque ? rae3_ccont.rx : 0;            /* opaque set = the receive register */
+}
+
+static void rae3_ccont_mmio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    if (!opaque) {
+        rae3_ccont_tx(&rae3_ccont, val, rae3_host_utc());
+    }
+}
+
+static const MemoryRegionOps rae3_ccont_ops = {
+    .read = rae3_ccont_mmio_read, .write = rae3_ccont_mmio_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 1 },
+};
+
+static void rae3_ccont_attach(MemoryRegion *sys)
+{
+    MemoryRegion *out = g_new(MemoryRegion, 1), *in = g_new(MemoryRegion, 1);
+    int64_t now = rae3_host_utc();
+
+    /* power applied at the host's UTC midnight: the counters give the time of day (the 9210i's base, above) */
+    rae3_ccont_init(&rae3_ccont, now - ((now % 86400) + 86400) % 86400);
+    memory_region_init_io(out, NULL, &rae3_ccont_ops, NULL, "nokia9210.ccont-out", 1);
+    memory_region_add_subregion_overlap(sys, 0x050120b0, out, 10);
+    memory_region_init_io(in, NULL, &rae3_ccont_ops, in, "nokia9210.ccont-in", 1);
+    memory_region_add_subregion_overlap(sys, 0x050121b0, in, 10);
+}
+
 static void rae5_doc_init(MemoryRegion *sys)
 {
     MemoryRegion *m = g_new(MemoryRegion, 1);
@@ -1349,6 +1439,7 @@ static void nokia9210_init(MachineState *machine)
     if (is_i) {
         rae5_doc_patch((uint8_t *)rom);
     }
+    rae3_rtc_patch_rom((uint8_t *)rom, len, is_i);
 
     rae3_unknown(sys, 0, 0x100000000ULL, "nokia9210.unknown", -100);
     rae3_flash(sys, RAE3_BANK0, (uint8_t *)rom, RAE3_BANK0_SIZE, RAE3_BANK0_SIZE, 0x8864, "nokia9210.flash0");
@@ -1372,6 +1463,7 @@ static void nokia9210_init(MachineState *machine)
     memory_region_init_io(sram, NULL, &rae3_api_ops, NULL, "nokia9210.dsp-api", RAE3_SRAM_SIZE);
     memory_region_add_subregion(sys, RAE3_SRAM_BASE, sram);
     rae3_soc_init(sys, cpu);
+    rae3_ccont_attach(sys);
     if (is_i) {
         rae5_doc_init(sys);
     }

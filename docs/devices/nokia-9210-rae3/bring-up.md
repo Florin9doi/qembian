@@ -17,7 +17,10 @@ screen, the QWERTY keyboard, the command buttons and the application keys work: 
 
 Not modelled: the cellular side's radio (cmt.ext runs on this CPU; its DSP is a boot-handshake stand-in, no network,
 no SIM), sound, the cover display and keypad (phone side), the memory card (the door reads open: no card),
-the serial port, the RTC (the clock starts at 01:01 or the last saved time).
+the serial port, the RTC: the kernel keeps time in RAM only and starts every cold boot at its own default
+(01/01 10:10); the board gives it the host's UTC time instead (H-rae3-rtc, 2026-11-29: the Desk clock and Control panel
+> Date and time show the host's date, the time with the Home city's offset). The phone's own source, cmt.ext's CCONT
+RTC, is not modelled.
 
     python3 eka1/tools/ngage_phone.py --model nokia9210 --phone NAME [--fresh]   # the window (C: kept in build/ngage/phones/NAME.flash)
     python3 eka1/tools/ngage_sess.py -s NAME --model nokia9210 --catch pabt,dabt,undef --flash FILE start   # a debug session
@@ -119,8 +122,8 @@ The 9210 names itself "EPOC" (in Unicode). Tests: `tests/nokia9210_ir_test.c`, `
 1. The cellular side: cmt.ext runs the GSM stack on this CPU against a DSP stand-in; no SIM, no network. Its SIM
    interface, the DSP's per-frame protocol and the CTSI frame interrupts are the next layer (the phone application
    opens, "No contacts").
-2. The cover display and keypad (phone side), sound, the RTC (time at boot), the memory card (a card image
-   behind the 0x0500A000 host).
+2. The cover display and keypad (phone side), sound, a kept PMM and CCONT (so a time set by hand survives a
+   power-off; H-rae3-ccont), the memory card (a card image behind the 0x0500A000 host).
 4. IrDA phone to phone: 9210 to an emulated 6600 stops at "Connecting…" (docs/research/rae3-irda.md "Phone to phone").
 3. The language area (device 8 below 0x24DE00 in the .13x files) is not loaded; the core ROM's English is used.
 
@@ -129,7 +132,9 @@ The 9210 names itself "EPOC" (in Unicode). Tests: `tests/nokia9210_ir_test.c`, `
 State (2026-11-26): **the Series 80 Desk**, from the phone's own unmodified ROM, on the 9210's board with three
 differences. First boot ~2 min to the Home city wizard (the phone formats its blank C: itself: EPOC FAT12,
 15360 sectors), F1 through the wizard to the Desk; a second boot from the kept C: goes straight to the Desk (with
-the "Time and date" query: no RTC, as on the 9210). Evidence: `build/evidence/rae5/01-home-city.png`,
+no "Time and date" query since 2026-11-29: its cmt.ext sets the time from the CCONT clock model and a
+base the board makes the host's UTC midnight, H-rae3-ccont / H-rae5-rtc-base; before, it showed its factory
+1984 date and asked at every boot). Evidence: `build/evidence/rae5/01-home-city.png`,
 `02-desk.png`, `03-second-boot-desk.png`.
 
     python3 -I eka1/tools/rae3_extract.py RAE53006.000 eka1/rae5/core/ROM.bin --rae5 [RAE53006.00A]

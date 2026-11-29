@@ -177,6 +177,8 @@ Environment knobs (experiments):
 | `NGAGE_ITEM12=N` | NOS product data item 12, the SW start-up reason (Q44) |
 | `NGAGE_POWERON=N` | UEM power-on reason register (Q51) |
 | `NGAGE_RTC=...` | QEMU `-rtc` value the launchers pass (default `base=localtime`): the phones' clock (H-uem-rtc; the N70, N72 and N90 get it as UTC over ISI, H-rm84-rtc), e.g. `base=2005-06-15T15:20:00` |
+| `RAE3_NO_RTC=1` | 9210 / 9210i: keep the ROM's own clock defaults, the kernel's 01/01 10:10 and the 9210i cmt.ext's 1984-04-01 (H-rae3-rtc, H-rae5-rtc-base) |
+| `RAE3_LOGALL=1` | 9210 / 9210i: log every catch-all access, not only the first 16 per word (except the 0x05002000 clock block, written on every idle pass) |
 
 ## Debugging
 
