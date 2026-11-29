@@ -29,6 +29,24 @@ MODELS = {
         containers=0x80000398,              # K:: object containers (processes first)
         code=(0x5031af9c, 0x51170000),      # ROM code range for return-address scans
         ttb=0x0A074000),
+    'nokia3650': dict(
+        machine='nokia3650', root=ROOT / 'eka1/nhl8',
+        rom=ROOT / 'eka1/nhl8/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl8/extracted/NHL83041.726',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
+        fatal=0x5034dd44,                   # Kern::Fault's body (0x5034dd3c: reason + 0x10000, falls in; r0 = category, r1 = reason), same code as the 3660's [V static]
+        cur_thread=0x80006740,              # N-Gage kernel-data layout (the 3650/3660 ROMs hold the same constants) [I]
+        containers=0x80000398,
+        code=(0x5033af9c, 0x51230000),      # ekern start .. an upper bound [I]
+        ttb=0x0A074000),
+    'nokia3660': dict(
+        machine='nokia3660', root=ROOT / 'eka1/nhl8x',
+        rom=ROOT / 'eka1/nhl8x/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl8x/extracted/NHL83050.826',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
+        fatal=0x5032ae68,                   # Kern::Fault's body (0x5032ae60: reason + 0x10000, falls in; r0 = category, r1 = reason); it ends at the halt 0x5031b244 [V static]
+        cur_thread=0x80006740,              # N-Gage kernel-data layout (the 3650/3660 ROMs hold the same constants) [I]
+        containers=0x80000398,
+        code=(0x50317f9c, 0x51230000),      # ekern start .. an upper bound [I]
+        ttb=0x0A074000),
     'nokia6600': dict(
         machine='nokia6600', root=ROOT / 'eka1/nhl10',
         rom=ROOT / 'eka1/nhl10/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl10/extracted/NHL105530.26',
@@ -59,6 +77,17 @@ MODELS = {
         vectors=0xffff0000,
         sdram=(0x10000000, 0x04000000),
         ttb=0x10000000),
+    'nokia6680': dict(
+        machine='nokia6680', root=ROOT / 'eka1/rm36/core',
+        rom=ROOT / 'eka1/rm36/core/ROM.bin', ppm=ROOT / 'eka1/rm36/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm1.txt',
+        fatal=0x5001e664,
+        cur_thread=0x800018c8,
+        containers=0x8000048c,
+        code=(0x50009f9c, 0x50c00000),
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x04000000),
+        ttb=0x10000000),
     'nokia9210': dict(
         machine='nokia9210', root=ROOT / 'eka1/rae3/core',
         rom=ROOT / 'eka1/rae3/core/ROM.bin', ppm=ROOT / 'eka1/rae3/core',
@@ -67,6 +96,17 @@ MODELS = {
         cur_thread=0x80007214,              # ported from the N-Gage (32 users agree) [V code match]
         containers=0x80000264,              # ported from the N-Gage (11 users agree) [V code match]
         code=(0x50000f70, 0x50bd0000),
+        sdram=(0x03000000, 0x01000000),
+        thread_sp=0x160,                    # DThread saved SP (6.0 kernel; +0x158 on 6.1+) [V a thread's saved registers]
+        ttb=0x03000000),
+    'nokia9210i': dict(
+        machine='nokia9210i', root=ROOT / 'eka1/rae5/core',
+        rom=ROOT / 'eka1/rae5/core/ROM.bin', ppm=ROOT / 'eka1/rae5/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rae3.txt',
+        fatal=0x50016270,                   # Kern::Fault body [V static ROM]
+        cur_thread=0x80007214,              # 21 literal users in the RAE-5 ROM [V code match]
+        containers=0x80000264,              # 17 literal users [V code match]
+        code=(0x50001f9c, 0x50fd0000),
         sdram=(0x03000000, 0x01000000),
         thread_sp=0x160,                    # DThread saved SP (6.0 kernel; +0x158 on 6.1+) [V a thread's saved registers]
         ttb=0x03000000),

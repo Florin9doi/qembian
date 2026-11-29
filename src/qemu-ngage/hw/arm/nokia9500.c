@@ -1405,12 +1405,34 @@ static void rm1_patches_n70(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm84-drmhelper", 0x508214e4, 0x1c0444a5, 0x46c04770);
 }
 
+static void rm1_patches_6680(uint8_t *core, gsize len)
+{
+    /* Nokia 6680 (RM-36 V 5.04.40): the 6630's patches at RM-36's addresses (+0x7BD0 for DSP/Bal/EapGwc) */
+    rm1_patch(core, len, "H-rm36-dsp-boot", 0x5024a954, 0x1afffffb, 0xe1a00000);
+    rm1_patch(core, len, "H-rm36-dsp-timeout", 0x50240458, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d7a8, 0xe92d40f0, 0xe3a00000);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d7ac, 0xe24dd008, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d6e0, 0xe92d4030, 0xe3a00000);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d6e4, 0xe24dd00c, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm36-eapgwc", 0x50230384, 0x2600d12c, 0x2600e02c);
+    rm1_patch(core, len, "H-rm36-eapgwc", 0x502312d8, 0xd1282800, 0xe0282800);
+    rm1_patch(core, len, "H-rm36-secenvinit", 0x502f2cdc, 0x4657b5f0, 0x47702000);
+    rm1_patch(core, len, "H-rm36-drmhelper", 0x50ac14bc, 0x4c19b510, 0x42402001);
+    rm1_patch(core, len, "H-rm36-drmhelper", 0x50ac14c0, 0x1c0444a5, 0x46c04770);
+}
+
 static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false };
+static const Rm1Phone rm1_phone_6680 = { "nokia6680", "eka1/rm36/core", rm1_patches_6680, false };
 static const Rm1Phone rm1_phone_n70 = { "nokian70", "eka1/rm84/core", rm1_patches_n70, true };
 
 static void nokia6630_init(MachineState *machine)
 {
     rm1_board_init(machine, &rm1_phone_6630);
+}
+
+static void nokia6680_init(MachineState *machine)
+{
+    rm1_board_init(machine, &rm1_phone_6680);
 }
 
 static void nokian70_init(MachineState *machine)
@@ -1581,6 +1603,26 @@ static const TypeInfo nokia6630_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+static void nokia6680_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    mc->desc = "Nokia 6680 (RM-36, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
+    mc->init = nokia6680_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");     /* as the 6630 */
+    mc->default_ram_size = 64 * MiB;                        /* as the 6630 */
+    mc->default_ram_id = "nokia6680.sdram";
+}
+
+static const TypeInfo nokia6680_type = {
+    .name = MACHINE_TYPE_NAME("nokia6680"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokia6680_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void nokian70_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1609,6 +1651,7 @@ static void nokia9500_register(void)
     type_register_static(&nokia9300i_type);
     type_register_static(&nokia9500_type);
     type_register_static(&nokia6630_type);
+    type_register_static(&nokia6680_type);
     type_register_static(&nokian70_type);
     type_register_static(&nokia7710_type);
 }

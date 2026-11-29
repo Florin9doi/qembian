@@ -100,6 +100,7 @@ typedef struct {
     uint32_t screen_chunk_ptr;      /* H-ngage-fb: kernel word holding the screen chunk (0 = off) */
     bool screen_rgb565;             /* screen chunk pixels: RGB565 (EColor64K), else 0RGB 4444 */
     uint32_t nos_rx_dfc, nos_rx_flag;   /* the stub's ISI delivery DFC and flag (0 = none) */
+    uint32_t nos_item14;            /* product data item 14 (the product code) when not 0: the 3660's product_info */
     uint32_t trace_mask_or;         /* bits set in the ROM header's trace mask (+0xD8) */
     uint16_t flash_manuf, flash_device;     /* the ID every chip answers (CFI01: Intel commands) */
     uint16_t flash_device1;                 /* chips 1.. if they differ (0 = flash_device) */
@@ -1411,6 +1412,8 @@ static const MemoryRegionOps ngage_nostrace_ops = {
 #include "ngage_nhl10_nos_stub.h"
 #include "ngage_rm51_nos_stub.h"
 #include "ngage_nhl2_nos_stub.h"
+#include "ngage_nhl8_nos_stub.h"
+#include "ngage_nhl8x_nos_stub.h"
 static bool ngage_flash_restored;    /* Q55: saved flash applied, not a factory-fresh phone */
 #include "ngage_isi.h"
 #include "ngage_keys.h"
@@ -1630,6 +1633,10 @@ static void ngage_nos_write(void *opaque, hwaddr addr, uint64_t val, unsigned si
                 pending = ngage_nos_items[i].pending;
                 src = "";
             }
+        }
+        if (item == 14 && ngm->nos_item14) {
+            value = ngm->nos_item14;
+            src = " (model product code)";
         }
         if (item == 12 && ngage_flash_restored) {
             /* Q55: 105 makes Starter run the deep factory restore, which formats the user area
@@ -2041,6 +2048,60 @@ static const NgageModel ngage_nhl2 = {
     .md5_entries = { 0x7fd0, 0x7fe8 },
 };
 
+/*
+ * Nokia 3650 (NHL-8 V 04.17) and 3660 (NHL-8X V 05.08): the N-Gage's generation of kernel, not the 7650's (506 ekern
+ * exports, the N-Gage's ordinals 469/394/493/7/479/64, bootstrap digests at ROM 0x8F00/0x8F18, three flash banks), so the
+ * model is the RH-29's with the values read from these ROMs (statically; none of it has been run). NOS alias 0x51400000
+ * as the N-Gage. Stub: nos_standin.S with the ROM's own ekern addresses (build.sh).
+ * [U] nchips 3 (the ROM spans chips 0..2 of the bank table; chip count and flash IDs are the N-Gage's defaults),
+ * the fatal-fault address in ngage_run.py, the 3660's RGB565 screen (3650: 12-bit as the N-Gage).
+ */
+static const uint32_t ngage_nhl8_nos_exports[][2] = {
+    { 0x514a1440, NGAGE_NHL8_NOS_SYM_nos_channel_ctor },
+    { 0x514a0ac4, NGAGE_NHL8_NOS_SYM_nos_channel_open },
+};
+
+static const NgageModel ngage_nhl8 = {
+    .name = "nokia3650",
+    .nchips = 3,
+    .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006e0000, 2 } },
+    .nrom_map = 3,
+    .nos_alias = 0x51400000,
+    .stub = ngage_nhl8_nos_stub, .stub_len = sizeof(ngage_nhl8_nos_stub), .stub_va = NGAGE_NHL8_NOS_STUB_VA,
+    .nos_exports = ngage_nhl8_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_nhl8_nos_exports),
+    .screen_chunk_ptr = 0x800066ec,
+    .nos_rx_dfc = 0x8000be38,           /* nos_standin.S RX_DFC / RX_FLAG with this ROM's RAM base */
+    .nos_rx_flag = 0x8000be30,
+    .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+};
+
+static const uint32_t ngage_nhl8x_nos_exports[][2] = {
+    { 0x514a147c, NGAGE_NHL8X_NOS_SYM_nos_channel_ctor },
+    { 0x514a0b00, NGAGE_NHL8X_NOS_SYM_nos_channel_open },
+};
+
+static const NgageModel ngage_nhl8x = {
+    .name = "nokia3660",
+    .nchips = 3,
+    .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006d0000, 2 } },
+    .nrom_map = 3,
+    .nos_alias = 0x51400000,
+    .stub = ngage_nhl8x_nos_stub, .stub_len = sizeof(ngage_nhl8x_nos_stub), .stub_va = NGAGE_NHL8X_NOS_STUB_VA,
+    .nos_exports = ngage_nhl8x_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_nhl8x_nos_exports),
+    .screen_chunk_ptr = 0x800066ec,
+    .screen_rgb565 = true,              /* [U] Wikipedia: 16-bit display */
+    .nos_rx_dfc = 0x8000bfa0,
+    .nos_rx_flag = 0x8000bf98,
+    /*
+     * The 3660's product_info (ROM 0x50414330) reads item 14 and accepts the codes 0x2186404, 0x2186468, 0x21864cc,
+     * 0x2186530 and 0x2186594 (all lead to the same state 3) or value/100 in {0, 1004, 4400}; with 0 it reads item 15
+     * and, for an index of 0 or 1, ends in the "product_" panic (reason 0) at 0x50414ac8 [V static]. Which of the
+     * five is this phone's is not known: the lowest, as any of them takes the same path [U].
+     */
+    .nos_item14 = 0x2186404,
+    .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+};
+
 /* the NOS exports enosdriver.ldd imports (hidden module 0x504128B0, nos_standin_nhl10.S) */
 static const uint32_t ngage_nhl10_nos_exports[][2] = {
     { 0x528887e8, NGAGE_NHL10_NOS_SYM_nos_export1 },
@@ -2268,7 +2329,10 @@ static void ngage_init(MachineState *machine)
             t->t[i].irq = in[i];                                         /* IrqTimer<i> */
         }
         ngage_fiq_group_irq = in[26];                       /* the CTSI FIQ group (H-nos-fbus-tx) */
-        ngage_keys_init(sys, in[25], ngm == &ngage_rm51 ? NGAGE_KPD_RM51 : (ngm == &ngage_nhl10 || ngm == &ngage_nhl2) ? NGAGE_KPD_NHL10 : NGAGE_KPD_NGAGE);  /* 7650: the 6600's ekeyb (94% same code, same key lists) [V] */                       /* keypad, IrqCTSI_IRQ (Q53) */
+        ngage_keys_init(sys, in[25], ngm == &ngage_rm51 ? NGAGE_KPD_RM51
+            : (ngm == &ngage_nhl10 || ngm == &ngage_nhl2 || ngm == &ngage_nhl8) ? NGAGE_KPD_NHL10
+            : (ngm == &ngage_nhl8x) ? NGAGE_KPD_NHL8X
+            : NGAGE_KPD_NGAGE);  /* 7650: the 6600's ekeyb (94% same code, same key lists) [V] */ /* keypad, IrqCTSI_IRQ (Q53) */
         ngage_lprf_setup();                                 /* Bluetooth, CBus dev 5, CTSI 2 */
         ngage_mmc_init(sys, in, ngage_mmc_file);            /* MMC 21-24, DMA channels 6.. [I] */
         memory_region_init_io(&t->mr, NULL, &ngage_timer_ops, t, "ngage.timers",
@@ -2403,6 +2467,18 @@ static void ngage_init_nhl2(MachineState *machine)
     ngage_init(machine);
 }
 
+static void ngage_init_nhl8(MachineState *machine)
+{
+    ngm = &ngage_nhl8;
+    ngage_init(machine);
+}
+
+static void ngage_init_nhl8x(MachineState *machine)
+{
+    ngm = &ngage_nhl8x;
+    ngage_init(machine);
+}
+
 static void ngage_init_nhl10(MachineState *machine)
 {
     ngm = &ngage_nhl10;
@@ -2494,6 +2570,40 @@ static const TypeInfo ngage_nhl2_machine_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+/* Nokia 3650 */
+static void ngage_nhl8_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia 3650 (NHL-8, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_nhl8;
+}
+
+static const TypeInfo ngage_nhl8_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia3650"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_nhl8_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+/* Nokia 3660 */
+static void ngage_nhl8x_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia 3660 (NHL-8X, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_nhl8x;
+}
+
+static const TypeInfo ngage_nhl8x_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia3660"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_nhl8x_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 /* Nokia 3230 */
 static void ngage_rm51_class_init(ObjectClass *oc, const void *data)
 {
@@ -2515,6 +2625,8 @@ static void ngage_machine_init(void)
 {
     type_register_static(&ngage_machine_type);
     type_register_static(&ngage_nhl2_machine_type);
+    type_register_static(&ngage_nhl8_machine_type);
+    type_register_static(&ngage_nhl8x_machine_type);
     type_register_static(&ngage_nhl10_machine_type);
     type_register_static(&ngage_rm51_machine_type);
 }
