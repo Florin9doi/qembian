@@ -149,13 +149,13 @@ class Ra2Irda(unittest.TestCase):
         element that emptied the UART's FIFO (setup deactivated the channel, the transfer still ran): the RX
         buffer got frame + 1 byte, Euart3.pdd's count came out one high, and a 2052-byte frame (the first full
         OBEX packet from ngage_irsend.py) exceeded its 0x802 limit and was delivered empty ("the other device
-        cancelled the transfer"). Patch 0030: an opt-in channel whose request has dropped moves nothing."""
+        cancelled the transfer"). Patch 0031: an opt-in channel whose request has dropped moves nothing."""
         pt = (REPO / 'patches/qemu-ngage/0031-omap-dma-cpc-per-element.patch').read_text()
         self.assertIn('+    if (omap_dma_cpc_elem(s, ch) && !(s->dma->drqbmp & (1ULL << ch->sync))) {', pt)
         self.assertIn('+        dma->bytes = 0;', pt)
         self.assertIn('+    if (!bytes) {', pt)          # the do-while in transfer_generic would move one
 
-    def test_patch_0030_is_opt_in(self):
+    def test_patch_0031_is_opt_in(self):
         """CPC per element only for the requests the board names: the XBUS poller (UART2 RX) keeps patch 0010"""
         pt = (REPO / 'patches/qemu-ngage/0031-omap-dma-cpc-per-element.patch').read_text()
         self.assertIn('void omap_dma_cpc_last(struct soc_dma_s *dma, int sync)', pt)
@@ -193,6 +193,24 @@ class Ra2Irda(unittest.TestCase):
         rom = ROM.read_bytes()
         self.assertEqual(rom_word(rom, 0x5011CE9C + 14 * 4), 12)
         self.assertEqual(rom_word(rom, 0x5011CE9C + 18 * 4), 1)
+
+
+class RtcUtc(unittest.TestCase):
+    """Regression rtc_local_time_plus_host_offset (H-ra2-rtc-utc): QEMU's OMAP1 RTC registers read local time + the
+    host offset (-rtc base=localtime, then localtime_r()); the 9500 / 9300 add the Home city's offset to the RTC,
+    and the Desk showed local + 4 h on a UTC+2 host (Monday 02:20 at Sunday 22:20). The board, not QEMU: the
+    process time zone is UTC on these phones, set at init (the phone reads the RTC before its first tick)."""
+
+    def test_utc_time_zone_on_9500_family(self):
+        f = func(BOARD, 'static void ra2_rtc_utc_init(void)')
+        self.assertIn('setenv("TZ", "UTC0", 1);', f)
+        self.assertIn('tzset();', f)
+        self.assertIn('ra2_rtc_utc_init();', func(BOARD, 'static void ra2_devices_9500('))
+        self.assertNotIn('ra2_rtc_utc_init', func(BOARD, 'static void ra2_devices_7710('))
+
+    def test_no_qemu_rtc_patch(self):
+        for p in (REPO / 'patches/qemu-ngage').glob('*.patch'):
+            self.assertNotIn('omap_rtc', p.read_text(errors='replace'), p.name)
 
 
 if __name__ == '__main__':

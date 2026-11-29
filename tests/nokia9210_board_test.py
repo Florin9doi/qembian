@@ -165,6 +165,46 @@ class Rae5DocStandin(unittest.TestCase):
         self.assertEqual(rom.find('Media.DiskOnChip'.encode('utf-16le')) + 0x50000000, 0x50098648)
 
 
+class Rae3BootClock(unittest.TestCase):
+    """Regression rae3_boot_clock_10_10 (H-rae3-rtc): every boot came up at 01/01/2001 10:10. The kernel's
+    cold-start time block is rewritten with the host's UTC time on both models; the patch itself:
+    tests/nokia9210_rtc_test.c."""
+
+    def test_applied_on_both_models(self):
+        init = func('static void nokia9210_init(')
+        self.assertIn('rae3_rtc_patch_rom((uint8_t *)rom, len, is_i);', init)
+        self.assertNotIn('rae3_rtc_patch_rom', init.split('if (is_i) {', 1)[1].split('}', 1)[0])
+        self.assertLess(init.index('rae3_rtc_patch_rom'), init.index('rae3_flash(sys, RAE3_BANK0'))
+
+    def test_utc_from_qemu_rtc(self):
+        self.assertIn('qemu_get_timedate(&tm, 0);', func('static int64_t rae3_host_utc('))
+        self.assertIn('- tm.tm_gmtoff', func('static int64_t rae3_host_utc('))
+        f = func('static void rae3_rtc_patch_rom(')
+        self.assertIn('tm.tm_mday - 1', f)        # TDateTime days count from 0
+
+
+class Rae5CellularClock(unittest.TestCase):
+    """Regression rae5_clock_1984_and_time_query (H-rae3-ccont, H-rae5-rtc-base): the 9210i's cmt.ext sets the
+    Symbian time from the CCONT counters + its base; the counters read 0 and the base was the factory 1984-04-01,
+    so every boot asked "Time and date". The models: tests/nokia9210_ccont_test.c, tests/nokia9210_rtc_test.c."""
+
+    def test_ccont_on_the_bus(self):
+        f = func('static void rae3_ccont_attach(')
+        self.assertIn('0x050120b0', f)
+        self.assertIn('0x050121b0', f)
+        self.assertIn('now - ((now % 86400) + 86400) % 86400', f)     # counts from the host's UTC midnight
+        self.assertIn('rae3_ccont_attach(sys);', func('static void nokia9210_init('))
+
+    def test_base_only_on_9210i(self):
+        f = func('static void rae3_rtc_patch_rom(')
+        self.assertIn('rae5_rtc_base_patch(rom, len, rae5_rtc_base_for(utc))', f.split('if (is_i) {', 1)[1])
+
+    def test_status_reads_power_lost(self):
+        # bit 0 of chip register 14 set = "kept": cmt.ext then took the erased record's base (01/01/2050)
+        h = (REPO / 'src/qemu-ngage/hw/arm/nokia9210_ccont.h').read_text()
+        self.assertNotIn('| 0x01', h)
+
+
 class Rae3Ram(unittest.TestCase):
     """Stall rae3_ram_16mb: the bootstrap stacks at 0x03FFFFF0 and sizes RAM at 0x03800000: 16 MB."""
 
