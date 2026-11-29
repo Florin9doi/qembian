@@ -35,3 +35,17 @@ class QemuFailure(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RomNamerNoManifest(unittest.TestCase):
+    def test_rom_namer_no_manifest(self):
+        """Regression rom_namer_no_manifest: the 9500 (eka1/ra2/core) has no output/rom/manifest.json; the
+        daemon's crash summary called rom_namer() and died, so a data-abort catch left no registers."""
+        nr = sys.modules['ngage_run']
+        with tempfile.TemporaryDirectory() as t:
+            old = nr.M.get('root')
+            nr.M['root'] = Path(t)
+            try:
+                self.assertIsNone(nr.rom_namer()(0x5011B5F0))
+            finally:
+                nr.M['root'] = old

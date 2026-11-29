@@ -137,15 +137,18 @@ python3 eka1/tools/ngage_phone.py --model nokia6600 --phone ir-2 --irda b
 `a` and `b` are the two ends of a local UDP link (ports 7470/7471). On one phone: Menu, Connect., Infrared (it
 listens for about two minutes). On the other: an item's Options, Send, Via infrared (e.g. a Calendar entry; the
 Gallery has no files on a fresh phone). The item arrives in the receiver's Messaging Inbox as "Infrared device".
-A UDP link (`a`, `b`, `udp:HOST:PORT@[LHOST]:LPORT`) is the board's own non-blocking socket (`-M ...,irda=`, in
-`ngage.c`): QEMU's udp chardev froze the whole phone once its peer exited (a blocking read after the "port
-unreachable" error, holding the main lock). Any other value is a QEMU chardev spec on the 2nd serial port
-(`tcp:...,server=on,wait=off` with a client on the other side, a host serial port such as `/dev/ttyUSB0`, whose
-baud rate follows the phone's), and `ngage_sess.py start --irda` takes the same values. Without `--irda`, a session writes what the phone transmits to `serial2`.
+The IR link is UDP: `a`, `b` or `udp:HOST:PORT@[LHOST]:LPORT` is the board's own non-blocking socket
+(`-M ...,irda=`, `ngage_irlink.c`), and `ngage_sess.py start --irda` takes the same values. (It replaced QEMU's udp
+chardev, which froze the whole phone once its peer exited.) Fallback, not the usual path: a `tcp:...` value or a host
+serial port such as `/dev/ttyUSB0` (a real IR dongle; its baud follows the phone's) goes on the 2nd serial port. Without
+`--irda`, a session writes what the phone transmits to `serial2`.
 The 6260 beams the same way (`--model nokia6260`); the 7650, 3650/3660 and 3230 have the port on, not tried yet (`NgageModel.irda`).
 The **9210** (`--model nokia9210`, its own UART: `nokia9210_ir.h`) beams to and from `ngage_irsend.py`: Menu, Tools,
 Receive via infrared / an entry's File, Send, Via infrared ([devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md) "IrDA").
-The link code (UDP socket or chardev) is shared: `ngage_irlink.c`.
+The **9500** (`--model nokia9500`, OMAP UART3 in SIR mode: `nokia9500_ir.h`) beams to and from `ngage_irsend.py` too:
+Chr + Right turns infrared on; send from a Calendar entry's File, Send, Via infrared
+([devices/nokia-9500-ra2/bring-up.md](devices/nokia-9500-ra2/bring-up.md) "IrDA"). UDP links only on this board.
+The link code (the UDP socket) is shared: `ngage_irlink.c`.
 
 ## How it fits together
 
@@ -155,7 +158,7 @@ The link code (UDP socket or chardev) is shared: `ngage_irlink.c`.
 | NOS stand-in | `src/qemu-ngage/nos-standin/nos_standin.S` | copied over the NOS entry; registers the variant interfaces as trap objects; each call goes to the board's NOS device (0x0C1F0000); also the RTC hand-over and the ISI delivery DFC |
 | ISI / PhoNet | `src/qemu-ngage/hw/arm/ngage_isi.c` | decodes NOSDRIVER sends; answers from `src/qemu-ngage/isi-replies.txt` (`reply RES REQ RESP BYTES`, `len=`, `echo`, `ind UNIT OBJ ...`) |
 | Keypad | `src/qemu-ngage/hw/arm/ngage_keys.c` | the matrix ekeyb scans; QEMU input → matrix |
-| Machine options | `-M ngage,ppm=DIR,isi=FILE,flash=FILE,mmc=FILE,irda=udp:HOST:PORT@[LHOST]:LPORT` | `irda=`: the IR link on the board's own UDP socket (models with IrDA; also `-M nokia9210`) |
+| Machine options | `-M ngage,ppm=DIR,isi=FILE,flash=FILE,mmc=FILE,irda=udp:HOST:PORT@[LHOST]:LPORT` | `irda=`: the IR link on the board's own UDP socket (models with IrDA; also `-M nokia9210`, `-M nokia9500`) |
 
 Environment knobs (experiments):
 

@@ -275,3 +275,15 @@ no kernel change. Record/replay (3) is still open.
 - **Conditional breakpoints** (`VA=LABEL?EXPR`) stopped on the first hit regardless of EXPR here too (P910i note above).
 - **The ARM objdump** is at `build/toolchains/arm-2009q3/bin/arm-none-symbianelf-objdump` on this machine (the doc's
   `~/gcc-builds` path does not exist); `nokia6630` now has a `panic` catch (RThread::Panic 0x500ce040).
+
+## From the 9500 IrDA (2026-11-29)
+
+- **A wizard runner for fresh 9500 boots:** every test needs a fresh flash and the start-up wizard (lid open, F9 x5
+  with ~12 s between presses; faster presses were lost or hung the wizard). A `ngage_sess.py` recipe op ("keys
+  F9:12s x5, then shot") or `ngage_phone.py --setup` would save ~3 minutes per run.
+- **Catches that tell user faults from kernel faults:** `dabt` froze the phone on an ordinary user-thread fault
+  (MMFControllerProxyServer KERN-EXEC 3 when an IR item arrived). A `dabt-kernel` variant (mode/address filter)
+  would leave user faults to the kernel, as on the phone.
+- **The crash summary needs no ROM manifest:** it died on the 9500 (no `output/rom/manifest.json`), so the first
+  data abort left no registers. Fixed (`rom_namer` returns no names); a 9500 module list would give names.
+- **pkill -f in a tool command** matched its own shell and killed it; use the PIDs (`pgrep -f ...` then `kill`).

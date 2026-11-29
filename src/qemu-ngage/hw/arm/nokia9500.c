@@ -13,10 +13,13 @@
  *               cover-open, kbd-byte)
  *   Microwire CS0: the cover display (nokia9500_cover.c, its own graphic console; the inner panel
  *               is the OMAP LCD controller's console 0)
+ *   0xFFFB9800  UART3 replaced by the IrDA port in SIR mode (9500: nokia9500_ir.h, the IR link of
+ *               ngage_irlink.c)
  *   CS1..CS3    catch-all: every unmodelled access logged ("nokia9500:"), reads return the last
  *               write (so polling loops and probes show up)
- * Options: -M nokia9500,ppm=DIR[,isi=FILE]  DIR = eka1/ra2/images (ra2_extract.py output), FILE = the
- *          modem's ISI reply table (ngage_isi.c format)
+ * Options: -M nokia9500,ppm=DIR[,isi=FILE][,flash=FILE][,irda=udp:HOST:PORT@[LHOST]:LPORT]  DIR =
+ *          eka1/ra2/images (ra2_extract.py output), isi = the modem's ISI reply table (ngage_isi.c format),
+ *          flash = C: kept across boots, irda = the IR link's UDP socket (9500; without it IR is not linked)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -45,6 +48,8 @@
 #include "nokia9500_kbd.h"
 #include "nokia7710_input.h"
 #include "nokia6630_soc.h"
+#include "nokia9500_ir.h"
+#include "ngage_irlink.h"
 
 #define RA2_SDRAM_SIZE   (64 * MiB)
 #define RA2_CORE_LOAD    0x10600000     /* both phones' core ROM image (9500 C record, 7710 r06) [V] */
@@ -52,6 +57,7 @@
 static char *ra2_images;            /* -M nokia9500,ppm=DIR */
 static char *ra2_isi;               /* -M nokia9500,isi=FILE */
 static char *ra2_flash;             /* -M nokia9500,flash=FILE: C: kept across boots */
+static char *ra2_irda;              /* -M nokia9500,irda=udp:HOST:PORT@[LHOST]:LPORT: the IR link */
 static int ra2_flash_fd = -1;
 
 /* ---- catch-all for unmodelled chip selects (as ngage.c's) ---------------------------------- */
@@ -1046,8 +1052,203 @@ static void ra2_uart_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
     ra2_uart = u;
 }
 
+/*
+ * ---- UART3: the IrDA port (Euart3.pdd, COMM::3 of IrDa.esk; nokia9500_ir.h, docs/research/ra2-irda.md) ----
+ * The UART frames SIR itself: frames move by system DMA (TX request 18, RX 19), the link (ngage_irlink.c)
+ * carries the wrapped SIR stream. UDP only: QEMU's 2nd and 3rd serial ports stay with its own UART2 / UART3
+ * models (the XBUS overlay hides UART2, this one UART3), so there is no chardev to put the link on.
+ * Each TX frame reaches the link when its wire time at the phone's baud ends (VIRTUAL clock), together with
+ * its echo: the peer must not get a frame before the phone has finished it. Sent at once, the 9600 UA after
+ * SNRM reached ngage_irsend.py 57 ms before the phone switched to 115200 (the switch follows the echo); the
+ * peer's first 115200 frames were taken at 9600 and the link stalled (regression ir_tx_at_wire_end).
+ */
+typedef struct {
+    MemoryRegion mr;
+    Ra2Ir ir;
+    NgageIrLink link;
+    qemu_irq irq, drq_tx, drq_rx;
+    QEMUTimer *echo;
+    uint8_t wire[RA2_IR_WIRE_MAX];  /* the frame on the air: to the link at its wire end */
+    unsigned wire_len;
+    struct soc_dma_s *dma;
+    bool was_open;
+    bool in_link_rx;                /* the link is handing bytes over: no kick from inside (see ra2_ir_after) */
+    unsigned logged;
+    unsigned trace;                 /* accesses still to log after a long frame's end (-d unimp) */
+} Ra2IrPort;
+
+static void ra2_ir_cb_irq(void *o, bool l)
+{
+    qemu_set_irq(((Ra2IrPort *)o)->irq, l);
+}
+
+static void ra2_ir_cb_drq_tx(void *o, bool l)
+{
+    qemu_set_irq(((Ra2IrPort *)o)->drq_tx, l);
+}
+
+static void ra2_ir_cb_drq_rx(void *o, bool l)
+{
+    qemu_set_irq(((Ra2IrPort *)o)->drq_rx, l);
+}
+
+static void ra2_ir_cb_send(void *o, const uint8_t *wire, unsigned n)
+{
+    Ra2IrPort *p = o;
+
+    if (p->logged < 400) {
+        p->logged++;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: tx frame %u bytes (%u on the wire) %02x %02x, dma tx %x rx %x\n",
+                      ra2_ir_txfl(&p->ir), n, p->ir.tx[0], ra2_ir_txfl(&p->ir) > 1 ? p->ir.tx[1] : 0,
+                      omap_dma_sync_state(p->dma, RA2_IR_DRQ_TX), omap_dma_sync_state(p->dma, RA2_IR_DRQ_RX));
+    }
+    memcpy(p->wire, wire, n);
+    p->wire_len = n;
+}
+
+static void ra2_ir_cb_echo_after(void *o, unsigned wire_bytes)
+{
+    Ra2IrPort *p = o;
+
+    timer_mod(p->echo, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              (int64_t)wire_bytes * 10 * NANOSECONDS_PER_SECOND / MAX(p->ir.baud, 1200u));
+}
+
+static void ra2_ir_cb_baud(void *o, unsigned baud)
+{
+    ngage_irlink_set_baud(&((Ra2IrPort *)o)->link, baud);
+}
+
+/* after every change: log the port opening / closing, let the link hand over what it holds */
+static void ra2_ir_after(Ra2IrPort *p)
+{
+    bool open = ra2_ir_open(&p->ir);
+
+    if (open != p->was_open) {
+        p->was_open = open;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: port %s (%u baud; tx %u rx %u frames, %u dropped, %u bad)\n",
+                      open ? "on" : "off", p->ir.baud, p->ir.tx_frames, p->ir.rx_frames, p->ir.rx_dropped,
+                      p->ir.rx_bad);
+    }
+    /*
+     * Not while the link is inside ra2_ir_link_rx: the frame raises the RX DMA request, QEMU's DMA runs at
+     * once and reads RHR through this region, and a kick from there fed the same datagram again (its read
+     * position moves only after the call): every frame reached the phone twice and IrLAP disconnected
+     * (regression ir_link_rx_reentry, tests/nokia9500_board_test.py).
+     */
+    if (!p->in_link_rx && ngage_irlink_rx_pending(&p->link) && ra2_ir_rx_room(&p->ir)) {
+        ngage_irlink_kick(&p->link);
+    }
+}
+
+static void ra2_ir_echo_expire(void *opaque)
+{
+    Ra2IrPort *p = opaque;
+
+    for (unsigned i = 0; i < p->wire_len; i++) {
+        ngage_irlink_tx(&p->link, p->wire[i]);
+    }
+    p->wire_len = 0;
+    ra2_ir_echo(&p->ir);
+    ra2_ir_after(p);
+}
+
+static unsigned ra2_ir_link_room(void *opaque)
+{
+    return ra2_ir_rx_room(&((Ra2IrPort *)opaque)->ir);
+}
+
+static void ra2_ir_link_rx(void *opaque, const uint8_t *buf, unsigned n)
+{
+    Ra2IrPort *p = opaque;
+    unsigned before = p->ir.q_count + p->ir.rx_frames;
+
+    p->in_link_rx = true;
+    ra2_ir_line_rx(&p->ir, buf, n);
+    p->in_link_rx = false;
+    if (p->logged < 400 && p->ir.q_count + p->ir.rx_frames != before) {
+        p->logged++;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: rx %u bytes, %u frames queued (rx %u, dropped %u, bad %u)\n", n,
+                      p->ir.q_count, p->ir.rx_frames, p->ir.rx_dropped, p->ir.rx_bad);
+    }
+}
+
+static uint64_t ra2_ir_mmio_read(void *opaque, hwaddr a, unsigned size)
+{
+    Ra2IrPort *p = opaque;
+    unsigned rx_before = p->ir.rx_frames;
+    uint64_t v = ra2_ir_read(&p->ir, a & 0x3fc);
+
+    if (p->ir.rx_frames != rx_before && p->ir.sfreg >= 0x700 && p->logged < 400) {
+        p->trace = 40;              /* a long frame ended: show what the PDD does with it */
+    }
+    if (p->trace && (a & 0x3fc) != RA2_IR_RHR) {
+        p->trace--;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: R %02x = %02x (sfreg %u, tx_busy %d, rx_wait %u) pc=%08x\n",
+                      (unsigned)(a & 0x3fc), (unsigned)v, p->ir.sfreg, p->ir.tx_busy, p->ir.rx_wait,
+                      current_cpu ? (unsigned)ARM_CPU(current_cpu)->env.regs[15] : 0);
+    }
+    ra2_ir_after(p);
+    return v;
+}
+
+static void ra2_ir_mmio_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
+{
+    Ra2IrPort *p = opaque;
+
+    if (p->trace) {
+        p->trace--;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: W %02x = %02x pc=%08x\n", (unsigned)(a & 0x3fc), (unsigned)v,
+                      current_cpu ? (unsigned)ARM_CPU(current_cpu)->env.regs[15] : 0);
+    }
+    ra2_ir_write(&p->ir, a & 0x3fc, v);
+    ra2_ir_after(p);
+}
+
+static const MemoryRegionOps ra2_ir_ops = {
+    .read = ra2_ir_mmio_read, .write = ra2_ir_mmio_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void ra2_ir_reset(void *opaque)
+{
+    Ra2IrPort *p = opaque;
+
+    timer_del(p->echo);
+    p->wire_len = 0;
+    ra2_ir_init(&p->ir);
+    p->ir.irq = ra2_ir_cb_irq;
+    p->ir.drq_tx = ra2_ir_cb_drq_tx;
+    p->ir.drq_rx = ra2_ir_cb_drq_rx;
+    p->ir.send = ra2_ir_cb_send;
+    p->ir.echo_after = ra2_ir_cb_echo_after;
+    p->ir.set_baud = ra2_ir_cb_baud;
+    p->ir.opaque = p;
+    p->was_open = false;
+    ra2_ir_update(&p->ir);
+}
+
+static void ra2_ir_port_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
+{
+    Ra2IrPort *p = g_new0(Ra2IrPort, 1);
+
+    p->irq = qdev_get_gpio_in(mpu->ih[0], OMAP_INT_UART3);
+    p->drq_tx = mpu->drq[RA2_IR_DRQ_TX];
+    p->drq_rx = mpu->drq[RA2_IR_DRQ_RX];
+    p->dma = mpu->dma;
+    omap_dma_cpc_last(mpu->dma, RA2_IR_DRQ_RX);     /* the PDD counts the RX DMA's bytes from CPC (patch 0030) */
+    p->echo = timer_new_ns(QEMU_CLOCK_VIRTUAL, ra2_ir_echo_expire, p);
+    ra2_ir_reset(p);
+    ngage_irlink_init(&p->link, "nokia9500-ir", ra2_irda, NULL, ra2_ir_link_room, ra2_ir_link_rx, p);
+    memory_region_init_io(&p->mr, NULL, &ra2_ir_ops, p, "nokia9500.uart3-irda", RA2_IR_SIZE);
+    memory_region_add_subregion_overlap(sys, RA2_IR_BASE, &p->mr, 10);
+    qemu_register_reset(ra2_ir_reset, p);
+}
+
 static void ra2_devices_9500(MachineState *machine, struct omap_mpu_state_s *mpu)
 {
+    ra2_ir_port_init(get_system_memory(), mpu);     /* IrDA on UART3 */
     ra2_cover_init(mpu);                /* the cover panel on Microwire CS0: graphic console 1 */
     ra2_kbd_init(OBJECT(machine), mpu); /* keyboard controller and lid on I2C 0x56, MPUIO 2 */
     ra2_codec_init(mpu);                /* TLV320AIC23 on I2C 0x1A */
@@ -1574,8 +1775,21 @@ static void ra2_set_flash(Object *obj, const char *value, Error **errp)
     ra2_flash = *value ? g_strdup(value) : NULL;
 }
 
+static char *ra2_get_irda(Object *obj, Error **errp)
+{
+    return g_strdup(ra2_irda ? ra2_irda : "");
+}
+
+static void ra2_set_irda(Object *obj, const char *value, Error **errp)
+{
+    g_free(ra2_irda);
+    ra2_irda = *value ? g_strdup(value) : NULL;
+}
+
 static void ra2_class_props(ObjectClass *oc)
 {
+    object_class_property_add_str(oc, "irda", ra2_get_irda, ra2_set_irda);
+    object_class_property_set_description(oc, "irda", "the IR link (9500): udp:HOST:PORT@[LHOST]:LPORT");
     object_class_property_add_str(oc, "ppm", ra2_get_ppm, ra2_set_ppm);
     object_class_property_set_description(oc, "ppm", "eka1/ra2/images (ra2_extract.py output)");
     object_class_property_add_str(oc, "isi", ra2_get_isi, ra2_set_isi);

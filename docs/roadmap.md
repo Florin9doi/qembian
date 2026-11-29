@@ -225,6 +225,12 @@ nokia9500`. Open: finish the wizard (F9 = command button 1 = OK, untested), Desk
 unconfirmed and a cover-UI freeze after some of them / Select->Save ("Contacts not ready"), no flash
 persistence (the wizard returns every boot), isolation checks not re-run after 0015-0017 (OMAP only).
 
+2026-11-29: the wizard completes (F9) and the Desk runs; **IrDA beams both ways** with `ngage_irsend.py` (OMAP
+UART3 in SIR mode, H-ra2-ir, QEMU patch 0030; docs/devices/nokia-9500-ra2/bring-up.md "IrDA"). Open: a fresh
+flash is needed for each boot (owner, 2026-11-29); the wizard sometimes hangs on "My contact card" / "Time and
+date" (seen 3 times in 9 fresh boots, keys reach the matrix, the CPU idles; not investigated); phone-to-phone IR
+not tried.
+
 ### Original plan (owner, 2026-11-18)
 
 Firmware RA-002 v.06.27 (extracted to eka1/ra2_rom/, git-ignored). Two displays (cover and

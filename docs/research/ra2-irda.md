@@ -1,8 +1,44 @@
-# Nokia 9500 IrDA: OMAP UART3 in hardware SIR mode behind Euart3.pdd (analysis, not implemented)
+# Nokia 9500 IrDA: OMAP UART3 in hardware SIR mode behind Euart3.pdd
 
 Firmware RA-2 V 06.27 (`eka1/ra2/core/ROM.bin`). Static reading only (Ghidra headless on Euart3.pdd, the EKern helpers it
 imports). **[V]** read in the firmware, **[I]** inferred. Addresses: ROM virtual; the kernel maps the OMAP peripherals at
 VA 0x58000000 + (PA - 0xFFF00000) (UART3: PA 0xFFFB9800 = VA 0x580B9800).
+
+**Implemented 2026-11-29** (`nokia9500_ir.h`, `nokia9500.c` `ra2_ir_*`, QEMU patch 0030; H-ra2-ir in docs/hacks.md):
+beams both ways with `ngage_irsend.py`. The section "Corrections found while implementing" below replaces what
+the first reading got wrong; the rest is the original analysis.
+
+## Corrections found while implementing (2026-11-29)
+
+- **TX length** [V 0x5011BBD4, 0x5011BCE4, 0x5011C450]: TXFL = descriptor length - 1 = the IrLAP frame without
+  the XBOF byte, and the TX DMA gets the same count from buffer + 1. The UART takes exactly TXFL bytes (not
+  TXFL + 1).
+- **End of a TX frame is the echo, not IIR bit 5** [V]: the PDD's vtable +0x34 / +0x38 only lock and unlock
+  interrupts. The next frame goes out only from the RX-frame-end path (IIR bit 2) while the TX busy flag [this+8]
+  is set (0x5011BE74 -> 0x5011BB08); that path drops the "received" frame. IIR bit 5 only clears the flag.
+  ACREG's per-baud values (0x5011CF10..) never set bit 5 (DIS_IR_RX), so the receiver hears the phone's own
+  frame [I: the transceiver's echo]. The model raises IIR bit 2 after the frame's wire time, frame marked in
+  error (LSR / SFLSR 0x08 [I]), and never bit 5.
+- **IIR** in SIR mode is an event register (IER's bit layout), cleared by reading it: the ISR (0x5011B5F0)
+  reads it once and dispatches on bits 2, 5, 3 [V].
+- **RX byte count** [V 0x5011BEDC..BEEC]: (RX channel +0x18 (CPC) & 0xFFF) + 1, so CPC must hold the address of
+  the last element written, after every element. QEMU kept it per frame (patch 0010) as the next address;
+  patch 0030 does it per element for request 19 only (the XBUS link's poller keeps 0010). QEMU's element-synced
+  DMA also moved one element more after the one that emptied the FIFO (a read of the empty RHR): the count came
+  out one high, harmless for short frames (the PDD's fallback delivered frame + 1 FCS byte) but a 2052-byte
+  frame (a full 2048-byte I-field) then passed the PDD's 0x802 limit and was delivered empty: files over ~1.9 KB
+  failed with "the other device cancelled the transfer". Patch 0030 stops an opt-in channel once its request
+  has dropped [V run: CPC = last byte's address, Image.jpg 8 KB received and shown].
+- **RX re-arm** [V 0x5011C804, 0x5011C778]: IER &= ~0x0C, channel disabled, CEN 0x80F, enabled, IER |= 0x0C. The
+  model hands over the next frame only after that.
+- **Power** [V 0x5011B9A0 / 0x5011BA08]: power-up ACREG 0xC0, IER 0x20, RX armed, SCR 0xC3; power-down waits for
+  the TX busy flag (up to 100 reads of 0x580B9000), ACREG 0, IER 0, SCR 1. Each TX frame also writes SCR 1 for a
+  moment (0x5011BBE0), so "port on" is IER bit 5, not SCR.
+- **Baud** [V table 0x5011CE9C]: divisor = 115200 / baud (9600 -> 12, 115200 -> 1).
+- **Requests / interrupt** [V run]: TX 18, RX 19, interrupt 15 on level 1, as in QEMU's omap.h.
+- **Speed change**: IrLAP switches 9600 -> 115200 after UA through Configure (MDR1 7 ... 0x21), sometimes with
+  the last 9600 frame still on the air; its echo must still come. The peer must receive a frame only at its
+  wire end (an instant hand-over made ngage_irsend.py answer at 115200 before the phone had switched).
 
 ## Summary
 

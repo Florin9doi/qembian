@@ -1,7 +1,8 @@
 /*
  * The IR link of an emulated phone's IrDA port: the raw SIR byte stream between the board's IR UART and the
  * outside (another emulated phone, ngage_irsend.py, a host serial IR dongle). Used by the 6600-class boards
- * (ngage.c + ngage_sir.c) and the 9210 (nokia9210.c + nokia9210_ir.h). Usage: docs/devices/nokia-6600-nhl10/infrared.md.
+ * (ngage.c + ngage_sir.c), the 9210 (nokia9210.c + nokia9210_ir.h) and the 9500 (nokia9500.c + nokia9500_ir.h,
+ * UDP only: the board wraps SIR frames itself). Usage: docs/devices/nokia-6600-nhl10/infrared.md.
  *
  * Two transports:
  * - -M ...,irda=udp:HOST:PORT@[LHOST]:LPORT: the board's own UDP socket. QEMU's udp chardev connects its
@@ -10,7 +11,8 @@
  *   main loop sat in recvmsg holding the BQL until another datagram came: the phone, its monitor and gdb stub
  *   froze. This socket is not connected (Linux reports no ICMP errors to it) and never blocks; any sender
  *   reaches the phone. No SO_REUSEADDR: a second phone on the same end fails to start instead of sharing the port.
- * - otherwise QEMU's 2nd serial port (serial_hd(1)), any chardev: tcp, a host tty (the phone's baud is set on it).
+ * - fallback without irda=: QEMU's 2nd serial port (serial_hd(1)): tcp, a host tty / IR dongle (its baud follows the
+ *   phone's). Not the usual path: the launchers' a / b / udp: values all use the UDP socket.
  *
  * TX bytes are collected and sent from a bottom half, one datagram per burst: the 9210's driver puts a whole
  * frame in one interrupt, and one datagram per byte overflowed the peer's socket queue (~280 one-byte

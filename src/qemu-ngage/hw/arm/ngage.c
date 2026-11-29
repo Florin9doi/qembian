@@ -699,11 +699,10 @@ static void ngage_lprf_setup(void)
 }
 
 /*
- * IrDA (models with irda): the UPP SIR UART (ngage_sir.c) on QEMU's 2nd serial port (-serial / -chardev,
- * serial_hd(1)); the 1st stays the kernel debug port. The phone's IrDA.prt frames SIR itself, so the
- * chardev carries the raw SIR byte stream: two phones joined by one link (udp, or tcp server + client)
- * beam to each other; a host tty at the phone's baud (set through CHR_IOCTL_SERIAL_SET_PARAMS) reaches
- * a serial IR dongle. Interrupt: CTSI FIQ = kernel source 26 ("FiqCTSI_FIQ", the bank-3 side of 26).
+ * IrDA (models with irda): the UPP SIR UART (ngage_sir.c) on the IR link (ngage_irlink.c: the board's UDP
+ * socket, irda=; fallback: QEMU's 2nd serial port, e.g. a host tty for a serial IR dongle). The phone's
+ * IrDA.prt frames SIR itself, so the link carries the raw SIR byte stream: two phones on one UDP link beam
+ * to each other. Interrupt: CTSI FIQ = kernel source 26 ("FiqCTSI_FIQ", the bank-3 side of 26).
  * The end of a TX burst is signalled after its char time (10 bits a byte at the phone's baud).
  */
 #define NGAGE_SIR_IRQ 26

@@ -17,8 +17,8 @@ machine, without another boot.
 Catch names: fatal = the kernel fatal-fault routine (0x5031e340), pabt / dabt / undef = the
 exception vectors (VA 0x0c / 0x10 / 0x04, +0xffff0000 on a high-vector kernel), panic = RThread::Panic
 (models that know it). Any VA also works; VA=w:LABEL is a write watchpoint on that word. Session files are in
-build/ngage/sess-NAME/ (qemu.log, serial/serial2/serial3 = UART1..3, crash-N/; --irda SPEC puts the 2nd
-port, the IrDA link of the 6600 / 9210 ..., on a chardev instead). Offline: `ngage_sess.py dumpx DIR VA [N]`
+build/ngage/sess-NAME/ (qemu.log, serial/serial2/serial3 = UART1..3, crash-N/; --irda SPEC links the
+IrDA port of the 6600 / 9210 / 9500 ... over UDP instead). Offline: `ngage_sess.py dumpx DIR VA [N]`
 reads a crash dump's RAM through its page tables, with no machine running.
 """
 import argparse, json, os, re, pathlib, select, signal, socket, struct, subprocess, sys, time
@@ -468,9 +468,9 @@ def main():
                     '(default: the test card; H-nos-sim)')
     ap.add_argument('--mmc', default='', help='memory card image (E:), eka1/tools/ngage_card.py; default none')
     ap.add_argument('--isi', help='ISI reply table (Q50); "" = none; default: the model\'s')
-    ap.add_argument('--irda', default='', help='the 2nd serial port (the IrDA SIR UART on the 6600) instead of the '
-                    'serial2 file: "a" or "b" = the two ends of a local UDP link (one phone each), else a QEMU '
-                    'chardev spec (udp:HOST:PORT@:LPORT, tcp:..., /dev/ttyUSB0) (docs/eka1-ngage.md "Infrared")')
+    ap.add_argument('--irda', default='', help='the IR link instead of the serial2 file: "a" or "b" = the two ends of a local UDP link '
+                    '(one phone each), or udp:HOST:PORT@[LHOST]:LPORT; fallback: tcp:... or a host tty on the 2nd '
+                    'serial port (docs/eka1-ngage.md "Infrared")')
     a = ap.parse_args()
     d = sdir(a.session)
     if a.op != 'start' and (d / 'model').exists():

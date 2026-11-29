@@ -373,7 +373,12 @@ def container(mon, glob):
 def rom_namer():
     import bisect, csv, json
     root = M['root']
-    man = json.loads((root / 'output/rom/manifest.json').read_text())
+    mf = root / 'output/rom/manifest.json'
+    if not mf.exists():
+        # no module list (the 9500's eka1/ra2/core has none): no names; a crash dump must not fail over it
+        # (regression rom_namer_no_manifest: the daemon died writing crash-1 of a 9500 data abort)
+        return lambda v: None
+    man = json.loads(mf.read_text())
     files = sorted((f['rom_virtual_address'], f['size'], f['path'].split('/')[-1])
                    for f in man['files'] if f.get('rom_virtual_address'))
     tsv = M.get('analysis', root / 'analysis') / 'user-exports.tsv'

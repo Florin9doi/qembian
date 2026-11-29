@@ -146,6 +146,27 @@ watchpoint is `VA=w:LABEL`, an address-filtered instruction trace `--debug exec,
 Displays: Cuilcd.ldd / Cuilcdpdd.pdd (cover; touches 0xFFFB0000/0800/9800 and GPIO 0xFFFCE000 [V literals]),
 strings "Cover LCD", CoverUI apps and "EFlip" (the cover state); the inner panel's driver is not identified yet.
 
+## IrDA (2026-11-29)
+
+**Beams both ways** with `eka1/tools/ngage_irsend.py` [V run]. Euart3.pdd (COMM::3) drives OMAP UART3 in hardware
+SIR mode with frames by DMA (`nokia9500_ir.h`, H-ra2-ir; evidence and corrections
+[../../research/ra2-irda.md](../../research/ra2-irda.md)). The link is UDP (`--irda a|b|udp:...`, `ngage_irlink.c`):
+
+    python3 eka1/tools/ngage_phone.py --model nokia9500 --phone NAME --fresh --irda a
+    # a fresh phone each time: open the lid, go through the start-up wizard (F9 = OK)
+    # infrared on: Chr + Right ("Infrared activated")
+    # receive, on the host:
+    python3 eka1/tools/ngage_irsend.py FILE...       # lands in Messaging's Inbox as "Infrared"
+    # send: Calendar (F7), Edit day (F9), type a description, Done (F12), Menu, File, Send, Via infrared;
+    # on the host first:
+    python3 eka1/tools/ngage_irsend.py --out DIR     # gets cal.vcs
+
+Files of any size go through (8 KB tried: four 2048-byte frames). The phone is the IrLAP primary when it sends and the secondary when it receives; both switch 9600 -> 115200
+after UA. Receiving an item kills MMFControllerProxyServer ("Program closed", KERN-EXEC 3: a NULL load at
+0x507D95C8 while it plays the message tone with no audio backend); the item is in the Inbox and the phone goes on,
+but a debug session's `dabt` catch freezes the machine there (`ngage_sess.py del dabt`, `cont`).
+Tests: `tests/nokia9500_ir_test.c`, `tests/nokia9500_board_test.py` Ra2Irda.
+
 ## Hacks and unfinished work (state of 2026-11-18, commit 320ed9e and after)
 
 ### Hacks on the board (details and the real implementation in docs/hacks.md)
@@ -158,13 +179,14 @@ strings "Cover LCD", CoverUI apps and "EFlip" (the cover state); the inner panel
 | H-ra2-kbc | the QWERTY keyboard controller (I2C 0x56) as a byte FIFO; other controller events (0xF0-0xF3) and writes from EKeyb not modelled |
 | H-ra2-aic23 | the TLV320AIC23 codec on I2C 0x1A: registers kept, **no audio** |
 | H-ra2-dsp-boot | the C55x DSP is not emulated: the boot-word poll in Ehwaomap.pdd is patched out |
+| H-ra2-ir | OMAP UART3's IrDA (SIR) block: a model of what Euart3.pdd reads; the end of a TX frame is its echo (IIR bit 2); UDP link only |
 | H-ra2-bal | Bal.dll node/stream/message/power exports return success without a DSP; DeviceManagementServer: "ready" guard and no open retry; Dasfgwc commands accepted without a DSP reply. **No sound** anywhere (key clicks, tones, ring) |
 
 QEMU OMAP1 model fixes (not hacks; patches 0003-0017 in patches/qemu-ngage/): 0009 DMA channel state for
 diagnostics, 0010 DMA CPC per frame, 0011 DMA interrupts masked by CICR, 0012 Microwire IRQs/DRQ (+ write log),
 0013 LCD 16 bpp palette and palette-loaded interrupt once per palette [I: real LP clearing not modelled],
 0014 McBSP SPI clock-stop mode, 0015 I2C register log (bring-up aid, can go), 0016 I2C IV keeps RRDY/XRDY,
-0017 `omap_mpuio_key` (+ log line).
+0017 `omap_mpuio_key` (+ log line), 0030 DMA CPC per element for UART3 RX (IrDA).
 
 ### ISI replies that are guesses [I]
 
@@ -184,7 +206,7 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
   (2,1) (3,1) (4,1)) unconfirmed; the cover UI stopped reacting after some scroll presses and after
   Select -> Save ("Contacts not ready": the SIM phonebook path is not answered).
 - No persistence (see H-ra2-doc), no RTC model check (clock shows 10:14 at boot), no network/calls/SMS,
-  no audio, no camera, no MMC, no Bluetooth/WLAN/USB/IrDA.
+  no audio, no camera, no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
 - The start-up logo appears only on the inner display; whether the real phone shows one on the cover
   is not known.
 - The 0x1C 2D request of object 0x65 carries what looks like stale DSP-plug-in text; owner unknown.

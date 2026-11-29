@@ -103,7 +103,7 @@ Kernel words (code match against the N-Gage's 6.1 kernel): current thread **0x80
 
 **Beams both ways** with `eka1/tools/ngage_irsend.py` [V run]. Euart2.pdd (COMM::1) drives a SIR UART at 0x0500C000,
 with interrupts "IrqIrRx" / "IrqIrTx" = sources 13 / 14 (`nokia9210_ir.h`, H-rae3-ir; evidence
-[../../research/rae3-irda.md](../../research/rae3-irda.md)). The link is the same as the 6600's (`--irda a|b|udp:...|CHARDEV`,
+[../../research/rae3-irda.md](../../research/rae3-irda.md)). The link is the same as the 6600's (`--irda a|b|udp:...`,
 `ngage_irlink.c`):
 
     python3 eka1/tools/ngage_phone.py --model nokia9210 --phone NAME --irda a

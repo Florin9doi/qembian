@@ -43,10 +43,10 @@ Host keys in the window: F1/F2 = softkeys, F5 = Menu, arrows and Enter = joystic
 
 ## Linking options (`--irda`)
 
-The IrDA port carries the plain IrDA (SIR) stream: framing, checksums and the link protocol are done by the phone. A
-UDP link (`a`, `b`, `udp:...`) is the board's own socket (`-M ...,irda=udp:HOST:PORT@[LHOST]:LPORT`, set by the
-launchers); every other value is a QEMU chardev on the phone's second serial port (`-serial`, the first one is the
-kernel's debug output).
+The IrDA port carries the plain IrDA (SIR) stream: framing, checksums and the link protocol are done by the phone. The
+link is UDP: `a`, `b`, `udp:...` are the board's own socket (`-M ...,irda=udp:HOST:PORT@[LHOST]:LPORT`, set by the
+launchers). The `tcp:` and host serial port rows below are a fallback on the phone's second serial port (`-serial`; the
+first one is the kernel's debug output).
 
 | `--irda` | What it does |
 |---|---|

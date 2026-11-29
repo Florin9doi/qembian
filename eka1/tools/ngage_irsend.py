@@ -1,6 +1,6 @@
-"""Send files to an emulated phone over its IrDA link (qembian: -M nokia6600, nokia6260, nokia9210 ... with --irda).
+"""Send files to an emulated phone over its IrDA link (qembian: -M nokia6600, nokia6260, nokia9210, nokia9500 ... with --irda).
 
-The phone's 2nd serial port carries the raw SIR byte stream (docs/devices/nokia-6600-nhl10/infrared.md). This
+The phone's IR link (UDP) carries the raw SIR byte stream (docs/devices/nokia-6600-nhl10/infrared.md). This
 script is the other phone: a small IrDA primary written from the specs -- SIR framing + FCS, IrLAP (XID
 discovery, SNRM/UA, I/RR frames with go-back-N), IrLMP with an IAS client (looks up OBEX's LSAP) and a stub IAS
 server, TinyTP credit flow, and an OBEX client (CONNECT, PUT, DISCONNECT). Items land in the phone's Messaging
@@ -17,7 +17,7 @@ until Ctrl-C (--once: stop after one connection).
 
 --link (default b) is the end of the link the script takes; the phone takes the other one:
   a / b                        the local UDP pair of ngage_sess.py (phone --irda a <-> script b, and the reverse)
-  udp:HOST:PORT@LHOST:LPORT    send to HOST:PORT, receive on LHOST:LPORT (the QEMU udp chardev form)
+  udp:HOST:PORT@LHOST:LPORT    send to HOST:PORT, receive on LHOST:LPORT (the board's irda= form)
   tcp:HOST:PORT                connect to a phone started with --irda tcp:HOST:PORT,server=on,wait=off
   tcp-listen:HOST:PORT         listen; start the phone with --irda tcp:HOST:PORT afterwards
 """
@@ -64,7 +64,7 @@ class Link:
 
     def write(self, data):
         if self.udp:
-            for i in range(0, len(data), 1024):      # QEMU's udp chardev reads datagrams of up to 4096 bytes
+            for i in range(0, len(data), 1024):      # the board's IR socket reads datagrams of up to 4096 bytes
                 self.sock.sendto(data[i:i + 1024], self.remote)
         else:
             self.sock.sendall(data)
@@ -187,7 +187,7 @@ def lowest_bit(v):
     return (v & -v).bit_length() - 1 if v else -1
 
 
-# what we offer: baud 9600 | 115200 (the bytes on a chardev do not care), max turnaround 500 ms, any data size up
+# what we offer: baud 9600 | 115200 (the bytes on the UDP link do not care), max turnaround 500 ms, any data size up
 # to 2048, window 7, no extra BOFs, no min turnaround, link disconnect up to 40 s
 OUR_QOS = {0x01: 0x22, 0x82: 0x01, 0x83: 0x3F, 0x84: 0x7F, 0x85: 0x80, 0x86: 0x80, 0x08: 0xFF}
 
