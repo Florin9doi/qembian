@@ -78,5 +78,6 @@ void ngage_sir_tx_done(NgageSir *s);            /* the board's timer: the burst 
 
 unsigned ngage_sir_baud(uint16_t code);         /* 0 = unknown code */
 bool ngage_sir_irq_level(const NgageSir *s);
+uint16_t ngage_sir_status(const NgageSir *s);    /* CTSI FIQ group 1 status bits (the board ORs them in) */
 
 #endif

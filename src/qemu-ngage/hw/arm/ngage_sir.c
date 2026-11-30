@@ -47,6 +47,11 @@ static uint16_t sir_status(const NgageSir *s)
     return s->latched | (s->rx_count ? SIR_IRQ_RX : 0);
 }
 
+uint16_t ngage_sir_status(const NgageSir *s)
+{
+    return sir_status(s);
+}
+
 bool ngage_sir_irq_level(const NgageSir *s)
 {
     return (sir_status(s) & s->enable) != 0;

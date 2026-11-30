@@ -53,7 +53,9 @@ class FiqStatusRegression(unittest.TestCase):
         t = src('ngage.c')
         self.assertIn('#define NGAGE_FIQ_CAUSES 0x0c120050', t)
         rd = t.split('static uint64_t ngage_unknown_read', 1)[1].split('\n}\n', 1)[0]
-        self.assertRegex(rd, r'NGAGE_FIQ_CAUSES\) \{\s*w = 0;')
+        # bit 1 only while timer 3 (the flash-program FIQ) is pending, on every board, nos=real or not: 7 kept as
+        # written froze the phone; 0 always would have moved the stand-in boards' flash FIQ off its timer-3 path
+        self.assertRegex(rd, r'(?s)NGAGE_FIQ_CAUSES\) \{(\s*/\*.*?\*/)?\s*w = ngage_intc_level\(3\) \? 2 : 0;\s*\}')
         wr = t.split('static void ngage_unknown_write', 1)[1].split('\n}\n', 1)[0]
         self.assertRegex(wr, r'NGAGE_FIQ_CAUSES\) \{\s*w = 0;')      # a write never sticks
 
@@ -155,3 +157,32 @@ class Rm25TurnaroundTimer(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SirFiqGroupShared(unittest.TestCase):
+    """Regression "sir_fiq_group_clash" (PR #3 review): the SIR UART mapped the CTSI FIQ group-1 registers
+    (0x0C15000C/0E enables, 0x0C1500BA status) itself and drove source 26 with its own qemu_set_irq, next to the
+    board's FIQ group (the NOS model's FBUS TX bit, the SIM UART level). Each hid or dropped the other's state on the
+    6600 with nos=real. The board now owns the registers and the line; the SIR is one status source in it."""
+
+    def test_sir_maps_only_its_uart(self):
+        c = src('ngage.c')
+        setup = c.split('static void ngage_sir_setup(', 1)[1].split('\n}\n', 1)[0]
+        self.assertNotIn('SIR_CTSI', setup)
+        self.assertEqual(setup.count('memory_region_add_subregion'), 1)
+
+    def test_one_driver_of_the_group_line(self):
+        c = src('ngage.c')
+        self.assertNotIn('qemu_set_irq(ngage_sir_line', c)
+        upd = c.split('static void ngage_fiq_group_update(void)', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('ngage_fiq_sir', upd)
+        irq = c.split('static void ngage_sir_set_irq(', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('ngage_fiq_group_update()', irq)
+
+    def test_group_registers_modelled_with_irda(self):
+        c = src('ngage.c')
+        self.assertIn('return ngage_nos_real || ngage_sir_line;', c)
+        for frag in ('ngage_fiq_group_modelled() && ((addr & ~3u) == 0x0c150008',
+                     'ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {\n        w =',
+                     'ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status'):
+            self.assertIn(frag, c)

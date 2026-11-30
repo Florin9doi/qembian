@@ -375,6 +375,22 @@ static void ngage_ostimer_write(hwaddr addr, uint32_t val)
 static uint16_t ngage_ctsi_en[5];
 static uint16_t ngage_fiq_st[2];                    /* 0x0C1500B8, 0x0C1500BA */
 static qemu_irq ngage_fiq_group_irq;
+/*
+ * The IrDA SIR UART (models with irda, ngage_sir.c) is one more source in FIQ group 1 (status 0x0C1500BA, enables
+ * 0x0C15000C/0E): its status bits are ORed into the group's status here, the board keeps the one copy of the
+ * enables and the one driver of source 26. Bug fixed (PR #3 review, "sir_fiq_group_clash"): the SIR mapped those
+ * registers itself with its own enables and drove source 26 on its own, hiding them from the NOS model (nos=real:
+ * FBUS TX, the SIM UART) and dropping the other's level on every update.
+ */
+static NgageSir ngage_sir;
+static qemu_irq ngage_sir_line;                     /* set when the model has an IrDA port */
+static uint16_t ngage_fiq_sir;                      /* the SIR's status bits, ngage_sir_status() */
+
+/* the FIQ group's enables and status are modelled (nos=real, or the IrDA port as one of its sources) */
+static bool ngage_fiq_group_modelled(void)
+{
+    return ngage_nos_real || ngage_sir_line;
+}
 static QEMUTimer *ngage_fbus_tx_timer;
 static uint32_t ngage_fbus_tx_words;
 
@@ -394,7 +410,8 @@ static void ngage_fiq_group_update(void)
 {
     if (ngage_fiq_group_irq) {
         qemu_set_irq(ngage_fiq_group_irq, (((ngage_fiq_st[0] | ngage_fiq_lv[0]) & ngage_ctsi_en[0]) |
-                                           ((ngage_fiq_st[1] | ngage_fiq_lv[1]) & ngage_ctsi_en[1])) != 0);
+                                           ((ngage_fiq_st[1] | ngage_fiq_lv[1] | ngage_fiq_sir) & ngage_ctsi_en[1]))
+                                          != 0);
     }
 }
 
@@ -485,26 +502,23 @@ static uint64_t ngage_unknown_read(void *opaque, hwaddr addr, unsigned size)
         unsigned g = ((addr & ~3u) - 0x0c150008) / 4;   /* clear half: the mask; set half: the enables */
         w = (ngage_nos_real ? (uint16_t)~ngage_ctsi_en[g] : ngage_ctsi_en[g]) | (uint32_t)ngage_ctsi_en[g] << 16;
     }
-    if (ngage_nos_real && ((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c)) {
+    if (ngage_fiq_group_modelled() && ((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c)) {
         unsigned g = ((addr & ~3u) - 0x0c150008) / 4;
         w = (uint16_t)~ngage_ctsi_en[g] | (uint32_t)ngage_ctsi_en[g] << 16;
     }
-    if (ngage_nos_real && (addr & ~3u) == 0x0c1500b8) {
-        w = (ngage_fiq_st[0] | ngage_fiq_lv[0]) | (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1]) << 16;
+    if (ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {
+        w = (ngage_fiq_st[0] | ngage_fiq_lv[0]) | (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1] | ngage_fiq_sir) << 16;
     }
     if ((addr & ~3u) == NGAGE_FIQ_CAUSES) {
-        if (ngage_nos_real) {
-            /*
-            * H-nos-fiq-status: the kernel's FIQ handler (0x503112b4) reads this write-1-to-clear status first; bit 1
-            * sends it to the flash driver's timer-3 callback (0x50311250) and back, otherwise it services intc bank 3
-            * (0x0C1201D4) through the bound ISRs. The catch-all kept the kernel's init write (7), so every FIQ took the
-            * timer-3 branch and the NOS's FIQ source 26 (the CTSI FIQ group) stormed unserviced. Bit 1 = timer 3's
-            * interrupt pending [I: the only FIQ the stand-in boards ever raise, served the same way as before].
-            */
-            w = ngage_intc_level(3) ? 2 : 0;
-        } else {
-            w = 0;                                      /* H-upp-fiq-status: nothing raises them */
-        }
+        /*
+         * H-nos-fiq-status / H-upp-fiq-status: the kernel's FIQ handler (0x503112b4) reads this write-1-to-clear
+         * status first; bit 1 sends it to the flash driver's timer-3 callback (0x50311250) and back, otherwise it
+         * services intc bank 3 (0x0C1201D4) through the bound ISRs. The catch-all kept the kernel's init write (7),
+         * so every FIQ took the timer-3 branch: the NOS's FIQ source 26 (nos=real) and the IrDA SIR's (stand-in
+         * boards) stormed unserviced. Bit 1 = timer 3's interrupt pending [I], so the flash-program FIQ
+         * (H-ngage-flash-fiq) keeps its old path on every board. Writes never stick (unknown_write).
+         */
+        w = ngage_intc_level(3) ? 2 : 0;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(ngage_known); i++) {
         if (ngage_known[i].addr == (addr & ~3u)) {
@@ -557,8 +571,11 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
         int g;
         bool set;
 
-        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_nos_real)) {
+        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_fiq_group_modelled())) {
             ngage_ctsi_en[g] = set ? ngage_ctsi_en[g] | val : ngage_ctsi_en[g] & ~val;
+            if (g == 1 && ngage_sir_line) {
+                ngage_sir_write(&ngage_sir, set ? SIR_CTSI_ENABLE : SIR_CTSI_DISABLE, (uint16_t)val);
+            }
             if (g < 2) {
                 ngage_fiq_group_update();
             } else {
@@ -567,11 +584,14 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
             }
         }
     }
-    if (ngage_nos_real && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status: write 1 to clear */
+    if (ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status: write 1 to clear */
         uint32_t clr = ((uint32_t)val << sh) & mask;
 
         ngage_fiq_st[0] &= ~clr;
         ngage_fiq_st[1] &= ~(clr >> 16);
+        if (ngage_sir_line && (clr >> 16)) {
+            ngage_sir_write(&ngage_sir, SIR_CTSI_STATUS, (uint16_t)(clr >> 16));    /* updates ngage_fiq_sir */
+        }
         ngage_fiq_group_update();
     }
     if (ngage_nos_real && addr == 0x0c150500 && size == 2) {
@@ -707,11 +727,9 @@ static void ngage_lprf_setup(void)
  */
 #define NGAGE_SIR_IRQ 26
 
-static NgageSir ngage_sir;
 static NgageIrLink ngage_sir_link;          /* the UDP socket (irda=) or the 2nd serial port: ngage_irlink.c */
 static QEMUTimer *ngage_sir_timer;
-static qemu_irq ngage_sir_line;
-static MemoryRegion ngage_sir_mr[2];
+static MemoryRegion ngage_sir_mr;
 static char *ngage_irda_spec;               /* -M ...,irda=udp:HOST:PORT@[LHOST]:LPORT */
 
 static void ngage_sir_tx_byte(void *opaque, uint8_t b)
@@ -738,7 +756,8 @@ static void ngage_sir_set_baud(void *opaque, unsigned baud)
 
 static void ngage_sir_set_irq(void *opaque, bool level)
 {
-    qemu_set_irq(ngage_sir_line, level);
+    ngage_fiq_sir = ngage_sir_status(&ngage_sir);   /* level = status & the SIR's mirror of the enables */
+    ngage_fiq_group_update();
 }
 
 static unsigned ngage_sir_link_room(void *opaque)
@@ -797,19 +816,10 @@ static void ngage_sir_setup(MemoryRegion *sys, qemu_irq line)
     ngage_sir_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_sir_expire, NULL);
     ngage_irlink_init(&ngage_sir_link, "ngage-sir", ngage_irda_spec, serial_hd(1), ngage_sir_link_room,
                       ngage_sir_link_rx, NULL);
-    /* the CTSI FIQ enables/status words (0x0C15000C..0F) and the UART (0x0C150510..63) */
-    memory_region_init_io(&ngage_sir_mr[0], NULL, &ngage_sir_ops, (void *)(uintptr_t)SIR_CTSI_DISABLE,
-                          "ngage.sir-ctsi", 4);
-    memory_region_add_subregion(sys, SIR_CTSI_DISABLE, &ngage_sir_mr[0]);
-    memory_region_init_io(&ngage_sir_mr[1], NULL, &ngage_sir_ops, (void *)(uintptr_t)SIR_BASE,
+    /* the UART (0x0C150510..63); its interrupt bits (0x0C15000C/0E, 0x0C1500BA) are the board's FIQ group 1 */
+    memory_region_init_io(&ngage_sir_mr, NULL, &ngage_sir_ops, (void *)(uintptr_t)SIR_BASE,
                           "ngage.sir", SIR_END - SIR_BASE);
-    memory_region_add_subregion(sys, SIR_BASE, &ngage_sir_mr[1]);
-    /* 0x0C1500BA: a one-word region of its own */
-    {
-        MemoryRegion *st = g_new0(MemoryRegion, 1);
-        memory_region_init_io(st, NULL, &ngage_sir_ops, (void *)(uintptr_t)SIR_CTSI_STATUS, "ngage.sir-status", 2);
-        memory_region_add_subregion(sys, SIR_CTSI_STATUS, st);
-    }
+    memory_region_add_subregion(sys, SIR_BASE, &ngage_sir_mr);
 }
 
 /*
@@ -1462,16 +1472,11 @@ static void ngage_timer_write(void *opaque, hwaddr addr, uint64_t val, unsigned 
              * count 0 in a running mode expires at once: the 6600 kernel's busy wait 0x5031b950(0) queues a
              * 0-tick one-shot on timer 1 and spins on its callback (the real NOS's init ends with it); as
              * "stopped" it never came. With mode 0 (the bootstrap's stop: mode, reload, count = 0) it stays off.
+             * H-ngage-timer-zero is the same case: the kernel's one-shot queue (timer 1) loads the head's delta
+             * unclamped when the queue was empty (ekern 0x503414d4, 6260); ecomm.ldd's IrDA turnaround timer has
+             * a delta of 0 and must expire for the IrDA write it gates to start.
              */
             ngage_timer_arm(s, val);
-        } else if (s->regs[0x04 >> 2] == 1) {
-            /*
-             * H-ngage-timer-zero: a one-shot loaded with 0 is due now [I: a down-counter at its terminal count].
-             * The kernel's one-shot queue (timer 1) loads the head's delta unclamped when the queue was empty
-             * (ekern 0x503414d4, 6260); ecomm.ldd's turnaround timer has a delta of 0, and stopping here left
-             * it pending for ever: the IrDA write it gates never started (6260 infrared, 2026-11-26).
-             */
-            ngage_timer_arm(s, 0);
         } else {
             timer_del(s->t);
         }
@@ -2919,6 +2924,7 @@ static void ngage_init(MachineState *machine)
             ngage_cam_setup(sys, in[CAM_IRQ]);              /* camera (IrqCCPStatus) */
         }
         if (ngm->irda) {
+            QEMU_BUILD_BUG_ON(NGAGE_SIR_IRQ != 26);         /* the FIQ group's source: driven through it */
             ngage_sir_setup(sys, in[NGAGE_SIR_IRQ]);        /* IrDA SIR UART (FiqCTSI_FIQ) */
         } else if (ngage_irda_spec) {
             warn_report("%s: no IrDA port on this model, irda=%s ignored", ngm->name, ngage_irda_spec);

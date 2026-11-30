@@ -300,10 +300,16 @@ class TimerZeroCountExpires(unittest.TestCase):
     def test_zero_count_in_one_shot_mode_arms(self):
         w = self.src.split('static void ngage_timer_write', 1)[1].split('\n}\n', 1)[0]
         start = w.split('case 0x10:', 1)[1].split('break;', 1)[0]
-        self.assertRegex(start, r'(?s)else if \(s->regs\[0x04 >> 2\] == 1\) \{.*?ngage_timer_arm\(s, 0\);')
-        # stopped (mode 0) or periodic timers loaded with 0 still stop
-        self.assertLess(start.index('ngage_timer_arm(s, 0)'), start.rindex('timer_del(s->t)'))
+        # count 0 with any running mode (one-shot 1 included) arms the timer with 0: due at once
+        self.assertRegex(start, r'(?s)else if \(val \|\| s->regs\[0x04 >> 2\]\) \{.*?ngage_timer_arm\(s, val\);')
+        # only a stopped timer (mode 0) loaded with 0 stops
+        self.assertRegex(start, r'(?s)ngage_timer_arm\(s, val\);\s*\} else \{\s*timer_del\(s->t\);')
 
+    def test_no_unreachable_zero_branch(self):
+        """PR #3 review: a later `else if (mode == 1)` branch could never run (the one above takes mode 1)"""
+        w = self.src.split('static void ngage_timer_write', 1)[1].split('\n}\n', 1)[0]
+        start = w.split('case 0x10:', 1)[1].split('break;', 1)[0]
+        self.assertNotIn('s->regs[0x04 >> 2] == 1)', start)
 
 if __name__ == '__main__':
     unittest.main()

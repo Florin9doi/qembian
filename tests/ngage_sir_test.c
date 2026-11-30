@@ -237,8 +237,24 @@ static void test_bluecore_bits_leave_irda_alone(void)
     assert(s.rx_count == 0);
 }
 
+/* the board ORs ngage_sir_status() into FIQ group 1 (regression sir_fiq_group_clash): status ignores the enables */
+static void test_status_for_the_board(void)
+{
+    NgageSir s;
+    uint8_t b = 0xc0;
+
+    ngage_sir_init(&s);
+    open_port(&s);
+    ngage_sir_write(&s, SIR_CTSI_DISABLE, 0xffff);
+    ngage_sir_rx(&s, &b, 1);
+    assert(!ngage_sir_irq_level(&s));
+    assert(ngage_sir_status(&s) & SIR_IRQ_RX);
+    assert(ngage_sir_status(&s) == ngage_sir_read(&s, SIR_CTSI_STATUS));
+}
+
 int main(void)
 {
+    test_status_for_the_board();
     test_create_sends_nothing();
     test_baud_codes();
     test_tx_burst_then_irq();
