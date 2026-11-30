@@ -109,8 +109,7 @@ whether the idle WFI is involved.
 
 ## Related work (staged with this note)
 
-The first N-Gage (NEM-4 V 4.03) is `-M ngage`, the QD is `-M ngageqd` (`--model ngageqd` in the tools); the QD's
-extraction is in `eka1/rh29/`, the NEM-4's in `eka1/nem4/` (flash files `eka1/nem4_rom/`, git-ignored). NEM-4 reached
-the NOKIA logo on its first boot, then the same slow flash phase: docs/devices/nokia-ngage-nem4/bring-up.md. The
-"Reproduce" commands above were run before the rename: with this layout use `--model ngageqd` for the QD, and
-`eka1/rh29/output/rom/ROM.bin`, `eka1/rh29/extracted/RH2941.026`, `-M ngageqd` in direct QEMU runs.
+The first N-Gage (NEM-4 V 4.03) is `-M ngagenem4` (`--model ngagenem4` in the tools); the QD stays `-M ngage`, its
+extraction in `eka1/output/` and `eka1/extracted/`, the NEM-4's in `eka1/nem4/` (flash files `eka1/nem4_rom/`,
+git-ignored). NEM-4 reached the NOKIA logo on its first boot, then the same slow flash phase:
+docs/devices/nokia-ngage-nem4/bring-up.md. The "Reproduce" commands above are the QD's.

@@ -21,7 +21,7 @@ code = "RH-29"
 name = "N-Gage QD"
 platform = "s60-1.2"                          # Symbian 6.1, EKA1
 soc = "upp-wd2"                               # DCT4 UPP [V bootstrap]
-model = ""                                    # not a device-model profile: QEMU board -M ngageqd (src/qemu-ngage)
+model = ""                                    # not a device-model profile: QEMU board -M ngage (src/qemu-ngage)
 status = "known"                              # V 04.10 boots to the home screen, games run from a card (2026-11-12); docs/eka1-ngage.md
 
 [[types]]

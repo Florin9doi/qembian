@@ -1,7 +1,7 @@
 """Checks on the N-Gage (NEM-4) board and the N-Gage / N-Gage QD split that need no emulator run.
 
--M ngage is the first N-Gage (NEM-4, ngage.c ngage_nem4, nos_standin.S built with its ekern addresses);
--M ngageqd is the N-Gage QD (RH-29, ngage_rh29). Each value of ngage_nem4 is re-read here from the NEM-4 ROM
+-M ngagenem4 is the first N-Gage (NEM-4, ngage.c ngage_nem4, nos_standin.S built with its ekern addresses);
+-M ngage is the N-Gage QD (RH-29, ngage_rh29). Each value of ngage_nem4 is re-read here from the NEM-4 ROM
 the way it was found (docs/devices/nokia-ngage-nem4/bring-up.md), and the QD's known values are read the same
 way from its ROM, so the method itself is checked too.
 
@@ -177,29 +177,40 @@ class Nem4Keypad(unittest.TestCase):
 
 
 class MachineLinks(unittest.TestCase):
-    """ngage = N-Gage (NEM-4), ngageqd = N-Gage QD (RH-29): machine, model and files stay paired."""
+    """ngage = N-Gage QD (RH-29), ngagenem4 = N-Gage (NEM-4): machine, model and files stay paired.
+    Regression "ngage_renamed_to_nem4" (PR #3 review): -M ngage / --model ngage must stay the QD, whose phones
+    (build/ngage/phones/ngage.flash) and extraction (eka1/output, eka1/extracted) predate the NEM-4."""
 
     def test_machines(self):
         t = (HW / 'ngage.c').read_text()
-        self.assertIn('.name = "ngage",', model('ngage_nem4'))
-        self.assertIn('.name = "ngageqd",', model('ngage_rh29'))
-        self.assertIn('mc->init = ngage_init_nem4;', t.split('static void ngage_machine_class_init', 1)[1]
+        self.assertIn('.name = "ngagenem4",', model('ngage_nem4'))
+        self.assertIn('.name = "ngage",', model('ngage_rh29'))
+        self.assertIn('mc->init = ngage_init_rh29;', t.split('static void ngage_machine_class_init', 1)[1]
                       .split('\n}\n', 1)[0])
-        self.assertIn('MACHINE_TYPE_NAME("ngageqd")', t)
-        self.assertIn('mc->init = ngage_init_rh29;', t.split('static void ngage_rh29_class_init', 1)[1]
+        self.assertIn('MACHINE_TYPE_NAME("ngagenem4")', t)
+        self.assertIn('mc->init = ngage_init_nem4;', t.split('static void ngage_nem4_class_init', 1)[1]
                       .split('\n}\n', 1)[0])
 
     def test_tools(self):
         spec = importlib.util.spec_from_file_location('nr', REPO / 'eka1/tools/ngage_run.py')
         nr = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(nr)
-        ng, qd = nr.MODELS['ngage'], nr.MODELS['ngageqd']
-        self.assertEqual((ng['machine'], qd['machine']), ('ngage', 'ngageqd'))
+        ng, qd = nr.MODELS['ngagenem4'], nr.MODELS['ngage']
+        self.assertEqual((ng['machine'], qd['machine']), ('ngagenem4', 'ngage'))
         self.assertEqual(ng['root'], REPO / 'eka1/nem4')
-        self.assertEqual(qd['root'], REPO / 'eka1/rh29')
+        self.assertEqual(qd['root'], REPO / 'eka1')
         self.assertIn('/eka1/nem4/', str(ng['rom']) + str(ng['ppm']))
-        self.assertTrue(str(qd['rom']).startswith(str(REPO / 'eka1/rh29/')))
-        self.assertTrue(str(qd['ppm']).startswith(str(REPO / 'eka1/rh29/')))
+        self.assertEqual(qd['rom'], REPO / 'eka1/output/rom/ROM.bin')
+        self.assertEqual(qd['ppm'], REPO / 'eka1/extracted/RH2941.026')
+
+    def test_defaults_are_the_qd(self):
+        """a bare ngage_phone / ngage_sess / ngage_run is the QD (the phone name defaults to the model's)"""
+        for tool in ('ngage_phone.py', 'ngage_sess.py', 'ngage_run.py'):
+            src = (REPO / 'eka1/tools' / tool).read_text()
+            self.assertRegex(src, r"'--model', default=(os\.environ\.get\('NGAGE_MODEL', )?'ngage'", tool)
+        gi = (REPO / '.gitignore').read_text().split()
+        for d in ('/eka1/extracted/', '/eka1/output/', '/eka1/nem4/', '/eka1/nem4_rom/'):
+            self.assertIn(d, gi)
 
 
 def known_set(addr):

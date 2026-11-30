@@ -87,7 +87,7 @@ Read `docs/devices.md` (schema, layering) before touching `models/`, `src/standi
 
 Symbian 6.1-7.0s phones run their own EKA1 kernel on QEMU boards in `src/qemu-ngage/` (built by
 `scripts/build-qemu-ngage.sh` into `build/qemu-ngage/`), outside the device model and sydb: `-M ngage`
-(N-Gage, NEM-4), `ngageqd` (N-Gage QD), `nokia7650`, `nokia6600`, `nokia3230`, `nokia7610`, `nokia6670`, `nokia6260` (DCT4 variants of ngage.c), `nokia9500` and `nokia7710` (QEMU's OMAP1510, one board with a per-phone description), `nokia6630` (the same board file,
+(N-Gage QD), `ngagenem4` (N-Gage, NEM-4), `nokia7650`, `nokia6600`, `nokia3230`, `nokia7610`, `nokia6670`, `nokia6260` (DCT4 variants of ngage.c), `nokia9500` and `nokia7710` (QEMU's OMAP1510, one board with a per-phone description), `nokia6630` (the same board file,
 QEMU's OMAP1510 made an OMAP1610 by patches 0021-0027; its devices in `nokia6630_soc.c`), `nokian70` (the 6630's board with the
 N70's phone description: OMAP1710 IDs, ISC modem replies; `nokian72` the same for the N72), `nokia9210` (Symbian 6.0; its own board modelled
 from the phone's code, `nokia9210.c`), `p910i`, `p900` and `p800`
@@ -99,7 +99,7 @@ Window: `python3 eka1/tools/ngage_phone.py --model M` (a fresh phone's first boo
 C: is formatted: up to ~150 s on the 3230, not a hang; docs/eka1-ngage.md "First boot is slow"); debug sessions: `eka1/tools/ngage_sess.py`; to reproduce
 an owner's report, boot their phone directly (`-s phone-NAME --flash build/ngage/phones/NAME.flash`) once no window or
 session uses it (two emulators on one flash file corrupt it). After changing shared code (ngage*.c, patches/qemu-ngage/, the
-build script) run `tests/ngage-boot-check.py --model ngageqd / ngage / nokia7650 / nokia6600 --idle`.
+build script) run `tests/ngage-boot-check.py --model ngage / ngagenem4 / nokia7650 / nokia6600 --idle`.
 
 ## Hosted EKA2: the kernel as a Linux process
 

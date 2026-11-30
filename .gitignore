@@ -15,7 +15,8 @@ src/standins/_shared/isireplies.h
 # N-Gage (EKA1): firmware, extractions, generated analysis, Ghidra project, third-party sources
 # (eka1/README.md says how to regenerate each)
 /eka1/ngage_rom/
-/eka1/rh29/
+/eka1/extracted/
+/eka1/output/
 # N-Gage (NEM-4, EKA1)
 /eka1/nem4_rom/
 /eka1/nem4/

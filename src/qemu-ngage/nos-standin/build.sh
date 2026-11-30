@@ -3,8 +3,8 @@
 #   src/qemu-ngage/nos-standin/build.sh
 # Needs arm-none-symbianelf binutils (~/gcc-builds/gcc-14.2.0/bin or $PATH); the generated
 # headers are committed, so building QEMU does not need them.
-#   nos_standin.S       -> ../hw/arm/ngage_nos_stub.h        (N-Gage QD, -M ngageqd)
-#   nos_standin.S (NEM-4) -> ../hw/arm/ngage_nem4_nos_stub.h (N-Gage, -M ngage)
+#   nos_standin.S       -> ../hw/arm/ngage_nos_stub.h        (N-Gage QD, -M ngage)
+#   nos_standin.S (NEM-4) -> ../hw/arm/ngage_nem4_nos_stub.h (N-Gage, -M ngagenem4)
 #   nos_standin_nhl10.S -> ../hw/arm/ngage_nhl10_nos_stub.h  (Nokia 6600, -M nokia6600)
 #   nos_standin.S (NHL2) -> ../hw/arm/ngage_nhl2_nos_stub.h  (Nokia 7650, -M nokia7650)
 #   nos_standin.S (NHL-8) -> ../hw/arm/ngage_nhl8_nos_stub.h  (Nokia 3650, -M nokia3650)
