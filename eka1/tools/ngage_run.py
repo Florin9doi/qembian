@@ -237,6 +237,16 @@ MODELS = {
         panic=0x5006a844,                   # EUser RThread::Panic, ported from the 9500 (12/12 words)
         objstride=2,                        # container entries are {DObject*, key word} [V: process array]
         ttb=0x10000000),                    # [I] as the 9500
+    'sx1': dict(
+        machine='siemens-sx1', root=ROOT / 'eka1/sx1',
+        rom=ROOT / 'eka1/sx1/flash.rom',   # 32 MB NOR image (-bios): eka1/tools/sx1_extract.py of the v15 international service tool
+        ppm=None, isi=ROOT / 'src/qemu-ngage/sx1-ipc-replies.txt',
+        fatal=0x50017740,                   # the kernel's crash path: modem crash notice, then halt (0x50017884) [V]
+        cur_thread=0x80006740,              # [I] as N-Gage / 7650
+        containers=0x800003ac,              # [V] container scan of a live run (EKern, Supervisor, ...)
+        code=(0x50003f9c, 0x51000000),      # ekern start .. ROM end
+        sdram=(0x10000000, 0x02000000),     # 32 MB [I]
+        ttb=0x10000000),                    # PORT
     'p800': dict(
         machine='p800', root=ROOT / 'eka1/p800/core',
         rom=ROOT / 'eka1/p800/core/ROM.bin', ppm=ROOT / 'eka1/p800',
@@ -501,8 +511,8 @@ def main():
     a = ap.parse_args()
     m = use_model(a.model)
     a.rom = str(m['rom']) if a.rom is None else a.rom
-    a.ppm = str(m['ppm']) if a.ppm is None else a.ppm
-    a.isi = (str(m['isi']) if m['isi'].exists() else '') if a.isi is None else a.isi
+    a.ppm = (str(m['ppm']) if m['ppm'] else '') if a.ppm is None else a.ppm
+    a.isi = (str(m['isi']) if m['isi'] and m['isi'].exists() else '') if a.isi is None else a.isi
     out = ROOT / 'build/ngage'; out.mkdir(parents=True, exist_ok=True)
     log, mon, ser = out / (a.name + '.log'), out / (a.name + '.mon'), out / (a.name + '.serial')
     for p in (log, mon, ser):

@@ -1,0 +1,32 @@
+--- a/hw/block/pflash_cfi01.c
++++ b/hw/block/pflash_cfi01.c
+@@ -95,6 +95,11 @@
+      * keep returning array data. 0 = the whole device is one partition.
+      */
+     uint32_t partition_size;
++    /*
++     * qembian: log2 of the write buffer in bytes (CFI 0x2A), 0 = QEMU's 2048. The Siemens SX1's
++     * medflash.pdd sizes a fixed buffer by the chip's (Intel L18/L30: 64 bytes); 2048 overran it.
++     */
++    uint8_t write_buffer_log2;
+     hwaddr cmd_offset;
+ };
+ 
+@@ -803,6 +808,9 @@
+     } else {
+         pfl->cfi_table[0x2A] = 0x0B;
+     }
++    if (pfl->write_buffer_log2) {
++        pfl->cfi_table[0x2A] = pfl->write_buffer_log2;     /* qembian */
++    }
+     pfl->writeblock_size = 1 << pfl->cfi_table[0x2A];
+     if (num_devices > 1) {
+         pfl->writeblock_size *= num_devices;
+@@ -944,6 +952,7 @@
+     DEFINE_PROP_UINT32("num-blocks", PFlashCFI01, nb_blocs, 0),
+     DEFINE_PROP_UINT64("sector-length", PFlashCFI01, sector_len, 0),
+     DEFINE_PROP_UINT32("partition-size", PFlashCFI01, partition_size, 0),
++    DEFINE_PROP_UINT8("write-buffer-log2", PFlashCFI01, write_buffer_log2, 0),
+     /* width here is the overall width of this QEMU device in bytes.
+      * The QEMU device may be emulating a number of flash devices
+      * wired up in parallel; the width of each individual flash

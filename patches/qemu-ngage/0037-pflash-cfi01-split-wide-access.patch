@@ -1,0 +1,48 @@
+--- a/hw/block/pflash_cfi01.c
++++ b/hw/block/pflash_cfi01.c
+@@ -671,6 +671,18 @@
+ }
+ 
+ 
++/*
++ * qembian: an access wider than the bank (a 32-bit store to a 16-bit flash) is two bus cycles on the
++ * memory controller, so two commands to the chip. The Siemens SX1's LFFS driver (medflash.pdd) writes
++ * Clear Status (0x50) and Write to Buffer (0xE8) with one 32-bit store 0x00E80050; taken as one command
++ * the 0xE8 was lost and the following confirm (0xD0) was rejected: C: never got written.
++ * Little-endian banks only.
++ */
++static bool pflash_split_access(PFlashCFI01 *pfl, unsigned len, bool be)
++{
++    return !be && pfl->bank_width && len > pfl->bank_width;
++}
++
+ static MemTxResult pflash_mem_read_with_attrs(void *opaque, hwaddr addr, uint64_t *value,
+                                               unsigned len, MemTxAttrs attrs)
+ {
+@@ -679,6 +691,12 @@
+ 
+     if ((pfl->features & (1 << PFLASH_SECURE)) && !attrs.secure) {
+         *value = pflash_data_read(opaque, addr, len, be);
++    } else if (pflash_split_access(pfl, len, be)) {
++        /* qembian: one bus cycle per bank width (see pflash_split_access) */
++        *value = 0;
++        for (unsigned i = 0; i < len; i += pfl->bank_width) {
++            *value |= (uint64_t)pflash_read(opaque, addr + i, pfl->bank_width, be) << (8 * i);
++        }
+     } else {
+         *value = pflash_read(opaque, addr, len, be);
+     }
+@@ -693,6 +711,13 @@
+ 
+     if ((pfl->features & (1 << PFLASH_SECURE)) && !attrs.secure) {
+         return MEMTX_ERROR;
++    } else if (pflash_split_access(pfl, len, be)) {
++        /* qembian: one bus cycle per bank width (see pflash_split_access) */
++        for (unsigned i = 0; i < len; i += pfl->bank_width) {
++            pflash_write(opaque, addr + i, extract64(value, 8 * i, 8 * pfl->bank_width),
++                         pfl->bank_width, be);
++        }
++        return MEMTX_OK;
+     } else {
+         pflash_write(opaque, addr, value, len, be);
+         return MEMTX_OK;

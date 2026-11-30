@@ -484,8 +484,8 @@ def main():
     if m.get('panic'):
         CATCHES['panic'] = m['panic']           # EUser RThread::Panic (thread panics, not kernel faults)
     a.rom = str(m['rom']) if a.rom is None else a.rom
-    a.ppm = str(m['ppm']) if a.ppm is None else a.ppm
-    a.isi = (str(m['isi']) if m['isi'].exists() else '') if a.isi is None else a.isi
+    a.ppm = (str(m['ppm']) if m['ppm'] else '') if a.ppm is None else a.ppm
+    a.isi = (str(m['isi']) if m['isi'] and m['isi'].exists() else '') if a.isi is None else a.isi
     if a.dsp is None:
         a.dsp = str(m['dsp']) if m.get('dsp') and m['dsp'].exists() else ''
     a.irda = IRDA_ENDS.get(a.irda, a.irda)

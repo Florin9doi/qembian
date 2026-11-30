@@ -1,0 +1,42 @@
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -441,6 +441,8 @@
+ };
+ 
+ /* omap1.c */
++/* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */
++extern Chardev *omap1_uart_chr[3];
+ struct omap_mpu_state_s *omap310_mpu_init(MemoryRegion *sdram,
+                 const char *core);
+ struct omap_mpu_state_s *omap1610_mpu_init(MemoryRegion *sdram,
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -4065,6 +4065,11 @@
+ 
+     omap_tcmi_init(system_memory, 0xfffecc00, s);
+ 
++    /*
++     * qembian: a board may connect a UART to its own peer (a modelled modem) instead of a -serial
++     * chardev: it sets omap1_uart_chr[n] before omap310_mpu_init. Only UART2 so far (the Siemens SX1's
++     * modem link).
++     */
+     s->uart[0] = omap_uart_init(0xfffb0000,
+                                 qdev_get_gpio_in(s->ih[1], OMAP_INT_UART1),
+                     omap_findclk(s, "uart1_ck"),
+@@ -4078,6 +4083,7 @@
+                     omap_findclk(s, "uart2_ck"),
+                     s->drq[OMAP_DMA_UART2_TX], s->drq[OMAP_DMA_UART2_RX],
+                     "uart2",
++                    omap1_uart_chr[1] ? omap1_uart_chr[1] :
+                     serial_hd(0) ? serial_hd(1) : NULL);
+     s->uart[2] = omap_uart_init(0xfffb9800,
+                                 qdev_get_gpio_in(s->ih[0], OMAP_INT_UART3),
+@@ -4198,6 +4204,8 @@
+     return s;
+ }
+ 
++Chardev *omap1_uart_chr[3];
++
+ struct omap_mpu_state_s *omap310_mpu_init(MemoryRegion *dram, const char *cpu_type)
+ {
+     return omap1_mpu_init(dram, cpu_type, false);

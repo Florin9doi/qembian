@@ -1,0 +1,117 @@
+--- a/include/hw/char/serial.h
++++ b/include/hw/char/serial.h
+@@ -73,6 +73,16 @@
+     int timeout_ipending;           /* timeout interrupt pending state */
+ 
+     uint64_t char_transmit_time;    /* time to transmit a char in ticks */
++    /*
++     * qembian: OMAP UART behaviour (omap_uart_set_omap_mode), opt-in per UART:
++     *  - configuration mode B (LCR = 0xBF): offset 2 is EFR, 4..7 XON1/2 and XOFF1/2, not
++     *    IIR/FCR/MCR/LSR/MSR/SPR;
++     *  - the THR interrupt is a level: reading IIR does not clear it, writing THR or clearing
++     *    IER.THRI does.
++     */
++    bool omap_mode;
++    uint8_t efr;
++    uint8_t xonxoff[4];
+     int poll_msl;
+ 
+     QEMUTimer *modem_status_poll;
+--- a/hw/char/serial.c
++++ b/hw/char/serial.c
+@@ -338,6 +338,18 @@
+ 
+     assert(size == 1 && addr < 8);
+     trace_serial_write(addr, val);
++    /*
++     * qembian: OMAP configuration mode B. The Siemens SX1's euart2.pdd reads and writes EFR (automatic
++     * CTS/RTS) when it configures the port; as a 16550 access that read IIR and wrote FCR.
++     */
++    if (s->omap_mode && s->lcr == 0xbf && addr >= 2 && addr != 3) {
++        if (addr == 2) {
++            s->efr = val;
++        } else {
++            s->xonxoff[addr - 4] = val;
++        }
++        return;
++    }
+     switch(addr) {
+     default:
+     case 0:
+@@ -474,6 +486,12 @@
+     uint32_t ret;
+ 
+     assert(size == 1 && addr < 8);
++    if (s->omap_mode && s->lcr == 0xbf && addr >= 2 && addr != 3) {
++        /* qembian: configuration mode B (see serial_ioport_write) */
++        ret = addr == 2 ? s->efr : s->xonxoff[addr - 4];
++        trace_serial_read(addr, ret);
++        return ret;
++    }
+     switch(addr) {
+     default:
+     case 0:
+@@ -509,7 +527,12 @@
+         break;
+     case 2:
+         ret = s->iir;
+-        if ((ret & UART_IIR_ID) == UART_IIR_THRI) {
++        /*
++         * qembian: on the OMAP UART THR_IT is a level (TX FIFO below its trigger level): the kernel's
++         * interrupt dispatcher of the Siemens SX1 reads IIR to find the source before the PDD's ISR reads
++         * it again; clearing it on the first read lost every transmit-done interrupt.
++         */
++        if ((ret & UART_IIR_ID) == UART_IIR_THRI && !s->omap_mode) {
+             s->thr_ipending = 0;
+             serial_update_irq(s);
+         }
+--- a/hw/char/omap_uart.c
++++ b/hw/char/omap_uart.c
+@@ -47,6 +47,12 @@
+     s->clksel = 0;
+ }
+ 
++/* qembian: OMAP UART behaviour (configuration mode B, level THR interrupt): SerialState.omap_mode */
++void omap_uart_set_omap_mode(struct omap_uart_s *s, bool on)
++{
++    s->serial->serial.omap_mode = on;
++}
++
+ struct omap_uart_s *omap_uart_init(hwaddr base,
+                 qemu_irq irq, omap_clk fclk, omap_clk iclk,
+                 qemu_irq txdma, qemu_irq rxdma,
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -274,6 +274,10 @@
+                 qemu_irq txdma, qemu_irq rxdma,
+                 const char *label, Chardev *chr);
+ void omap_uart_reset(struct omap_uart_s *s);
++/* qembian: OMAP UART behaviour on QEMU's 16550 (configuration mode B, level THR interrupt) */
++void omap_uart_set_omap_mode(struct omap_uart_s *s, bool on);
++/* qembian: bit n set before omap310_mpu_init = UART n+1 behaves as an OMAP UART (omap_uart_set_omap_mode) */
++extern unsigned omap1_uart_omap_mode;
+ 
+ struct omap_mpuio_s;
+ qemu_irq *omap_mpuio_in_get(struct omap_mpuio_s *s);
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -4092,6 +4092,11 @@
+                     s->drq[OMAP_DMA_UART3_TX], s->drq[OMAP_DMA_UART3_RX],
+                     "uart3",
+                     serial_hd(0) && serial_hd(1) ? serial_hd(2) : NULL);
++    for (int i = 0; i < 3; i++) {
++        if (omap1_uart_omap_mode & (1u << i)) {
++            omap_uart_set_omap_mode(s->uart[i], true);      /* qembian */
++        }
++    }
+ 
+     s->dpll[0] = omap_dpll_init(system_memory, 0xfffecf00,
+                                 omap_findclk(s, "dpll1"));
+@@ -4205,6 +4210,7 @@
+ }
+ 
+ Chardev *omap1_uart_chr[3];
++unsigned omap1_uart_omap_mode;
+ 
+ struct omap_mpu_state_s *omap310_mpu_init(MemoryRegion *dram, const char *cpu_type)
+ {

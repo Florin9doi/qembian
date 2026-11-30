@@ -1,0 +1,39 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -1708,6 +1708,10 @@
+         "mix mode 1", "mix mode 2", "bypass mode", "mix mode 3", "mix mode 4",
+     };
+ 
++    if (size == 4) {            /* qembian: as omap_clkm_read (the SX1's bootstrap: IDLECT2, RSTCT2) */
++        size = 2;
++        value &= 0xffff;
++    }
+     if (size != 2) {
+         qemu_log_mask(LOG_GUEST_ERROR, "%s: write at offset 0x%" HWADDR_PRIx
+                       " with bad width %d\n", __func__, addr, size);
+@@ -2007,6 +2011,9 @@
+     int offset = addr & OMAP_MPUI_REG_MASK;
+     uint16_t ret;
+ 
++    if (size == 4) {            /* qembian: a 32-bit read of a 16-bit register: the low half */
++        size = 2;
++    }
+     if (size != 2) {
+         qemu_log_mask(LOG_GUEST_ERROR, "%s: read at offset 0x%" HWADDR_PRIx
+                       " with bad width %d\n", __func__, addr, size);
+@@ -2070,6 +2077,15 @@
+     uint16_t diff;
+     int ln;
+ 
++    /*
++     * qembian: 32-bit accesses reach the 16-bit registers (low half). The Siemens SX1's bootstrap
++     * drives the keypad columns (KBC) and reads the rows (KBR_LATCH) with LDR/STR to look for the
++     * service-mode keys; a dropped access read as 0 = every key held, and it took the flash path.
++     */
++    if (size == 4) {
++        size = 2;
++        value &= 0xffff;
++    }
+     if (size != 2) {
+         qemu_log_mask(LOG_GUEST_ERROR, "%s: write at offset 0x%" HWADDR_PRIx
+                       " with bad width %d\n", __func__, addr, size);
