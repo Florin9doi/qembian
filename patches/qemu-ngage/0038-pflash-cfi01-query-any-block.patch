@@ -1,0 +1,16 @@
+--- a/hw/block/pflash_cfi01.c
++++ b/hw/block/pflash_cfi01.c
+@@ -161,6 +161,13 @@
+      */
+     boff = offset >> (ctz32(pfl->bank_width) +
+                       ctz32(pfl->max_device_width) - ctz32(pfl->device_width));
++    /*
++     * qembian: the chip decodes only the low address bits in query mode, so the table reads the same
++     * at every block. The Siemens SX1's medflash.pdd queries at the block it is working on (0x10A0054
++     * for the buffer size): read at the device's offset, that was outside the table and gave 0, a
++     * 1-byte write buffer and a 0xFFFF word count.
++     */
++    boff &= 0xff;
+ 
+     if (boff >= sizeof(pfl->cfi_table)) {
+         return 0;

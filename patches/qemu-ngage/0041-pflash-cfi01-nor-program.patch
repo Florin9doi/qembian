@@ -1,0 +1,33 @@
+--- a/hw/block/pflash_cfi01.c
++++ b/hw/block/pflash_cfi01.c
+@@ -100,6 +100,7 @@
+      * medflash.pdd sizes a fixed buffer by the chip's (Intel L18/L30: 64 bytes); 2048 overran it.
+      */
+     uint8_t write_buffer_log2;
++    bool nor_program;               /* qembian: programming ANDs with the old contents */
+     hwaddr cmd_offset;
+ };
+ 
+@@ -475,6 +476,14 @@
+         p = pfl->storage + offset;
+     }
+ 
++    /*
++     * qembian: NOR programming only clears bits (nor-program). The Siemens SX1's medflash.pdd pads its
++     * 64-byte write buffer with 0xFF around the data; overwriting, those 0xFF words wiped the neighbouring
++     * data on C: and CommDB read back as corrupt (KErrCorrupt in PHONETSY's start-up).
++     */
++    if (pfl->nor_program) {
++        value &= be ? ldn_be_p(p, width) : ldn_le_p(p, width);
++    }
+     if (be) {
+         stn_be_p(p, width, value);
+     } else {
+@@ -953,6 +962,7 @@
+     DEFINE_PROP_UINT64("sector-length", PFlashCFI01, sector_len, 0),
+     DEFINE_PROP_UINT32("partition-size", PFlashCFI01, partition_size, 0),
+     DEFINE_PROP_UINT8("write-buffer-log2", PFlashCFI01, write_buffer_log2, 0),
++    DEFINE_PROP_BOOL("nor-program", PFlashCFI01, nor_program, false),
+     /* width here is the overall width of this QEMU device in bytes.
+      * The QEMU device may be emulating a number of flash devices
+      * wired up in parallel; the width of each individual flash

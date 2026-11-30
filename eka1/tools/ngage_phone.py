@@ -98,7 +98,7 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90',
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
-          'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator',
+          'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator', 'sx1': 'Siemens SX1',
           'nokia7710': 'Nokia 7710', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i'}
 
 # the clamshell Communicators (cover panel, lid, QWERTY): the 9300 and the 9500
@@ -158,6 +158,7 @@ NGAGE_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7'}
 NGAGE_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Music', 'f7'), ('Radio', 'f6')]]
 N6260_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7', Qt.Key.Key_F8: 'f8'}
 N6260_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Voice/Cam', 'f6'), ('Vol Up', 'f7'), ('Vol Down', 'f8')]]
+SX1_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Voice (F6)', 'f6'), ('Camera (F7)', 'f7')]]
 
 # Common for 6630/N70/N72/N90
 BB5_KEYS = dict(HOST_KEYS)
@@ -205,6 +206,9 @@ class Phone(QtWidgets.QWidget):
         if model in ('p910i', 'p900', 'p800'):
             self.views = [('screen', {}, (208, 320), scale)]
             self.host_keys = P910_KEYS
+        elif model == 'sx1':                            # 176x220; keys: the default set + F6/F7 (siemens_sx1.c SX1_KEYS)
+            self.views = [('screen', {}, (176, 220), scale)]
+            self.host_keys = NGAGE_KEYS
         elif model in ('nokia9210', 'nokia9210i'):
             self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = RAE3_HOST
@@ -267,6 +271,7 @@ class Phone(QtWidgets.QWidget):
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
+                'sx1': SX1_BUTTONS,
                 }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):

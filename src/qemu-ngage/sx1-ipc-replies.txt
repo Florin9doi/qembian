@@ -1,0 +1,60 @@
+# Siemens SX1: the modem's answers to the DSY IPC (siemens_sx1_modem.c; docs/devices/siemens-sx1/bring-up.md).
+#   reply GROUP FUNC [STATUS] [: DATA...]      hex; STATUS default 30 (taken: 30 or FF)
+# The data layout comes from DsyReqHandler.dll's reply parser for that request [V]; the values are guesses [I]
+# unless marked. Requests not listed get an empty OK.
+reply 09 02 : 00          # 1 byte, bool (parser 0x5069FB60) [V layout]: the modem clock is invalid [I]: 1 = the DSY never reads 09 03 and Startup asks the time at every boot; 0 = it reads 09 03
+reply 09 04 : 00 00       # u16 (0x5069FC60) [V layout] [I value]
+reply 09 06 : 01          # 1 byte, bool (0x5069FCDC) [V layout] [I value]
+reply 09 08 : 00 00       # u16 (0x5069FD44) [V layout] [I value]
+reply 03 06 : 07          # 1 byte (0x506A0750) [V layout]; SIM state [I]: 7 = the value Startup needs in KUidSimCStatus (0x100052E9), 0 kept it on the start-up screen
+reply 02 0c : 00 00       # 2 bytes (0x506A03D0) [V layout] [I values]
+reply 09 03 : time        # the modem's clock: s, min, h, day, month, year, (wday) u16 LE (0x5069FBA0) [V layout]
+reply 06 00 : 01          # 1 byte bool (0x506A092C) [V layout]; sent when Settings opens, an empty reply gave "function not accepted" [I value]
+reply 09 09               # set the modem clock (15 data bytes: the date/time the user entered), header-only reply (0x5069FE18) [V]
+reply 03 01 : 00          # 1 byte (0x506A0608) [V layout] [I value]
+
+# AT channels (DLCI 1..3, PHONETSY.TSY): at PREFIX : LINE|LINE (before OK)  or  at PREFIX ! RESULT
+# Without a line a command gets OK. Values [I] unless marked.
+at AT^SNFS? : ^SNFS: 1   # Siemens "select audio hardware set" (NF = audio): current audio mode, 1 = handset [I]
+at AT^SCII? : ^SCII: 0   # Siemens ciphering indication setting, 0 = off [I: name and meaning]
+at AT+CPIN? : +CPIN: READY
+at AT+CREG? : +CREG: 0,1
+at AT+CGREG? : +CGREG: 0,1
+at AT+CSQ : +CSQ: 20,99
+at AT+CIMI : 001010000000001
+at AT+CGSN : 350000000000006
+at AT+CGMI : SIEMENS
+at AT+CGMM : SX1
+at AT+CGMR : 15
+at AT+CBC : +CBC: 0,80
+at AT+COPS? : +COPS: 0,2,"00101"
+at AT+COPS=3,0;+COPS? : +COPS: 0,0,"Test",0   # operator, long name [I]
+at AT+COPS=3,2;+COPS? : +COPS: 0,2,"00101",0
+at AT+CLCK="FD",2 : +CLCK: 0
+at AT^SPBS=? : ^SPBS: (1-2)   # Siemens "step through the phonebook alphabetically": supported steps, 1 = next, 2 = previous [I]
+at AT+CPMS=? : +CPMS: ("SM","ME"),("SM","ME"),("SM","ME")
+at AT+CPMS? : +CPMS: "SM",0,30,"SM",0,30,"SM",0,30
+at AT+CNMI=? : +CNMI: (0-2),(0-3),(0-3),(0-2),(0,1)
+at AT+CSMS=1 : +CSMS: 1,1,1
+at AT+CSMS=? : +CSMS: (0,1)   # 27.005 3.2.1: supported services [I]
+at AT+CSMS? : +CSMS: 0,1,1,1
+at AT+CNMI? : +CNMI: 2,1,0,1,0
+at AT^SCUG? : ^SCUG: 0
+at AT+CGATT? : +CGATT: 1
+at AT^SALS? : ^SALS: 0,1
+at AT^SALB? : ^SALB: 0
+
+at AT+CRSM= : +CRSM: 106,130   # any other SIM file access: 6A82 file not found [I]; a bare OK before a read-record (178) was followed by C32exe dying
+at AT+CRSM=192,28472 : +CRSM: 144,0,0000000A6F38040014004401020000   # status of EF SST (6F38): transparent EF, 10 bytes; hex unquoted (PHONETSY takes the size from chars 4-7) [V parser, I format]
+at AT+CRSM=176,28472 : +CRSM: 144,0,CF30C30C000000000000   # read EF SST: services 1,2,4 (CHV1 disable, ADN, SMS), 7 PLMN sel, 9 MSISDN, 12 SMSP, 14 CBMI; without it CbsServer's subsession open got KErrNotFound and CbsServer panicked -1 [I values]
+at AT+CRSM=176,28486 : +CRSM: 106,130   # read EF SPN (6F46): file not found (6A82) [I]
+at AT+CRSM=192,28486 : +CRSM: 106,130   # status of EF SPN [I]
+at AT+CRSM=176,28438 : +CRSM: 106,130   # read EF 6F16 [I]
+at AT+CRSM=192,28438 : +CRSM: 106,130   # status of EF 6F16 [I]
+
+# Modem indications (type 2), sent MS ms after the DSY's first request: ind GROUP FUNC [: DATA] @MS [dlci=N] (default 5)
+ind 09 01 @3000 dlci=5     # [I] the phone acks it with status 30 (DsyReqHandler 0x5069FB28); DLCI 4 got no ack
+ind 03 00 : 07 00 @4000    # SIM state (u16); 7 sets the DSY's start-up condition bit 0 (handler 0x50699F6C) [V layout] [I meaning]
+ind 03 03 : 00 @4500       # 1 byte; sets condition bit 2, 0 also sets 0x80 (reported when bits 0-2 are set; 1 left the start-up screen up) (handler 0x50699FE0) [V layout] [I value]
+ind 03 00 : 07 00 @30000   # again: the DSY passes it to DosServer listeners only (SAE -> System Agent KUidSimCStatus); at 4 s SAE was not listening yet
+ind 03 00 : 07 00 @60000
