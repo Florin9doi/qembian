@@ -1,0 +1,17 @@
+--- a/hw/i2c/omap_i2c.c
++++ b/hw/i2c/omap_i2c.c
+@@ -105,6 +105,14 @@
+                 s->stat |= 1 << 4;              /* XRDY */
+             else
+                 s->stat &= ~(1 << 4);           /* XRDY */
++            /*
++             * qembian: transmit underflow. The data register drained with bytes still to send:
++             * the controller holds the bus and sets XUDF until DATA is written again. The Siemens
++             * SX1's epower.dll writes two bytes at a time and waits for XUDF, ARDY or NACK
++             * (0x500404DC); without it the power handler spun at kernel start.
++             */
++            if (ack && s->count_cur && !s->txlen)
++                s->stat |= 1 << 10;             /* XUDF */
+             if (!s->count_cur) {
+                 s->stat |= 1 << 2;              /* ARDY */
+                 s->control &= ~(1 << 10);       /* MST */

@@ -1,0 +1,80 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -2767,6 +2767,18 @@
+     return 0;
+ }
+ 
++/*
++ * qembian: the time registers read the broken-down time of s->ti. QEMU refreshed it only on the 1 s
++ * tick, so a read right after a write returned the old value. The Siemens SX1's kernel sets the RTC
++ * at boot (2004) and reads it back at once: it saw year 26, kept century 2026, then saw 04 on the
++ * next tick and moved to 2104 (its seconds catch-up loop never ended). gmtime_r: s->ti is built with
++ * mktimegm (from the -rtc time), so localtime_r added the host's time zone a second time.
++ */
++static void omap_rtc_fields(struct omap_rtc_s *s)
++{
++    gmtime_r(&s->ti, &s->current_tm);
++}
++
+ static void omap_rtc_write(void *opaque, hwaddr addr,
+                            uint64_t value, unsigned size)
+ {
+@@ -2785,11 +2797,13 @@
+     case 0x00:  /* SECONDS_REG */
+         s->ti -= s->current_tm.tm_sec;
+         s->ti += from_bcd(value);
++        omap_rtc_fields(s);
+         return;
+ 
+     case 0x04:  /* MINUTES_REG */
+         s->ti -= s->current_tm.tm_min * 60;
+         s->ti += from_bcd(value) * 60;
++        omap_rtc_fields(s);
+         return;
+ 
+     case 0x08:  /* HOURS_REG */
+@@ -2799,16 +2813,18 @@
+             s->ti += ((value >> 7) & 1) * 43200;
+         } else
+             s->ti += from_bcd(value & 0x3f) * 3600;
++        omap_rtc_fields(s);
+         return;
+ 
+     case 0x0c:  /* DAYS_REG */
+         s->ti -= s->current_tm.tm_mday * 86400;
+         s->ti += from_bcd(value) * 86400;
++        omap_rtc_fields(s);
+         return;
+ 
+     case 0x10:  /* MONTHS_REG */
+         memcpy(&new_tm, &s->current_tm, sizeof(new_tm));
+-        new_tm.tm_mon = from_bcd(value);
++        new_tm.tm_mon = from_bcd(value) - 1;   /* qembian: the register holds 1..12 */
+         ti[0] = mktimegm(&s->current_tm);
+         ti[1] = mktimegm(&new_tm);
+ 
+@@ -2820,6 +2836,7 @@
+             s->ti -= s->current_tm.tm_mon * 2592000;
+             s->ti += from_bcd(value) * 2592000;
+         }
++        omap_rtc_fields(s);
+         return;
+ 
+     case 0x14:  /* YEARS_REG */
+@@ -2836,6 +2853,7 @@
+             s->ti -= (time_t)(s->current_tm.tm_year % 100) * 31536000;
+             s->ti += (time_t)from_bcd(value) * 31536000;
+         }
++        omap_rtc_fields(s);
+         return;
+ 
+     case 0x18:  /* WEEK_REG */
+@@ -2930,7 +2948,7 @@
+         s->round = 0;
+     }
+ 
+-    localtime_r(&s->ti, &s->current_tm);
++    omap_rtc_fields(s);
+ 
+     if ((s->interrupts & 0x08) && s->ti == s->alarm_ti) {
+         s->status |= 0x40;

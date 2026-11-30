@@ -1,0 +1,28 @@
+--- a/target/arm/tcg/hflags.c
++++ b/target/arm/tcg/hflags.c
+@@ -28,12 +28,25 @@
+         FIELD_EX64(env->cp15.fgt_exec[FGTREG_HFGITR], HFGITR_EL2, SVC_EL1);
+ }
+ 
++/*
++ * qembian: set by a board whose ARMv4T/v5 core takes no alignment faults while its MMU is off. The Siemens
++ * SX1's bootstrap (ARM925T, SCTLR 0x1272: A set, MMU off) polls the flash status with an LDR at an odd
++ * halfword (0x42) while the flash is in program mode; a fault there would fetch the vectors from the
++ * flash's status words, so the phone's own boot after flashing shows the core does not fault.
++ */
++bool arm_no_align_fault_mmu_off;
++
+ /* Return true if memory alignment should be enforced. */
+ static bool aprofile_require_alignment(CPUARMState *env, int el, uint64_t sctlr)
+ {
+ #ifdef CONFIG_USER_ONLY
+     return false;
+ #else
++    /* qembian: see arm_no_align_fault_mmu_off (also skips the ARMv7 "MMU off = Device memory" rule below) */
++    if (arm_no_align_fault_mmu_off && !arm_feature(env, ARM_FEATURE_V6) && !(sctlr & SCTLR_M)) {
++        return false;
++    }
++
+     /* Check the alignment enable bit. */
+     if (sctlr & SCTLR_A) {
+         return true;

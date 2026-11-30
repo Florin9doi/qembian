@@ -605,6 +605,21 @@ videodriver.dll generation).
 Not modelled / not working (P900): no network, calls, SMS; no sound; jog dial, flip keypad (critakeypad.dll, the
 P800's driver) not checked (the flip switch works, owner-tested); Memory Stick, camera, Bluetooth, IrDA; unanswered OSE 0x0370, 0x0533/B1, 0x13E0.
 
+## Siemens SX1 (S60 1.2, Symbian 6.1, EKA1, OMAP310) on its own board (-M siemens-sx1, src/qemu-ngage/hw/arm/siemens_sx1*.c)
+
+Firmware: `eka1/tools/sx1_extract.py` of the SX1 update / service tools (v15 international service tool =
+`eka1/sx1/flash.rom`, no dump needed). The modem (TI Calypso) is not emulated: a GSM 07.10 mux peer on UART2
+answers the DSY IPC and the AT channels from `src/qemu-ngage/sx1-ipc-replies.txt`.
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-sx1-modem:** a fake modem on UART2: 07.10 basic mode (SABM/DISC -> UA, DLCI 0 commands echoed), DSY IPC on DLCI 4 answered from the reply table (values [I] unless marked), timed indications on DLCI 5, AT on DLCI 1-3 from the table (default OK), every SoundDevice.mda (DLCI 6) request answered OK with no data. | `siemens_sx1_modem.c`, `sx1-ipc-replies.txt` | the Calypso firmware (`SX1_15.xbz`) on an emulated modem CPU |
+| **H-sx1-clock:** the modem clock is the host clock + an offset; 09 09 (the user set date/time) sets the offset, kept in `<flash>.clock`; 09 03 answers it. 09 02 = 0 ("clock valid" [I]) makes the DSY read 09 03, so the start-up time/date queries only come on a first boot (no `C:\system\bootdata\FirstBoot.dat`). | `siemens_sx1_modem.c` (modem_set_clock), `sx1-ipc-replies.txt` | the modem's own RTC |
+| **H-sx1-sim:** a SIM made of AT answers: READY, IMSI 00101..., EF SST (6F38) with CBMI so CbsServer's broadcast subsession opens; every other SIM file "not found" (106,130). | `sx1-ipc-replies.txt` | a SIM model |
+| **H-sx1-flash:** one 32 MB Intel CFI chip at CS0 (2 MB RWW partitions, 64-byte write buffer, NOR AND programming, IDs 0x89/0x880D [I]); its upper 16 MB also at CS1 (the v15 international LFFS driver mounts ROLF/C: at 0x040A0000, the Russian dump's at CS0+0x010A0000). | `siemens_sx1.c` (sx1_flash_init), patches 0037-0039, 0041 | the real chip(s): one or two parts is not known |
+| **H-sx1-align:** no alignment faults while the MMU is off (opt-in): the bootstrap's first-boot flash write polls status with an LDR at 0x42 with SCTLR.A set; QEMU faulted (also by its ARMv7 "MMU off = Device" rule) and the vectors were read from flash status words. | patch 0042 (`arm_no_align_fault_mmu_off`) | the ARM925T's own behaviour, unverified on hardware |
+| **H-sx1-omap:** OMAP1 fixes the SX1 needs: MPUIO/CLKM 32-bit access (0032), I2C XUDF (0033), RTC fields coherent after writes + month off by one (0034; changes every OMAP1 board's clock by the host time zone), UART2 as a board chardev (0035), OMAP UART mode B and a level THR interrupt (0036), LCD panel frame memory (0040). I2C chips at 0x60/0x32 are logging register files; GPIO 4 is raised after reset. | patches 0032-0036, 0040; `siemens_sx1.c` | the parts' real behaviour (I2C chips not identified) |
+
 ## Hosted EKA2 (src/hosted, tools/hosted/htest.py; docs/hosted-eka2/)
 
 The EPL kernel running as a 32-bit Linux process, the phone's ROM code native (design:

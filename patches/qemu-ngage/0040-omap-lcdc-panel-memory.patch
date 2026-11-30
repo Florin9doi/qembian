@@ -1,0 +1,101 @@
+--- a/hw/display/omap_lcdc.c
++++ b/hw/display/omap_lcdc.c
+@@ -37,6 +37,7 @@
+     int tft;
+     int mono;
+     int enable;
++    bool panel_valid;               /* qembian: a frame was sent (omap_lcdc_panel_memory) */
+     int width;
+     int height;
+     int interrupts;
+@@ -208,6 +209,8 @@
+     } while (-- width != 0);
+ }
+ 
++bool omap_lcdc_panel_memory;
++
+ static bool omap_update_display(void *opaque)
+ {
+     struct omap_lcd_panel_s *omap_lcd = opaque;
+@@ -217,9 +220,18 @@
+     int width, linesize, step, bpp, frame_offset;
+     hwaddr frame_base;
+ 
+-    if (!omap_lcd || omap_lcd->plm == 1 || !omap_lcd->enable) {
++    int cur;
++
++    /*
++     * qembian: a panel with its own frame memory (omap_lcdc_panel_memory) keeps showing the last frame
++     * the controller sent. The Siemens SX1's videodriver.dll enables LCD_EN for one frame per screen
++     * update and turns it off again; drawn only while enabled, the screen stayed blank.
++     */
++    if (!omap_lcd || omap_lcd->plm == 1 ||
++        !(omap_lcd->enable || (omap_lcdc_panel_memory && omap_lcd->panel_valid))) {
+         return true;
+     }
++    cur = omap_lcd->enable ? omap_lcd->dma->current_frame : 0;
+ 
+     surface = qemu_console_surface(omap_lcd->con);
+     if (!surface_bits_per_pixel(surface)) {
+@@ -229,7 +241,7 @@
+     frame_offset = 0;
+     if (omap_lcd->plm != 2) {
+         physical_memory_read(
+-                omap_lcd->dma->phys_framebuffer[omap_lcd->dma->current_frame],
++                omap_lcd->dma->phys_framebuffer[cur],
+                 omap_lcd->palette, 0x200);
+         /*
+          * qembian: only 8 bpp has a 256-entry palette (0x200 bytes); 1/2/4/12/16 bpp have the
+@@ -285,12 +297,15 @@
+         omap_lcd->invalidate = 1;
+     }
+ 
+-    if (omap_lcd->dma->current_frame == 0)
++    if (cur == 0)
+         size = omap_lcd->dma->src_f1_bottom - omap_lcd->dma->src_f1_top;
+     else
+         size = omap_lcd->dma->src_f2_bottom - omap_lcd->dma->src_f2_top;
+ 
+     if (frame_offset + ((width * omap_lcd->height * bpp) >> 3) > size + 2) {
++        if (!omap_lcd->enable) {
++            return true;            /* qembian: panel memory, nothing to report */
++        }
+         omap_lcd->sync_error = 1;
+         omap_lcd_interrupts(omap_lcd);
+         omap_lcd->enable = 0;
+@@ -299,12 +314,12 @@
+ 
+     /* Content */
+     frame_base = omap_lcd->dma->phys_framebuffer[
+-            omap_lcd->dma->current_frame] + frame_offset;
+-    omap_lcd->dma->condition |= 1 << omap_lcd->dma->current_frame;
++            cur] + frame_offset;
++    omap_lcd->dma->condition |= 1 << cur;
+     if (omap_lcd->dma->interrupts & 1)
+         qemu_irq_raise(omap_lcd->dma->irq);
+     if (omap_lcd->dma->dual)
+-        omap_lcd->dma->current_frame ^= 1;
++        cur ^= 1;
+ 
+     if (!surface_bits_per_pixel(surface)) {
+         return true;
+@@ -385,6 +400,8 @@
+ 
+     s->dma->phys_framebuffer[0] = s->dma->src_f1_top;
+     s->dma->phys_framebuffer[1] = s->dma->src_f2_top;
++    s->panel_valid = true;          /* qembian: see omap_update_display */
++    s->invalidate = 1;
+ 
+     if (s->plm != 2 && !s->palette_done) {
+         physical_memory_read(
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -452,6 +452,8 @@
+ };
+ 
+ /* omap1.c */
++/* qembian: the panel keeps the last frame after LCD_EN drops (set by the board before omap310_mpu_init) */
++extern bool omap_lcdc_panel_memory;
+ /* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */
+ extern Chardev *omap1_uart_chr[3];
+ struct omap_mpu_state_s *omap310_mpu_init(MemoryRegion *sdram,
