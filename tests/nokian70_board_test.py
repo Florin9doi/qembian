@@ -43,11 +43,11 @@ class Machine(unittest.TestCase):
         s = BOARD.read_text()
         self.assertIn('MACHINE_TYPE_NAME("nokian70")', s)
         self.assertIn('type_register_static(&nokian70_type);', s)
-        self.assertRegex(s, r'rm1_phone_n70 = \{ "nokian70", "eka1/rm84/core", rm1_patches_n70, true \}')
+        self.assertRegex(s, r'rm1_phone_n70 = \{ "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70 \}')
 
     def test_6630_unchanged_phone(self):
         self.assertRegex(BOARD.read_text(),
-                         r'rm1_phone_6630 = \{ "nokia6630", "eka1/rm1/core", rm1_patches_6630, false \}')
+                         r'rm1_phone_6630 = \{ "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630 \}')
 
     def test_tools_know_the_model(self):
         run = (REPO / 'eka1/tools/ngage_run.py').read_text()
@@ -114,7 +114,7 @@ class Rm84IscChannelOpen(unittest.TestCase):
         s = ISI.read_text()
         for tok in ('"rq10"', '"media=', '"sobj='):
             self.assertIn(tok, s)
-        enq = func(ISI, 'const NgageIsiReply *r)\n{')
+        enq = func(ISI, 'static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const NgageIsiReply *r)\n{')
         self.assertIn('m->b[10 + r->rq10[i]] = reqlen > 10 ? req[10] : 0;', enq)
         self.assertIn('m->b[0] = r->media;', enq)
         self.assertIn('m->b[7] = r->sobj;', enq)
@@ -122,7 +122,9 @@ class Rm84IscChannelOpen(unittest.TestCase):
     def test_defaults_mirror(self):
         """Every other reply and indication keeps mirroring the request's media and objects (-1 = mirror)."""
         s = ISI.read_text()
-        self.assertEqual(len(re.findall(r'\.media = -1, \.sobj = -1', s)), 3)
+        # the reply table's default, and the two indication paths (an "ind" line's media= defaults to -1)
+        self.assertEqual(len(re.findall(r'\.media = (?:-1|inds\[i\]\.media), \.sobj = -1, \.robj = -1', s)), 3)
+        self.assertIn('NgageIsiInd in = { .media = -1 };', s)
 
 
 class Rm84SecMonOmap1710(unittest.TestCase):

@@ -37,7 +37,7 @@ class Machine(unittest.TestCase):
         s = BOARD.read_text()
         self.assertIn('MACHINE_TYPE_NAME("nokian90")', s)
         self.assertIn('type_register_static(&nokian90_type);', s)
-        self.assertRegex(s, r'rm1_phone_n90 = \{ "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true \}')
+        self.assertRegex(s, r'rm1_phone_n90 = \{ "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90 \}')
 
     def test_ram_covers_the_bank(self):
         """the bootstrap's memory table (ROM +0xD04): 64 MB at 0x10100000, as the N70's"""

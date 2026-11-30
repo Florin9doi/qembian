@@ -150,14 +150,14 @@ class Ra2Irda(unittest.TestCase):
         buffer got frame + 1 byte, Euart3.pdd's count came out one high, and a 2052-byte frame (the first full
         OBEX packet from ngage_irsend.py) exceeded its 0x802 limit and was delivered empty ("the other device
         cancelled the transfer"). Patch 0030: an opt-in channel whose request has dropped moves nothing."""
-        pt = (REPO / 'patches/qemu-ngage/0030-omap-dma-cpc-per-element.patch').read_text()
+        pt = (REPO / 'patches/qemu-ngage/0031-omap-dma-cpc-per-element.patch').read_text()
         self.assertIn('+    if (omap_dma_cpc_elem(s, ch) && !(s->dma->drqbmp & (1ULL << ch->sync))) {', pt)
         self.assertIn('+        dma->bytes = 0;', pt)
         self.assertIn('+    if (!bytes) {', pt)          # the do-while in transfer_generic would move one
 
     def test_patch_0030_is_opt_in(self):
         """CPC per element only for the requests the board names: the XBUS poller (UART2 RX) keeps patch 0010"""
-        pt = (REPO / 'patches/qemu-ngage/0030-omap-dma-cpc-per-element.patch').read_text()
+        pt = (REPO / 'patches/qemu-ngage/0031-omap-dma-cpc-per-element.patch').read_text()
         self.assertIn('void omap_dma_cpc_last(struct soc_dma_s *dma, int sync)', pt)
         self.assertIn('if (cpc_elem) {', pt)
         self.assertNotIn('OMAP_DMA_UART2', BOARD.read_text().split('omap_dma_cpc_last(mpu->dma', 1)[1][:40])
