@@ -12,7 +12,7 @@ diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
 +/* qembian: CPC of channels synchronised to these requests follows each element (see omap_dma_cpc_last) */
 +static inline bool omap_dma_cpc_elem(struct omap_dma_s *s, struct omap_dma_channel_s *ch)
 +{
-+    return ch->sync && ((s->cpc_last >> ch->sync) & 1);
++    return ch->sync > 0 && ch->sync < 64 && ((s->cpc_last >> ch->sync) & 1);
 +}
 +
  /* Interrupts */
@@ -34,7 +34,7 @@ diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
          ch->waiting_end_prog = 0;
          omap_dma_channel_load(ch);
 +        if (omap_dma_cpc_elem(s, ch) && s->cpc_logged < 200) {
-+            s->cpc_logged++;            /* qembian: where a CPC-per-element channel writes (patch 0030) */
++            s->cpc_logged++;            /* qembian: where a CPC-per-element channel writes (patch 0031) */
 +            qemu_log_mask(LOG_UNIMP, "omap-dma: sync %d enabled: dest %08x, %u elements, cpc %04x\n",
 +                          ch->sync, (unsigned)ch->active_set.dest, (unsigned)ch->active_set.elements,
 +                          ch->cpc);
@@ -50,7 +50,7 @@ diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
 +{
 +    struct omap_dma_s *s = dma->opaque;
 +
-+    s->cpc_last |= 1ULL << sync;
++    s->cpc_last |= (sync > 0 && sync < 64) ? 1ULL << sync : 0;     /* request lines are 6-bit */
 +}
 +
  int omap_dma_sync_state(struct soc_dma_s *dma, int sync)
@@ -94,7 +94,7 @@ diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
      a = &ch->active_set;
  
 +    /*
-+     * qembian (patch 0030, opt-in channels): a synchronised channel whose request has dropped transfers
++     * qembian (patch 0031, opt-in channels): a synchronised channel whose request has dropped transfers
 +     * nothing. soc_dma runs setup and then always one element: when the element before had emptied the
 +     * device's FIFO (the request fell during it), that extra element read the empty FIFO, one byte too many
 +     * (the Nokia 9500's IrDA RX DMA stored frame + 1 byte; a 2052-byte frame then exceeded Euart3.pdd's

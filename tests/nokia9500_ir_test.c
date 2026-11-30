@@ -422,8 +422,31 @@ static void test_uart_mode_is_a_quiet_16550(void)
     assert(r(&s, RA2_IR_RHR) == 0x34);      /* DLL */
 }
 
+/* regression ir9500_txfl_overflow: TXFL 0x1FFF (13 bits) wrote past tx[] (RA2_IR_FRAME_MAX) */
+static void test_txfl_above_buffer_is_cut(void)
+{
+    Ra2Ir s;
+
+    setup(&s);
+    power_up(&s, 12);
+    w(&s, RA2_IR_SCR, 1);
+    w(&s, RA2_IR_EBLR, 1);
+    w(&s, RA2_IR_TXFLL, 0xff);
+    w(&s, RA2_IR_TXFLH, 0x1f);
+    w(&s, RA2_IR_IIR, 0x57);
+    w(&s, RA2_IR_SCR, 0xc3);
+    for (unsigned i = 0; i < 0x1fff; i++) {
+        w(&s, RA2_IR_RHR, 0x55);
+        assert(s.tx_len <= sizeof(s.tx));
+    }
+    assert(s.tx_len == RA2_IR_FRAME_MAX && !drq_tx);
+    w(&s, RA2_IR_ACREG, r(&s, RA2_IR_ACREG) | 4);
+    assert(nsent == 1 && nwire <= RA2_IR_WIRE_MAX);
+}
+
 int main(void)
 {
+    test_txfl_above_buffer_is_cut();
     test_fcs_and_wrap();
     test_decode_roundtrip_and_errors();
     test_baud_from_divisor();

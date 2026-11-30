@@ -52,7 +52,7 @@ first one is the kernel's debug output).
 |---|---|
 | (none) | not linked: what the phone transmits goes to the session's `serial2` file (build/ngage/sess-NAME/) |
 | `a` / `b` | the two ends of a local UDP link (127.0.0.1 ports 7470 and 7471); one phone each [V for the UDP link, run with explicit specs; the shorthand itself not yet run] |
-| `udp:HOST:PORT@LHOST:LPORT` | any UDP link: send to HOST:PORT, receive on LHOST:LPORT (LHOST may be empty: all addresses; the `@` part is required); e.g. two machines on a LAN [I]. The phone takes datagrams from any sender |
+| `udp:HOST:PORT@LHOST:LPORT` | any UDP link: send to HOST:PORT, receive on LHOST:LPORT (LHOST may be empty: the loopback, 127.0.0.1; give 0.0.0.0 or an address to receive from the LAN; datagrams from any host but HOST are dropped; the `@` part is required); e.g. two machines on a LAN [I]. The phone takes datagrams from any sender |
 | `tcp:HOST:PORT,server=on,wait=off` and `tcp:HOST:PORT` | a TCP link: one phone listens, the other connects (start the server first) [I] |
 | `/dev/ttyUSB0` (a host serial port) | a real serial IrDA adapter; the phone's baud rate (9600 to 115200) is set on the port [I] |
 

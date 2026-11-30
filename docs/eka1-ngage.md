@@ -138,7 +138,9 @@ python3 eka1/tools/ngage_phone.py --model nokia6600 --phone ir-2 --irda b
 listens for about two minutes). On the other: an item's Options, Send, Via infrared (e.g. a Calendar entry; the
 Gallery has no files on a fresh phone). The item arrives in the receiver's Messaging Inbox as "Infrared device".
 The IR link is UDP: `a`, `b` or `udp:HOST:PORT@[LHOST]:LPORT` is the board's own non-blocking socket
-(`-M ...,irda=`, `ngage_irlink.c`), and `ngage_sess.py start --irda` takes the same values. (It replaced QEMU's udp
+(`-M ...,irda=`, `ngage_irlink.c`), and `ngage_sess.py start --irda` takes the same values. An empty LHOST is the loopback
+(127.0.0.1; give `0.0.0.0` or an address to beam between machines), and the board drops datagrams from any host but
+HOST. (It replaced QEMU's udp
 chardev, which froze the whole phone once its peer exited.) Fallback, not the usual path: a `tcp:...` value or a host
 serial port such as `/dev/ttyUSB0` (a real IR dongle; its baud follows the phone's) goes on the 2nd serial port. Without
 `--irda`, a session writes what the phone transmits to `serial2`.

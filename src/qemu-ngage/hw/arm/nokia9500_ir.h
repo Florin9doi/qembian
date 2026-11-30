@@ -228,7 +228,14 @@ static inline bool ra2_ir_open(const Ra2Ir *s)
 
 static inline unsigned ra2_ir_txfl(const Ra2Ir *s)
 {
-    return s->txfll | ((s->txflh & 0x1f) << 8);
+    unsigned n = s->txfll | ((s->txflh & 0x1f) << 8);
+
+    /*
+     * TXFL is 13 bits (up to 0x1FFF) but the frame buffer holds RA2_IR_FRAME_MAX: a longer frame is cut there (the
+     * PDD's frames are far shorter). Bug fixed (PR #3 review, "ir9500_txfl_overflow"): unclamped, a guest TXFL above
+     * 0x810 let THR writes run past tx[] into tx_len and the heap, and sir_wrap() past its stack buffer.
+     */
+    return n < RA2_IR_FRAME_MAX ? n : RA2_IR_FRAME_MAX;
 }
 
 static inline unsigned ra2_ir_rxfl(const Ra2Ir *s)

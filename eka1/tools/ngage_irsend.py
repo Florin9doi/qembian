@@ -38,7 +38,10 @@ class Link:
             remote, _, local = rest.partition('@')
             self.remote = self._hp(remote)
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sock.bind(self._hp(local) if local else ('', 0))
+            # no local end given: an ephemeral port, on the loopback when the phone is local (the board accepts its
+            # peer's host on any port)
+            self.sock.bind(self._hp(local) if local else
+                           ('127.0.0.1' if self.remote[0].startswith('127.') else '', 0))
             self.udp = True
         elif kind == 'tcp':
             self.sock = socket.create_connection(self._hp(rest))

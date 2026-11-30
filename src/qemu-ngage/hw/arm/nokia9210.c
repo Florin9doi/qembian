@@ -826,10 +826,27 @@ static void rae5_doc_init(MemoryRegion *sys)
             error_report("nokia9210i: cannot open %s", rae3_flash_file);
             exit(1);
         }
-        if (fstat(rae5_blk.fd, &st) == 0 && st.st_size == RAE5_DOC_BYTES &&
+        if (fstat(rae5_blk.fd, &st) != 0) {
+            error_report("nokia9210i: cannot stat %s", rae3_flash_file);
+            exit(1);
+        }
+        /*
+         * Bug fixed (PR #3 review, "rae5_flash_wiped"): a file of any other size was truncated to 0, so the 9210's
+         * 4 MB DataFlash image (the same flash= option) given by mistake was destroyed. Only a new (empty) file is
+         * sized; another size is refused.
+         */
+        if (st.st_size != 0 && st.st_size != RAE5_DOC_BYTES) {
+            error_report("nokia9210i: %s is %lld bytes, not a 9210i C: (%u bytes): refusing to overwrite it",
+                         rae3_flash_file, (long long)st.st_size, (unsigned)RAE5_DOC_BYTES);
+            exit(1);
+        }
+        if (st.st_size == RAE5_DOC_BYTES &&
             pread(rae5_blk.fd, rae5_blk.data, RAE5_DOC_BYTES, 0) == RAE5_DOC_BYTES) {
             info_report("nokia9210i: C: from %s", rae3_flash_file);
-        } else if (ftruncate(rae5_blk.fd, 0) || ftruncate(rae5_blk.fd, RAE5_DOC_BYTES)) {
+        } else if (st.st_size == RAE5_DOC_BYTES) {
+            error_report("nokia9210i: cannot read %s", rae3_flash_file);
+            exit(1);
+        } else if (ftruncate(rae5_blk.fd, RAE5_DOC_BYTES)) {
             error_report("nokia9210i: cannot size %s", rae3_flash_file);
             exit(1);
         } else {

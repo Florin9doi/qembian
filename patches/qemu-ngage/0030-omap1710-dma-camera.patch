@@ -29,7 +29,7 @@ diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
  static int omap_dma_ch_reg_read(struct omap_dma_s *s,
                  struct omap_dma_channel_s *ch, int reg, uint16_t *value)
  {
-@@ -761,6 +775,23 @@
+@@ -761,6 +775,26 @@
                  ch->type;
          break;
  
@@ -40,6 +40,9 @@ diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
 +         * stops the channel (campdd 0x500cc6c8). Taken as the elements written to the destination
 +         * since the channel was enabled (post-increment destinations only) [inferred].
 +         */
++        if (!omap_dma_count_hook) {
++            return 1;   /* only a board that counts (the N90) answers: the others keep the bad-register path */
++        }
 +        {
 +            uint32_t n = ch->data_type ?
 +                (uint32_t)(ch->active_set.dest - ch->addr[1]) / ch->data_type : 0;

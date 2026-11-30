@@ -30,18 +30,41 @@ static void irlink_feed(NgageIrLink *l)
     qemu_set_fd_handler(l->fd, l->rx_pos < l->rx_len ? NULL : irlink_readable, NULL, l);
 }
 
+/* the datagram came from the configured peer's host (any port: ngage_irsend.py may send from an ephemeral one) */
+static bool irlink_from_peer(const NgageIrLink *l, const struct sockaddr_storage *from)
+{
+    const struct sockaddr_storage *p = &l->peer;
+
+    if (from->ss_family != p->ss_family) {
+        return false;
+    }
+    if (p->ss_family == AF_INET) {
+        return ((const struct sockaddr_in *)from)->sin_addr.s_addr == ((const struct sockaddr_in *)p)->sin_addr.s_addr;
+    }
+    if (p->ss_family == AF_INET6) {
+        return !memcmp(&((const struct sockaddr_in6 *)from)->sin6_addr, &((const struct sockaddr_in6 *)p)->sin6_addr,
+                       sizeof(struct in6_addr));
+    }
+    return false;
+}
+
 static void irlink_readable(void *opaque)
 {
     NgageIrLink *l = opaque;
 
     while (l->rx_pos >= l->rx_len) {
-        ssize_t n = recv(l->fd, l->rx, sizeof(l->rx), 0);
+        struct sockaddr_storage from;
+        socklen_t flen = sizeof(from);
+        ssize_t n = recvfrom(l->fd, l->rx, sizeof(l->rx), 0, (struct sockaddr *)&from, &flen);
 
         if (n < 0 && errno == EINTR) {
             continue;
         }
         if (n <= 0) {
             break;                  /* EAGAIN, or an empty datagram */
+        }
+        if (!irlink_from_peer(l, &from)) {
+            continue;               /* light from another host: not this phone's link (PR #3 review) */
         }
         l->rx_len = n;
         l->rx_pos = 0;
@@ -56,9 +79,18 @@ static struct addrinfo *irlink_resolve(const char *hp, bool passive)
     struct addrinfo *res = NULL;
     const char *colon = strrchr(hp, ':');
     g_autofree char *host = colon ? g_strndup(hp, colon - hp) : NULL;
+    size_t hl = host ? strlen(host) : 0;
 
-    if (!colon || !colon[1] || getaddrinfo(*host ? host : (passive ? NULL : "127.0.0.1"), colon + 1, &hints,
-                                           &res) != 0) {
+    if (hl >= 2 && host[0] == '[' && host[hl - 1] == ']') {      /* [::1]:7470 */
+        memmove(host, host + 1, hl - 2);
+        host[hl - 2] = 0;
+    }
+    /*
+     * an empty host is the loopback, for the local end too: the link is a pipe between emulators on this machine
+     * unless the user names an address (0.0.0.0 to listen on every interface). Bug fixed (PR #3 review,
+     * "irlink_binds_every_interface"): an empty LHOST bound every interface (AI_PASSIVE, NULL host)
+     */
+    if (!colon || !colon[1] || getaddrinfo(*host ? host : "127.0.0.1", colon + 1, &hints, &res) != 0) {
         return NULL;
     }
     return res;
@@ -79,6 +111,10 @@ static void irlink_open_udp(NgageIrLink *l, const char *spec)
     a = irlink_resolve(at + 1, true);
     if (!r || !a) {
         error_report("irda=%s: cannot resolve %s", spec, r ? at + 1 : remote);
+        exit(1);
+    }
+    if (a->ai_family != r->ai_family) {
+        error_report("irda=%s: the two ends are of different address families", spec);
         exit(1);
     }
     l->fd = qemu_socket(a->ai_family, SOCK_DGRAM, 0);

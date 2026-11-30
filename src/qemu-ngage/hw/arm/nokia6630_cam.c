@@ -102,6 +102,8 @@ static int rm1_ccp_off(hwaddr addr)
 }
 
 /* the system DMA channel armed on the FIFO (enabled, source address): its transfer in bytes, 0 = none */
+#define RM1_CAM_DMA_MAX (4 * 1024 * 1024)
+
 static uint32_t rm1_cam_dma_len(void)
 {
     for (int ch = 0; ch < RM1_DMA_CHANS; ch++) {
@@ -117,7 +119,14 @@ static uint32_t rm1_cam_dma_len(void)
         address_space_read(&address_space_memory, b + 0x00, MEMTXATTRS_UNSPECIFIED, &csdp, 2);
         address_space_read(&address_space_memory, b + 0x10, MEMTXATTRS_UNSPECIFIED, &cen, 2);
         address_space_read(&address_space_memory, b + 0x12, MEMTXATTRS_UNSPECIFIED, &cfn, 2);
-        return (uint32_t)cen * cfn << (csdp & 3);
+        /*
+         * the guest's own DMA set-up sizes a host buffer: capped (PR #3 review, "rm1_cam_dma_len_unbounded": up to
+         * 65535 * 65535 * 8 bytes overflowed 32 bits or made g_realloc abort QEMU). The largest still is 1600x1200
+         * RGB565 (3.84 MB)
+         */
+        uint64_t n = (uint64_t)cen * cfn << (csdp & 3);
+
+        return n > RM1_CAM_DMA_MAX ? RM1_CAM_DMA_MAX : (uint32_t)n;
     }
     return 0;
 }
@@ -181,7 +190,7 @@ static void rm1_cam_frame(void *opaque)
     rm1_cam_update(s);
 }
 
-/* QEMU's omap_dma (patch 0029): the elements a channel reading the FIFO really got, the bytes served this frame */
+/* QEMU's omap_dma (patch 0030): the elements a channel reading the FIFO really got, the bytes served this frame */
 extern uint32_t (*omap_dma_count_hook)(hwaddr src, uint32_t elements);
 static Rm1Cam *rm1_cam_counted;
 

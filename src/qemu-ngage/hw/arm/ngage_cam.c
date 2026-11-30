@@ -957,7 +957,7 @@ uint32_t ngage_cam_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
         uint32_t n = ngage_cam_jpeg(jpg, sizeof(jpg), 640, 480, c->frames);
 
         memset(dst, 0, bytes);
-        if (!n || n * 2 > bytes) {
+        if (!n || ((n + 1) & ~1u) * 2 > bytes) {   /* whole words: an odd n still writes its pad byte (PR #3 review) */
             cam_log(c, "JPEG frame: no room (%u bytes of %u)", n, bytes);
             return bytes;
         }
