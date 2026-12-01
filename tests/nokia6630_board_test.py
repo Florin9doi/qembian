@@ -236,7 +236,7 @@ class Keypad(unittest.TestCase):
                 re.findall(r'\{ Q\((\w+)\), (\d+), (\d+), (0x[0-9a-f]+) \}', t)]
 
     def test_wired(self):
-        self.assertIn('rm1_keys_init(mpu, ph->omap1710);', func(BOARD, 'static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)'))
+        self.assertIn('rm1_keys_init(mpu, ph->keys);', func(BOARD, 'static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)'))
 
     def test_f5_is_menu(self):
         """F5 = Menu (0xB4, EStdKeyApplication0) as on the other EKA1 phones; the window maps the same keys."""

@@ -39,7 +39,7 @@ class Board(unittest.TestCase):
         t = (HW / 'ngage.c').read_text()
         self.assertIn('MACHINE_TYPE_NAME("nokia6260")', t)
         self.assertIn('type_register_static(&ngage_rm25_machine_type)', t)
-        self.assertIn(': ngm == &ngage_rm25 ? NGAGE_KPD_RM25', t)
+        self.assertIn('.keypad = NGAGE_KPD_RM25,', model())
 
     @unittest.skipUnless(ROM.exists(), 'core ROM not extracted')
     def test_rm25_rom_size(self):

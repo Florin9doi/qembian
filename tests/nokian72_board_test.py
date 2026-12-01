@@ -36,8 +36,8 @@ class Machine(unittest.TestCase):
         s = BOARD.read_text()
         self.assertIn('MACHINE_TYPE_NAME("nokian72")', s)
         self.assertIn('type_register_static(&nokian72_type);', s)
-        # omap1710 = true and no display override: the N70's panel and keypad (rm1_keys_init(mpu, ph->omap1710))
-        self.assertRegex(s, r'rm1_phone_n72 = \{ "nokian72", "eka1/rm180/core", rm1_patches_n72, true, 0, 0, false, RM1_CAM_N70 \}')
+        # omap1710 = true and no display override: the N70's panel and keypad (RM1_KEYS_N70)
+        self.assertRegex(s, r'rm1_phone_n72 = \{ "nokian72", "eka1/rm180/core", rm1_patches_n72, true, 0, 0, false, RM1_CAM_N70, RM1_KEYS_N70 \}')
 
     def test_ram_covers_the_bank(self):
         """the bootstrap's memory table: 64 MB at 0x10100000, as the N70's (its stack sits at the top)"""

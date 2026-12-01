@@ -74,9 +74,12 @@ class Models(unittest.TestCase):
         """Regression "rm51_camera_bus_dead": the 3230's module never saw a command; its I2C pins (0x0C15020C /
         0x0C150210) were not mapped on that board, so writes went to the catch-all."""
         t = (HW / 'ngage_keys.c').read_text()
-        rm51 = t.split('if (kpd.rm51) {', 1)[1].split('}', 1)[0]
-        self.assertIn('0x0c150200', rm51)
-        self.assertIn('joy_ops', rm51)
+        m = re.search(r'\[NGAGE_KPD_RM51\]\s*=\s*\{([^}]*)\}', t)
+        self.assertIsNotNone(m)
+        self.assertIn('.gpio2 = true', m.group(1))
+        gpio2 = t.split('if (layout_keys[layout].gpio2) {', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('0x0c150200', gpio2)
+        self.assertIn('joy_ops', gpio2)
 
     def test_camx_still_buffer_fits(self):
         """Regression "camx_still_not_armed": Select on the 7610 armed nothing; the JPEG still's 0xED82C-byte

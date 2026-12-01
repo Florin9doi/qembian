@@ -1052,8 +1052,12 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 #define RM1_Q(k) Q_KEY_CODE_##k
 static const Rm1Key rm1_keys_6630[] = RM1_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_n70[] = RM84_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n90[] = RM42_KEYS(RM1_Q);
+static const Rm1GpioKey rm1_gpio_keys_n90[] = RM42_GPIO_KEYS(RM1_Q);
 static const Rm1Key *rm1_keys;
 static unsigned rm1_nkeys;
+static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), outside the matrix */
+static unsigned rm1_ngpio_keys;
 static struct omap_mpuio_s *rm1_mpuio;
 
 static void rm1_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
@@ -1070,6 +1074,12 @@ static void rm1_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *ev
             return;
         }
     }
+    for (unsigned i = 0; i < rm1_ngpio_keys; i++) {
+        if (rm1_gpio_keys[i].qcode == q) {
+            rm1_gpio_set_input(rm1_gpio_keys[i].module, rm1_gpio_keys[i].line, !evt->key.down);
+            return;
+        }
+    }
 }
 
 static const QemuInputHandler rm1_key_handler = {
@@ -1078,10 +1088,27 @@ static const QemuInputHandler rm1_key_handler = {
     .event = rm1_key_event,
 };
 
-void rm1_keys_init(struct omap_mpu_state_s *mpu, bool n70)
+void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
 {
-    rm1_keys = n70 ? rm1_keys_n70 : rm1_keys_6630;
-    rm1_nkeys = n70 ? ARRAY_SIZE(rm1_keys_n70) : ARRAY_SIZE(rm1_keys_6630);
+    static const struct {
+        const Rm1Key *keys;
+        unsigned n;
+        const Rm1GpioKey *gpio_keys;
+        unsigned ngpio;
+    } lists[] = {
+        [RM1_KEYS_6630] = { rm1_keys_6630, ARRAY_SIZE(rm1_keys_6630) },
+        [RM1_KEYS_N70]  = { rm1_keys_n70, ARRAY_SIZE(rm1_keys_n70) },
+        [RM1_KEYS_N90]  = { rm1_keys_n90, ARRAY_SIZE(rm1_keys_n90),
+                            rm1_gpio_keys_n90, ARRAY_SIZE(rm1_gpio_keys_n90) },
+    };
+
+    rm1_keys = lists[variant].keys;
+    rm1_nkeys = lists[variant].n;
+    rm1_gpio_keys = lists[variant].gpio_keys;
+    rm1_ngpio_keys = lists[variant].ngpio;
+    for (unsigned i = 0; i < rm1_ngpio_keys; i++) {
+        rm1_gpio_set_input(rm1_gpio_keys[i].module, rm1_gpio_keys[i].line, true);  /* released = high */
+    }
     rm1_mpuio = mpu->mpuio;
     qemu_input_handler_activate(qemu_input_handler_register(NULL, &rm1_key_handler));
 }
