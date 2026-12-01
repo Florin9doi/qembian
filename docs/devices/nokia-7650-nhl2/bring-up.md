@@ -26,7 +26,7 @@ kernel-data layout). It runs on the N-Gage board as `-M nokia7650` (an `NgageMod
   (H-ngage-selftest-stop) while BTTestServer still holds btldd's only channel, so EmonServer finds no Bluetooth and
   panics ("Emon server panic 4" on the home screen, every run; bisected to the RTC commit of PR #3). The boot check's
   `--idle` now fails on that (`emon_bt_lost`). The 7650 boots on rtc.dll's default date with the time query, as
-  before. Open: hand the self-test stop to SelfTestServer before EmonServer starts, then turn `uem_rtc` back on.
+  before. The N-Gage QD loses the same race (2 of 3 boots) and has its clock off too. Open: hand the self-test stop to SelfTestServer before EmonServer starts, then turn `uem_rtc` back on.
   Details: docs/research/ngage-uem-rtc.md.
 - Open: self-test `59 02` from object 0x36 is unanswered (the N-Gage table answers 59 01); the reply
   table is the N-Gage's, unchecked for the 7650; IrDA, Bluetooth and sound are untried. Same "boots,

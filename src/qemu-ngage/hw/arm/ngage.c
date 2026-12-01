@@ -2473,7 +2473,7 @@ static const NgageModel ngage_rh29 = {
     .nos_rx_dfc = 0x8000c578,           /* nos_standin.S RX_DFC / RX_FLAG (Q50, Q56) */
     .nos_rx_flag = 0x8000c570,
     .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
-    .uem_rtc = true,
+    /* no uem_rtc yet: the 7650's EmonServer race (see ngage_nhl2), lost in 2 of 3 QD boots */
 };
 
 /*
@@ -2555,8 +2555,8 @@ static const NgageModel ngage_nhl2 = {
      * skips the start-up time query, and EmonServer then starts before SelfTestServer has taken its stop (the ISI
      * table's PN_EPOC_TEST indication, H-ngage-selftest-stop), while BTTestServer still holds btldd's only channel:
      * no "EMON Server: BT connection initialized", "Emon server panic 4" on the home screen (3 of 3 runs, bisected
-     * to the PR #3 RTC commit; the boot check's emon_bt_lost regression). Open: hand the stop to SelfTestServer
-     * before EmonServer starts.
+     * to the PR #3 RTC commit; the boot check's emon_bt_lost regression). The QD loses the same race in 2 of 3
+     * boots. Open: hand the stop to SelfTestServer before EmonServer starts.
      */
     .camera = NGAGE_CAM_NHL2,
     .irda = true,

@@ -27,7 +27,7 @@ the ROMs, `tests/ngage-boot-check.py --clock` passes on each]; the 3230, 7610/66
   `base=localtime`, `NGAGE_RTC` overrides); reg 2 bit 7 restarts it at 0. NOS device +0x48/+0x4C = the midnight as a
   TTime (0 on models without uem_rtc, whose stand-in then passes rtc.dll's own time as before).
 - `nos_standin.S` / `nos_standin_nhl10.S` `rtc_dfc_fn`: request 1 with that date, queued as a DFC.
-- `uem_rtc` is off on the 7650 for now (EmonServer then starts before BTTestServer frees Bluetooth and panics:
+- `uem_rtc` is off on the 7650 and the N-Gage QD for now (EmonServer then starts before BTTestServer frees Bluetooth and panics:
   docs/devices/nokia-7650-nhl2/bring-up.md "Clock"); this page's 7650 readings stay valid.
 
 ## Trap: the hand-over must not run at thread level

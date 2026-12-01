@@ -30,7 +30,7 @@ closely enough. References are firmware on screen: build/evidence/<model>/boot-r
     test pattern (ngage_cam.c: eight colour bars), the slide closed (qom-set slide-closed) must stop it ("Open
     cover") and opening it must bring it back. Regressions "viewfinder_colours_wrong" (the viewfinder is 0x0RGB
     4444, not YUV: white came out cyan) and "camera_open_cover" (the slide line read closed: "Open cover" for ever).
-  --clock (N-Gage, QD, 3650, 3660; not the 7650 yet: its uem_rtc is off, ngage.c): the UEM RTC and the NOS hand-over (H-uem-rtc) give the kernel the host's local time: the hand-over
+  --clock (N-Gage NEM-4, 3650, 3660; not the QD and 7650 yet: their uem_rtc is off, ngage.c): the UEM RTC and the NOS hand-over (H-uem-rtc) give the kernel the host's local time: the hand-over
     must come within 60 s of power-on and the kernel's clock must be within 2 minutes of the host's. Regressions
     "clock_not_host_time" (the clock started at rtc.dll's default date, 2002/2003, instead of the host's) and
     "rtc_handover_second_crawl" (the hand-over ran at thread level: the tick DFC inside SetUniversalTime walked the
@@ -186,7 +186,7 @@ def main():
     ap.add_argument('--joystick', action='store_true', help='also check joystick navigation in the menu')
     ap.add_argument('--idle', action='store_true', help='also check that the idle screen comes up drawn')
     ap.add_argument('--camera', action='store_true', help='7650: viewfinder test pattern and the slide')
-    ap.add_argument('--clock', action='store_true', help='N-Gage/QD/3650/3660: the phone boots on the host\'s local time')
+    ap.add_argument('--clock', action='store_true', help='N-Gage NEM-4/3650/3660: the phone boots on the host\'s local time')
     a = ap.parse_args()
     joy = 0.0
     SESS = [sys.executable, str(ROOT / 'eka1/tools/ngage_sess.py'), '-s',
@@ -260,7 +260,7 @@ def main():
 # kernel time words [V 7650 ekern: UniversalTime 0x5030ABF8 = base + ticks * 15625 us]: base TTime (64-bit), the
 # 64-bit tick count (1/64 s), and the base's TTime for 2000-01-01 00:00 (ngage.c NGAGE_TTIME_2000)
 # (found by the 7650 UniversalTime's code: the same words in the N-Gage, QD, 3650 and 3660 kernels [V])
-KTIME = {m: (0x80006758, 0x800004ec) for m in ('ngage', 'ngagenem4', 'nokia3650', 'nokia3660')}
+KTIME = {m: (0x80006758, 0x800004ec) for m in ('ngagenem4', 'nokia3650', 'nokia3660')}
 TTIME_2000 = 0x00e03ab44a676000
 
 
@@ -310,7 +310,7 @@ def clock_main(a, SESS):
 
 
 def emon_bt_lost(SESS):
-    """Regression "emon_bt_lost" (PR #3 review, 7650 with the UEM clock): EmonServer started while BTTestServer still
+    """Regression "emon_bt_lost" (PR #3 review, 7650 and N-Gage QD with the UEM clock): EmonServer started while BTTestServer still
     held btldd's only channel, could not open Bluetooth and panicked ("Emon server panic 4" on the home screen). The
     kernel's debug port (the session's serial file) shows EmonServer's start and its Bluetooth set-up."""
     ser = ROOT / 'build/ngage' / ('sess-' + SESS[-1]) / 'serial'
