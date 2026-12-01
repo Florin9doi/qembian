@@ -4,13 +4,19 @@
 # Needs arm-none-symbianelf binutils (~/gcc-builds/gcc-14.2.0/bin or $PATH); the generated
 # headers are committed, so building QEMU does not need them.
 #   nos_standin.S       -> ../hw/arm/ngage_nos_stub.h        (N-Gage QD, -M ngage)
+#   nos_standin.S (NEM-4) -> ../hw/arm/ngage_nem4_nos_stub.h (N-Gage, -M ngagenem4)
 #   nos_standin_nhl10.S -> ../hw/arm/ngage_nhl10_nos_stub.h  (Nokia 6600, -M nokia6600)
 #   nos_standin.S (NHL2) -> ../hw/arm/ngage_nhl2_nos_stub.h  (Nokia 7650, -M nokia7650)
+#   nos_standin.S (NHL-8) -> ../hw/arm/ngage_nhl8_nos_stub.h  (Nokia 3650, -M nokia3650)
+#   nos_standin.S (NHL-8X) -> ../hw/arm/ngage_nhl8x_nos_stub.h (Nokia 3660, -M nokia3660)
 #   nos_standin_nhl10.S (RM-51) -> ../hw/arm/ngage_rm51_nos_stub.h (Nokia 3230, -M nokia3230)
+#   nos_standin_nhl10.S (RH-51) -> ../hw/arm/ngage_rh51_nos_stub.h (Nokia 7610 / 6670, -M nokia7610 / nokia6670)
+#   nos_standin_nhl10.S (RM-25) -> ../hw/arm/ngage_rm25_nos_stub.h (Nokia 6260, -M nokia6260)
 #   doc_standin_ra2.S    -> ../hw/arm/ngage_ra2_doc_stub.h   (Nokia 9500 TrueFFS stand-in, -M nokia9500)
 #   doc_standin_p910.S   -> ../hw/arm/ngage_p910_doc_stub.h  (P910i TrueFFS dispatcher stand-in, -M p910i)
 #   doc_standin_ra2.S    -> ../hw/arm/ngage_rm12_doc_stub.h  (Nokia 7710: the 9500's stand-in at its DiskOnChip.dll, -M nokia7710)
 #   bal_standin_ra2.S    -> ../hw/arm/ngage_rm12_bal_stub.h  (Nokia 7710: the 9500's Bal stand-in, relocated)
+#   doc_standin_rae5.S   -> ../hw/arm/ngage_rae5_doc_stub.h  (Nokia 9210i TrueFFS flCall stand-in in Medata.pdd, -M nokia9210i)
 set -euo pipefail
 cd "$(dirname "$0")"
 T=${CROSS:-$HOME/gcc-builds/gcc-14.2.0/bin/arm-none-symbianelf-}
@@ -42,6 +48,12 @@ PY
 }
 
 build nos_standin.S       0x5149e4c4 ngage       ../hw/arm/ngage_nos_stub.h
+# N-Gage (NEM-4 V 4.03): the QD's stub at its NOS entry (nosstarter literal), with its own ekern addresses (the same
+# 506-export numbering, ordinals 469, 394, 493, 7, 479, 64) and NOS bss, read from the ROM
+build nos_standin.S       0x5149d284 ngage_nem4  ../hw/arm/ngage_nem4_nos_stub.h \
+      --defsym KERN_VARIANT=0x503346b4 --defsym SET_POWER_MODEL=0x5033c8f8 \
+      --defsym POWER_MODEL_CTOR=0x5033c584 --defsym KERN_ADD_DFC=0x503451f4 \
+      --defsym RAM=0x8000c680 --defsym THREAD_WRITE=0x50341a90 --defsym CHANNEL_COMPLETE=0x50334fcc
 build nos_standin_nhl10.S 0x52882024 ngage_nhl10 ../hw/arm/ngage_nhl10_nos_stub.h
 # Nokia 3230 (RM-51 V 05.07): the 6600's stub at its NOS entry, with its ekern exports (ordinals 426, 344,
 # 451, 7, 454, 93), NOS bss and enosdriver export 2 (docs/devices/nokia-3230-rm51/bring-up.md)
@@ -50,10 +62,43 @@ build nos_standin_nhl10.S 0x528943a4 ngage_rm51 ../hw/arm/ngage_rm51_nos_stub.h 
       --defsym POWER_MODEL_CTOR=0x50357044 --defsym KERN_ADD_DFC=0x5036221c \
       --defsym HWCHUNK_CTOR=0x50349380 --defsym HWCHUNK_CREATE=0x503493f8 \
       --defsym RAM=0x8000755c --defsym ENOS_DELIVER=0x50452484
+# Nokia 7610 (RH-51) / 6670 (RH-67) V 4.20: the 3230's stub; their ekern is the 3230's byte for byte, 0x22000 lower
+# (ordinals 426, 344, 451, 7, 454, 93 at 3230 - 0x22000), NOS bss 0x80007284, enosdriver export 2 0x50429EC4
+# (docs/devices/nokia-7610-rh51/bring-up.md)
+build nos_standin_nhl10.S 0x528929e4 ngage_rh51 ../hw/arm/ngage_rh51_nos_stub.h \
+      --defsym KERN_VARIANT=0x5032c2ac --defsym SET_POWER_MODEL=0x50335388 \
+      --defsym POWER_MODEL_CTOR=0x50335044 --defsym KERN_ADD_DFC=0x5034021c \
+      --defsym HWCHUNK_CTOR=0x50327380 --defsym HWCHUNK_CREATE=0x503273f8 \
+      --defsym RAM=0x80007284 --defsym ENOS_DELIVER=0x50429ec4
+# Nokia 6260 (RM-25) V 5.0536: the 3230's stub; its ekern is the 3230's byte for byte, 0x4000 higher (ordinals 426,
+# 344, 451, 7, 454, 93 at 3230 + 0x4000), NOS bss 0x80007544, enosdriver export 2 0x50453C84 (the 3230's + 0x1800)
+# (docs/devices/nokia-6260-rm25/bring-up.md)
+build nos_standin_nhl10.S 0x52894194 ngage_rm25 ../hw/arm/ngage_rm25_nos_stub.h \
+      --defsym KERN_VARIANT=0x503522ac --defsym SET_POWER_MODEL=0x5035b388 \
+      --defsym POWER_MODEL_CTOR=0x5035b044 --defsym KERN_ADD_DFC=0x5036621c \
+      --defsym HWCHUNK_CTOR=0x5034d380 --defsym HWCHUNK_CREATE=0x5034d3f8 \
+      --defsym RAM=0x80007544 --defsym ENOS_DELIVER=0x50453c84
 build nos_standin.S       0x5148c1c4 ngage_nhl2  ../hw/arm/ngage_nhl2_nos_stub.h --defsym NHL2=1
+# Nokia 3650 (NHL-8 V 04.17) and 3660 (NHL-8X V 05.08): the N-Gage's stub at their NOS entries, with their own
+# ekern addresses (the 506-export numbering: ordinals 469, 394, 493, 7, 479, 64 as the N-Gage), read from the ROMs
+build nos_standin.S       0x5149d1e4 ngage_nhl8  ../hw/arm/ngage_nhl8_nos_stub.h \
+      --defsym KERN_VARIANT=0x5034e588 --defsym SET_POWER_MODEL=0x503567cc \
+      --defsym POWER_MODEL_CTOR=0x50356458 --defsym KERN_ADD_DFC=0x5035f0c8 \
+      --defsym RAM=0x8000bc38 --defsym THREAD_WRITE=0x5035b964 --defsym CHANNEL_COMPLETE=0x5034eea0
+build nos_standin.S       0x5149d334 ngage_nhl8x ../hw/arm/ngage_nhl8x_nos_stub.h \
+      --defsym KERN_VARIANT=0x5032b6ac --defsym SET_POWER_MODEL=0x503338f0 \
+      --defsym POWER_MODEL_CTOR=0x5033357c --defsym KERN_ADD_DFC=0x5033c1ec \
+      --defsym RAM=0x8000bda0 --defsym THREAD_WRITE=0x50338a88 --defsym CHANNEL_COMPLETE=0x5032bfc4
 build doc_standin_ra2.S   0x500623d8 ngage_ra2_doc ../hw/arm/ngage_ra2_doc_stub.h
 build bal_standin_ra2.S   0x50925ecc ngage_ra2_bal ../hw/arm/ngage_ra2_bal_stub.h
+build doc_standin_ra2.S   0x50061378 ngage_rae6_doc ../hw/arm/ngage_rae6_doc_stub.h
+build bal_standin_ra2.S   0x5091ab2c ngage_rae6_bal ../hw/arm/ngage_rae6_bal_stub.h \
+      --defsym RQCOMPLETE_SLOT=0x500ef0bc --defsym DMS_READY=0x5092bf7c
+build doc_standin_ra2.S   0x50063f18 ngage_ra8_doc ../hw/arm/ngage_ra8_doc_stub.h
+build bal_standin_ra2.S   0x509228cc ngage_ra8_bal ../hw/arm/ngage_ra8_bal_stub.h \
+      --defsym RQCOMPLETE_SLOT=0x500f331c --defsym DMS_READY=0x50933d1c
 build doc_standin_p910.S  0x500a27c4 ngage_p910_doc ../hw/arm/ngage_p910_doc_stub.h
 build doc_standin_ra2.S   0x500ac1c8 ngage_rm12_doc ../hw/arm/ngage_rm12_doc_stub.h
 build bal_standin_ra2.S   0x501157dc ngage_rm12_bal ../hw/arm/ngage_rm12_bal_stub.h \
       --defsym RQCOMPLETE_SLOT=0x50080ab4 --defsym DMS_READY=0x50368dfc
+build doc_standin_rae5.S  0x5008c730 ngage_rae5_doc ../hw/arm/ngage_rae5_doc_stub.h

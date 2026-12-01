@@ -1,5 +1,5 @@
 /*
- * Nokia N-Gage QD (RH-29, DCT4 "UPP_WD2", Symbian 6.1 / EKA1) bring-up board.
+ * Nokia N-Gage (NEM-4) and N-Gage QD (RH-29), DCT4 "UPP_WD2", Symbian 6.1 / EKA1, bring-up board.
  *
  * Runs the phone's own ROM (bootstrap, ekern.exe, ecust.dll): see docs/eka1-ngage.md.
  * This is the discovery stage (roadmap P1): only what the ROM is known to need is modelled,
@@ -18,9 +18,11 @@
  *   0x0DE00000  kernel debug output (trace port), to serial 0                 Q18
  *   0x0C150420  CBus master to the external chips (device 1: power ASIC)       Q11
  *               device 5: the Bluetooth module (LPRF, ngage_lprf.c), its interrupt CTSI 2 bit 4
+ *   0x0C121000  CCP camera receiver (-M nokia7650: ngage_cam.c test pattern, interrupt 86; the sensor's I2C on
+ *               GPIO 0x0C15020C/0x0C150210 bits 7/8, frames by DMA from 0x0C150554)
  *   0x0C000000  UPP peripherals and internal SRAM (0x0C004000), virtual 0x58000000: catch-all
  *
- * Machines: -M ngage (N-Gage QD, RH-29) and -M nokia6600 (Nokia 6600, NHL-10, Symbian 7.0s,
+ * Machines: -M ngage (N-Gage QD, RH-29), -M ngagenem4 (N-Gage, NEM-4) and -M nokia6600 (Nokia 6600, NHL-10, Symbian 7.0s,
  * docs/devices/nokia-6600-nhl10/bring-up.md). Both are the same DCT4 UPP SoC; what differs per
  * phone (flash chips, ROM split, NOS entry, kernel addresses the workarounds use) is an
  * NgageModel below. Comments name N-Gage addresses unless they say otherwise.
@@ -32,6 +34,7 @@
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
@@ -51,14 +54,21 @@
 #include "ngage_sim.h"
 #include "ngage_mbus.h"
 #include "ngage_lprf.h"
+#include "ngage_cam.h"
+#include "ngage_sir.h"
+#include "ngage_irlink.h"
 #include "accel/tcg/cpu-loop.h"
 #include "tcg/insn-start-words.h"
 #include "exec/target_page.h"
 #include "chardev/char-fe.h"
+#include "chardev/char-serial.h"
 #include "system/system.h"
 #include "system/runstate.h"
 #include "system/reset.h"
+#include "system/rtc.h"
 #include "qemu/cutils.h"
+#include "qemu/sockets.h"
+#include "qemu/main-loop.h"
 #include "ui/console.h"
 #include "exec/cpu-common.h"
 #include "qemu/host-utils.h"
@@ -85,6 +95,18 @@ typedef struct {
     unsigned chip;                  /* ... at the start of this chip */
 } NgageRomRange;
 
+/* the camera a phone's driver expects (docs/devices/nokia-7650-nhl2/camera.md) */
+typedef enum NgageCamKind {
+    NGAGE_CAM_NONE,                 /* no camera modelled */
+    NGAGE_CAM_NHL2,                 /* 7650, 6600: camerapdd / campdd, sensor 0x3C with 8-bit registers, YUV stills */
+    NGAGE_CAM_NHL8,                 /* 3650/3660: the sensor at 0x04 with 16-bit registers, JPEG stills */
+    NGAGE_CAM_RM25,                 /* 6260: the 6600's driver; the phone turns every frame 90 degrees for display
+                                       (ngage_cam.h rot90) */
+    NGAGE_CAM_CAMX,                 /* 7610/6670: camxpdd's frames (header, frame start, JPEG stills: ngage_cam.h
+                                       camx) */
+    NGAGE_CAM_RM51,                 /* 3230: the camera module at 0x30 behind a command port (ngage_cam.h cmdport) */
+} NgageCamKind;
+
 typedef struct {
     const char *name;
     unsigned nchips;                /* chips 0..n-1 answer an ID query (the bootstrap halts otherwise) */
@@ -100,6 +122,7 @@ typedef struct {
     uint32_t screen_chunk_ptr;      /* H-ngage-fb: kernel word holding the screen chunk (0 = off) */
     bool screen_rgb565;             /* screen chunk pixels: RGB565 (EColor64K), else 0RGB 4444 */
     uint32_t nos_rx_dfc, nos_rx_flag;   /* the stub's ISI delivery DFC and flag (0 = none) */
+    uint32_t nos_item14;            /* product data item 14 (the product code) when not 0: the 3660's product_info */
     uint32_t trace_mask_or;         /* bits set in the ROM header's trace mask (+0xD8) */
     uint16_t flash_manuf, flash_device;     /* the ID every chip answers (CFI01: Intel commands) */
     uint16_t flash_device1;                 /* chips 1.. if they differ (0 = flash_device) */
@@ -109,6 +132,9 @@ typedef struct {
                                        finds a valid clock (H-nhl10-rtc) */
     uint32_t md5_entries[2];        /* ROM offsets of the bootstrap's digest entries (H-ngage-md5);
                                        0 = the N-Gage's 0x8F00 / 0x8F18 */
+    NgageCamKind camera;            /* the camera (ngage_cam.c) and its driver family; NGAGE_CAM_NONE = not modelled */
+    bool slide;                     /* the 7650's keypad slide (the camera lens is behind it) */
+    bool irda;                      /* the SIR UART behind euart1.pdd ("SIR.PDD", ngage_sir.c) on the 2nd -serial */
 } NgageModel;
 
 static const NgageModel *ngm;
@@ -211,7 +237,26 @@ static const struct {
      * the start-up (H-rm51-bt-uart; transmitter ready [I]; no BlueCore behind it)
      */
     { 0x0c150570, 0x00800000, "H-rm51-bt-uart: 0x0C150572 bit 7, BlueCore UART transmitter ready [I]" },
+    /*
+     * N-Gage (NEM-4): euart1.pdd (0x510E8370, the UPP UART at 0x0C150510) waits for 0x0C150514 bit 2 before it
+     * reconfigures or stops the port (0x510E8820, 0x510E89CC, 0x510E8BE8): `while (*0x800004A8 && !(st & 4))`,
+     * no timeout [V]. Bit 2 never came, so the thread that opened the port spun for ever and the phone froze.
+     * Its interrupt handler reads bit 5 of the same register (receive error) but not bit 2 [V]: bit 2 =
+     * transmitter empty [I] (H-nem4-uart-txempty). The QD's newer euart1.pdd polls the same bit but gives up
+     * after 1000 tries (0x503F345C) [V], which is why the QD never hung there.
+     */
+    { 0x0c150514, 0x00000004, "H-nem4-uart-txempty: 0x0C150514 bit 2, UART transmitter empty [I]" },
 };
+
+/*
+ * H-upp-fiq-status: 0x0C120050, three FIQ causes the dispatcher checks ahead of the controller banks. The kernel
+ * writes 7 at start-up (ekern 0x503110ac, 6600) [V] and its FIQ dispatcher (0x503112b4) reads the word first: any of
+ * bits 0-2 set -> it writes the value back (acknowledge), passes the kernel's own start-up object (0x8000001C, made
+ * at 0x503110a4) to 0x503361d8 for bit 1 and returns WITHOUT dispatching bank 3 [V]. Nothing on the board raises these causes, so
+ * the word reads 0 and writes do not stick. The catch-all used to keep the 7: the first FIQ that went through the
+ * dispatcher (the 6600's IrDA UART, FiqCTSI_FIQ) re-entered for ever. What raises bits 0-2 is unknown [I].
+ */
+#define NGAGE_FIQ_CAUSES 0x0c120050
 
 /*
  * H-ngage-startup (Q51; NGAGE_STARTCODE=N overrides, -1 = off): the start-up reason hand-over
@@ -330,6 +375,25 @@ static void ngage_ostimer_write(hwaddr addr, uint32_t val)
 static uint16_t ngage_ctsi_en[5];
 static uint16_t ngage_fiq_st[2];                    /* 0x0C1500B8, 0x0C1500BA */
 static qemu_irq ngage_fiq_group_irq;
+/*
+ * The IrDA SIR UART (models with irda, ngage_sir.c) is one more source in FIQ group 1 (status 0x0C1500BA, enables
+ * 0x0C15000C/0E): its status bits are ORed into the group's status here, the board keeps the one copy of the
+ * enables and the one driver of source 26. Bug fixed (PR #3 review, "sir_fiq_group_clash"): the SIR mapped those
+ * registers itself with its own enables and drove source 26 on its own, hiding them from the NOS model (nos=real:
+ * FBUS TX, the SIM UART) and dropping the other's level on every update.
+ */
+static NgageSir ngage_sir;
+static qemu_irq ngage_sir_line;                     /* set when the model has an IrDA port */
+static uint16_t ngage_fiq_sir;                      /* the SIR's status bits, ngage_sir_status() */
+
+/*
+ * FIQ group g's enables and status are modelled: both groups with nos=real; group 1 alone on a stand-in board with
+ * the IrDA port (the registers the SIR model covered; group 0 stays with the catch-all there, as before)
+ */
+static bool ngage_fiq_group_modelled(int g)
+{
+    return ngage_nos_real || (g == 1 && ngage_sir_line);
+}
 static QEMUTimer *ngage_fbus_tx_timer;
 static uint32_t ngage_fbus_tx_words;
 
@@ -349,7 +413,8 @@ static void ngage_fiq_group_update(void)
 {
     if (ngage_fiq_group_irq) {
         qemu_set_irq(ngage_fiq_group_irq, (((ngage_fiq_st[0] | ngage_fiq_lv[0]) & ngage_ctsi_en[0]) |
-                                           ((ngage_fiq_st[1] | ngage_fiq_lv[1]) & ngage_ctsi_en[1])) != 0);
+                                           ((ngage_fiq_st[1] | ngage_fiq_lv[1] | ngage_fiq_sir) & ngage_ctsi_en[1]))
+                                          != 0);
     }
 }
 
@@ -440,20 +505,25 @@ static uint64_t ngage_unknown_read(void *opaque, hwaddr addr, unsigned size)
         unsigned g = ((addr & ~3u) - 0x0c150008) / 4;   /* clear half: the mask; set half: the enables */
         w = (ngage_nos_real ? (uint16_t)~ngage_ctsi_en[g] : ngage_ctsi_en[g]) | (uint32_t)ngage_ctsi_en[g] << 16;
     }
-    if (ngage_nos_real && ((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c)) {
+    if (((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c) &&
+        ngage_fiq_group_modelled(((addr & ~3u) - 0x0c150008) / 4)) {
         unsigned g = ((addr & ~3u) - 0x0c150008) / 4;
-        w = (uint16_t)~ngage_ctsi_en[g] | (uint32_t)ngage_ctsi_en[g] << 16;
+        /* nos=real: the clear half reads the mask (H-nos-ctsi-en); the SIR driver's view: both halves the enables */
+        w = (ngage_nos_real ? (uint16_t)~ngage_ctsi_en[g] : ngage_ctsi_en[g]) | (uint32_t)ngage_ctsi_en[g] << 16;
     }
-    if (ngage_nos_real && (addr & ~3u) == 0x0c1500b8) {
-        w = (ngage_fiq_st[0] | ngage_fiq_lv[0]) | (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1]) << 16;
+    if ((addr & ~3u) == 0x0c1500b8 && ngage_fiq_group_modelled(1)) {
+        uint32_t st1 = (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1] | ngage_fiq_sir) << 16;
+
+        w = ngage_fiq_group_modelled(0) ? (ngage_fiq_st[0] | ngage_fiq_lv[0]) | st1 : (w & 0xffffu) | st1;
     }
-    if (ngage_nos_real && (addr & ~3u) == 0x0c120050) {
+    if ((addr & ~3u) == NGAGE_FIQ_CAUSES) {
         /*
-         * H-nos-fiq-status: the kernel's FIQ handler (0x503112b4) reads this write-1-to-clear status first; bit 1
-         * sends it to the flash driver's timer-3 callback (0x50311250) and back, otherwise it services intc bank 3
-         * (0x0C1201D4) through the bound ISRs. The catch-all kept the kernel's init write (7), so every FIQ took the
-         * timer-3 branch and the NOS's FIQ source 26 (the CTSI FIQ group) stormed unserviced. Bit 1 = timer 3's
-         * interrupt pending [I: the only FIQ the stand-in boards ever raise, served the same way as before].
+         * H-nos-fiq-status / H-upp-fiq-status: the kernel's FIQ handler (0x503112b4) reads this write-1-to-clear
+         * status first; bit 1 sends it to the flash driver's timer-3 callback (0x50311250) and back, otherwise it
+         * services intc bank 3 (0x0C1201D4) through the bound ISRs. The catch-all kept the kernel's init write (7),
+         * so every FIQ took the timer-3 branch: the NOS's FIQ source 26 (nos=real) and the IrDA SIR's (stand-in
+         * boards) stormed unserviced. Bit 1 = timer 3's interrupt pending [I], so the flash-program FIQ
+         * (H-ngage-flash-fiq) keeps its old path on every board. Writes never stick (unknown_write).
          */
         w = ngage_intc_level(3) ? 2 : 0;
     }
@@ -508,8 +578,11 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
         int g;
         bool set;
 
-        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_nos_real)) {
+        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_fiq_group_modelled(g))) {
             ngage_ctsi_en[g] = set ? ngage_ctsi_en[g] | val : ngage_ctsi_en[g] & ~val;
+            if (g == 1 && ngage_sir_line) {
+                ngage_sir_write(&ngage_sir, set ? SIR_CTSI_ENABLE : SIR_CTSI_DISABLE, (uint16_t)val);
+            }
             if (g < 2) {
                 ngage_fiq_group_update();
             } else {
@@ -518,11 +591,14 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
             }
         }
     }
-    if (ngage_nos_real && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status: write 1 to clear */
+    if ((addr & ~3u) == 0x0c1500b8 && ngage_fiq_group_modelled(1)) {   /* FIQ group status: write 1 to clear */
         uint32_t clr = ((uint32_t)val << sh) & mask;
 
-        ngage_fiq_st[0] &= ~clr;
+        ngage_fiq_st[0] &= ~clr;        /* group 0 unmodelled (no nos=real): nothing set, the catch-all keeps it */
         ngage_fiq_st[1] &= ~(clr >> 16);
+        if (ngage_sir_line && (clr >> 16)) {
+            ngage_sir_write(&ngage_sir, SIR_CTSI_STATUS, (uint16_t)(clr >> 16));    /* updates ngage_fiq_sir */
+        }
         ngage_fiq_group_update();
     }
     if (ngage_nos_real && addr == 0x0c150500 && size == 2) {
@@ -543,6 +619,9 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
             qemu_log_mask(LOG_UNIMP, "ngage: nos=real: light sleep: CPU halted until an interrupt (H-nos-sleep)\n");
         }
         cpu_interrupt(current_cpu, CPU_INTERRUPT_HALT);
+    }
+    if ((addr & ~3u) == NGAGE_FIQ_CAUSES) {
+        w = 0;                          /* H-upp-fiq-status: a status, not a store */
     }
     g_hash_table_insert(u->mem, k, GUINT_TO_POINTER(w));
     ngage_unknown_log(u, addr, true, val, size);
@@ -646,6 +725,177 @@ static void ngage_lprf_setup(void)
     ngage_lprf_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_lprf_expire, NULL);
 }
 
+/*
+ * IrDA (models with irda): the UPP SIR UART (ngage_sir.c) on the IR link (ngage_irlink.c: the board's UDP
+ * socket, irda=; fallback: QEMU's 2nd serial port, e.g. a host tty for a serial IR dongle). The phone's
+ * IrDA.prt frames SIR itself, so the link carries the raw SIR byte stream: two phones on one UDP link beam
+ * to each other. Interrupt: CTSI FIQ = kernel source 26 ("FiqCTSI_FIQ", the bank-3 side of 26).
+ * The end of a TX burst is signalled after its char time (10 bits a byte at the phone's baud).
+ */
+#define NGAGE_SIR_IRQ 26
+
+static NgageIrLink ngage_sir_link;          /* the UDP socket (irda=) or the 2nd serial port: ngage_irlink.c */
+static QEMUTimer *ngage_sir_timer;
+static MemoryRegion ngage_sir_mr;
+static char *ngage_irda_spec;               /* -M ...,irda=udp:HOST:PORT@[LHOST]:LPORT */
+
+static void ngage_sir_tx_byte(void *opaque, uint8_t b)
+{
+    ngage_irlink_tx(&ngage_sir_link, b);
+}
+
+static void ngage_sir_burst(void *opaque, unsigned n)
+{
+    int64_t ns = (int64_t)n * 10 * NANOSECONDS_PER_SECOND / MAX(ngage_sir.baud, 1200u);
+
+    timer_mod(ngage_sir_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ns);
+}
+
+static void ngage_sir_expire(void *opaque)
+{
+    ngage_sir_tx_done(&ngage_sir);
+}
+
+static void ngage_sir_set_baud(void *opaque, unsigned baud)
+{
+    ngage_irlink_set_baud(&ngage_sir_link, baud);
+}
+
+static void ngage_sir_set_irq(void *opaque, bool level)
+{
+    ngage_fiq_sir = ngage_sir_status(&ngage_sir);   /* level = status & the SIR's mirror of the enables */
+    ngage_fiq_group_update();
+}
+
+static unsigned ngage_sir_link_room(void *opaque)
+{
+    return ngage_sir_rx_room(&ngage_sir);
+}
+
+static void ngage_sir_link_rx(void *opaque, const uint8_t *buf, unsigned n)
+{
+    ngage_sir_rx(&ngage_sir, buf, n);
+}
+
+static uint64_t ngage_sir_mmio_read(void *opaque, hwaddr a, unsigned size)
+{
+    uint32_t addr = (uint32_t)(uintptr_t)opaque + a;
+    uint16_t v = ngage_sir_read(&ngage_sir, addr);
+    static uint16_t count[0x60];
+
+    if ((addr & ~1u) == SIR_RXDATA) {
+        ngage_irlink_kick(&ngage_sir_link);     /* room again in the FIFO: the rest of the datagram */
+    }
+
+    if (ngage_log_hot(&count[(addr >> 1) % 0x60]) && addr != SIR_RXDATA) {
+        qemu_log_mask(LOG_UNIMP, "ngage-sir: R %08x -> %04x pc=%08x lr=%08x\n", addr, v, ngage_pc(), ngage_lr());
+    }
+    return v;
+}
+
+static void ngage_sir_mmio_write(void *opaque, hwaddr a, uint64_t val, unsigned size)
+{
+    uint32_t addr = (uint32_t)(uintptr_t)opaque + a;
+    static uint16_t count[0x60];
+
+    if (ngage_log_hot(&count[(addr >> 1) % 0x60]) && addr != SIR_TXDATA) {
+        qemu_log_mask(LOG_UNIMP, "ngage-sir: W %08x = %04x pc=%08x lr=%08x\n", addr, (unsigned)val,
+                      ngage_pc(), ngage_lr());
+    }
+    ngage_sir_write(&ngage_sir, addr, (uint16_t)val);
+}
+
+static const MemoryRegionOps ngage_sir_ops = {
+    .read = ngage_sir_mmio_read, .write = ngage_sir_mmio_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 2, .max_access_size = 2 },     /* the drivers use 16-bit accesses */
+};
+
+static void ngage_sir_setup(MemoryRegion *sys, qemu_irq line)
+{
+    ngage_sir_init(&ngage_sir);
+    ngage_sir.tx_byte = ngage_sir_tx_byte;
+    ngage_sir.tx_burst_done = ngage_sir_burst;
+    ngage_sir.set_baud = ngage_sir_set_baud;
+    ngage_sir.irq = ngage_sir_set_irq;
+    ngage_sir_line = line;
+    ngage_sir_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_sir_expire, NULL);
+    ngage_irlink_init(&ngage_sir_link, "ngage-sir", ngage_irda_spec, serial_hd(1), ngage_sir_link_room,
+                      ngage_sir_link_rx, NULL);
+    /* the UART (0x0C150510..63); its interrupt bits (0x0C15000C/0E, 0x0C1500BA) are the board's FIQ group 1 */
+    memory_region_init_io(&ngage_sir_mr, NULL, &ngage_sir_ops, (void *)(uintptr_t)SIR_BASE,
+                          "ngage.sir", SIR_END - SIR_BASE);
+    memory_region_add_subregion(sys, SIR_BASE, &ngage_sir_mr);
+}
+
+/*
+ * H-uem-rtc: the UEM's real-time clock (CBus dev 1), on models with uem_rtc [V rtc.dll 7650/6600, read statically:
+ * docs/research/6600-rtc-clock.md, docs/research/ngage-uem-rtc.md]. The UEM counts time since its last reset:
+ * reg 0x11 seconds, 0x12 minutes, 0x13 hours, 0x01 days (0xFF = not running). rtc.dll never writes them; it only
+ * resets them (reg 2 bit 7) when it finds the clock invalid. The date the count starts from is not in the UEM: the
+ * NOS keeps it in its permanent memory and hands it to rtc.dll at start-up (request 1, nos_standin.S), and rtc.dll
+ * sets the kernel's time to that date with the UEM's time of day, plus the days. The board starts the count at
+ * the host's midnight (in QEMU's -rtc base: the launchers pass base=localtime) and gives that midnight to the
+ * stand-in as the stored date (NOS device +0x48/+0x4C), so every boot comes up at the host's time.
+ */
+static int64_t ngage_uem_zero;          /* wall-clock seconds (mktimegm domain) at which the count was 0 */
+static bool ngage_uem_zero_set;
+
+static int64_t ngage_uem_now(void)
+{
+    struct tm tm;
+
+    qemu_get_timedate(&tm, 0);
+    return mktimegm(&tm);
+}
+
+static int64_t ngage_uem_elapsed(void)
+{
+    int64_t now = ngage_uem_now();
+
+    if (!ngage_uem_zero_set) {
+        ngage_uem_zero = now - now % 86400;     /* power applied at midnight */
+        ngage_uem_zero_set = true;
+    }
+    return MAX(now - ngage_uem_zero, 0);
+}
+
+/* The UEM counter register r (dev 1), or -1 if r is not one. */
+static int ngage_uem_counter(unsigned r)
+{
+    int64_t t;
+
+    if (!ngm->uem_rtc) {
+        return -1;
+    }
+    t = ngage_uem_elapsed();
+    switch (r) {
+    case 1 << 5 | 0x01: return MIN(t / 86400, 0xfe);     /* 0xFF would read as "not running" */
+    case 1 << 5 | 0x11: return t % 60;
+    case 1 << 5 | 0x12: return t / 60 % 60;
+    case 1 << 5 | 0x13: return t / 3600 % 24;
+    }
+    return -1;
+}
+
+/*
+ * The date the NOS hands over (a TTime, microseconds), 0 if this model has no UEM clock. Anchored on the kernel's own
+ * TTime of 2000-01-01 00:00, its boot-time base (0x80006758 after 7650 ekern 0x5031f11c, TDateTime(2000, January, 0))
+ * [V read in a run]: a plain count from 0001-01-01 came out 378 days early on the phone.
+ */
+#define NGAGE_TTIME_2000 0x00e03ab44a676000ULL
+#define NGAGE_UNIX_2000  946684800LL
+
+static uint64_t ngage_uem_base_ttime(void)
+{
+    if (!ngm->uem_rtc) {
+        return 0;
+    }
+    ngage_uem_elapsed();
+    return NGAGE_TTIME_2000 + (uint64_t)(ngage_uem_zero - NGAGE_UNIX_2000) * 1000000;
+}
+
 static uint64_t ngage_cbus_read(void *opaque, hwaddr addr, unsigned size)
 {
     NgageCbus *c = opaque;
@@ -672,6 +922,11 @@ static void ngage_cbus_commit_write(NgageCbus *c)
     c->written[r] = true;
     if (r >> 5 == NGAGE_CBUS_LPRF) {
         ngage_lprf_write(&ngage_lprf, r & 0x1f, c->lo);
+    }
+    if (ngm->uem_rtc && r == (1 << 5 | 0x02) && (c->lo & 0x80)) {
+        ngage_uem_zero = ngage_uem_now();           /* H-uem-rtc: reset pulse, the count restarts at 0 */
+        ngage_uem_zero_set = true;
+        qemu_log_mask(LOG_UNIMP, "ngage-cbus: UEM RTC reset (H-uem-rtc)\n");
     }
     if (ngage_log_hot(&count[r]))
     qemu_log_mask(LOG_UNIMP, "ngage-cbus: W dev %u reg %02x = %04x%s (fmt %02x cmd %03x) pc=%08x\n",
@@ -721,6 +976,12 @@ static void ngage_cbus_write(void *opaque, hwaddr addr, uint64_t val, unsigned s
                 v = 0xc0;
                 src = " (UEM RTC calibration, H-nhl10-rtc)";
             }
+            int uem = ngage_uem_counter(r);
+
+            if (uem >= 0) {
+                v = uem;
+                src = " (UEM RTC counter, H-uem-rtc)";
+            }
             if (r >> 5 == NGAGE_CBUS_LPRF) {
                 v = ngage_lprf_read(&ngage_lprf, r & 0x1f);
                 src = " (Bluetooth module)";
@@ -750,6 +1011,179 @@ static const MemoryRegionOps ngage_cbus_ops = {
     .valid = { .min_access_size = 2, .max_access_size = 4 },
     .impl = { .min_access_size = 2, .max_access_size = 2 },
 };
+
+/* ---- camera (Nokia 7650): CCP receiver, frames, DMA source (ngage_cam.c) -------------------- */
+/*
+ * camerapdd.pdd drives the sensor and the UPP's CCP receiver itself (docs/devices/nokia-7650-nhl2/camera.md); the
+ * board supplies a test pattern: while the receiver is on (0x0C121038 bit 0) a frame starts every NGAGE_CAM_FRAME_NS
+ * (the frame-start event, if unmasked: the 7610's driver arms its buffer on it) and ends NGAGE_CAM_START_NS later.
+ * If a DMA transfer from the CCP FIFO is armed then, the frame lands in its buffer and the channel completes
+ * (remaining count -1), then the frame-end event raises IrqCCPStatus (86) unless masked.
+ */
+#define NGAGE_CAM_FRAME_NS  (50 * 1000 * 1000)     /* 20 frames/s; camerapdd's watchdog (70 ms ticks)
+                                                      restarts the receiver after two ticks without a frame [V] */
+#define NGAGE_CAM_START_NS  (30 * 1000 * 1000)     /* frame start to frame end: room for the arming DFC [I] */
+
+static NgageCam ngage_cam;
+static QEMUTimer *ngage_cam_timer;
+static qemu_irq ngage_cam_irq_line;
+static int ngage_cam_dma_ch = -1;
+static bool ngage_cam_in_frame;                 /* between the frame-start and frame-end events */
+static uint32_t ngage_cam_dma_dst, ngage_cam_dma_bytes;
+static bool ngage_slide_closed;                 /* machine property slide-closed (7650) */
+
+static void ngage_cam_update(void)
+{
+    qemu_set_irq(ngage_cam_irq_line, ngage_cam_irq(&ngage_cam));
+    if (!ngage_cam_streaming(&ngage_cam)) {
+        timer_del(ngage_cam_timer);
+        ngage_cam_in_frame = false;
+    } else if (!timer_pending(ngage_cam_timer)) {
+        timer_mod(ngage_cam_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  (ngage_cam_in_frame ? NGAGE_CAM_START_NS : NGAGE_CAM_FRAME_NS - NGAGE_CAM_START_NS));
+    }
+}
+
+static void ngage_cam_frame(void *opaque)
+{
+    static uint16_t nlog;
+
+    if (!ngage_cam_in_frame) {
+        ngage_cam_in_frame = true;
+        ngage_cam_frame_start(&ngage_cam);
+        ngage_cam_update();
+        return;
+    }
+    ngage_cam_in_frame = false;
+    if (ngage_cam_dma_ch >= 0) {
+        g_autofree uint8_t *buf = g_malloc(ngage_cam_dma_bytes);
+        int ch = ngage_cam_dma_ch;
+
+        uint32_t sent = ngage_cam_fill(&ngage_cam, buf, ngage_cam_dma_bytes);
+        address_space_write(&address_space_memory, ngage_cam_dma_dst, MEMTXATTRS_UNSPECIFIED, buf, sent);
+        ngage_cam_dma_ch = -1;
+        if (sent < ngage_cam_dma_bytes) {
+            ngage_dma_finish_bytes(ch, sent);       /* a 7610 JPEG still: shorter than the buffer */
+        } else {
+            ngage_dma_finish(ch);
+        }
+        static uint32_t last_bytes;
+        bool changed = ngage_cam_dma_bytes != last_bytes;     /* a new mode (viewfinder / still): always logged */
+        last_bytes = ngage_cam_dma_bytes;
+        if (ngage_log_hot(&nlog) || changed) {
+            qemu_log_mask(LOG_UNIMP, "ngage-cam: frame %u, %u bytes %s to %08x (DMA ch %d)\n", ngage_cam.frames,
+                          ngage_cam_dma_bytes, ngage_cam_rgb444(&ngage_cam) ? "RGB444" :
+                          ngage_cam.reg16 && ngage_cam.regs[CAM_REG_JPEG] == 6 ? "JPEG" : "YUV422",
+                          ngage_cam_dma_dst, ch);
+        }
+    }
+    ngage_cam_frame_end(&ngage_cam);
+    ngage_cam_update();
+}
+
+static bool ngage_cam_dma_start(void *opaque, int ch, uint32_t src, uint32_t dst, uint32_t bytes)
+{
+    if ((src & 0x00ffffff) != (CAM_CCP_FIFO & 0x00ffffff) || (src >> 24 != 0x10 && src >> 24 != 0x0c) ||
+        !bytes || bytes > CAM_BUF_SIZE ||
+        !address_space_access_valid(&address_space_memory, dst, bytes, true, MEMTXATTRS_UNSPECIFIED)) {
+        return false;
+    }
+    ngage_cam_dma_ch = ch;
+    ngage_cam_dma_dst = dst;
+    ngage_cam_dma_bytes = bytes;
+    return true;
+}
+
+static void ngage_cam_dma_stop(void *opaque, int ch)
+{
+    if (ch == ngage_cam_dma_ch) {
+        ngage_cam_dma_ch = -1;
+    }
+}
+
+static uint64_t ngage_ccp_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint32_t v = ngage_cam_ccp_read(&ngage_cam, addr & ~3u);
+
+    ngage_cam_update();
+    return (v >> ((addr & 3) * 8)) & (size == 4 ? 0xffffffffu : (1u << (size * 8)) - 1);
+}
+
+static void ngage_ccp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    static uint16_t wcount[16];
+    unsigned off = addr & ~3u, sh = (addr & 3) * 8;
+    uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (size * 8)) - 1) << sh;
+    uint32_t w = off == CAM_CCP_STATUS ? 0 : ngage_cam.ccp[off / 4];
+
+    w = (w & ~mask) | (((uint32_t)val << sh) & mask);
+    if (ngage_log_hot(&wcount[(off / 4) & 15])) {
+        qemu_log_mask(LOG_UNIMP, "ngage-cam: W ccp +%02x = %08x pc=%08x\n", off, w, ngage_pc());
+    }
+    ngage_cam_ccp_write(&ngage_cam, off, w);
+    ngage_cam_update();
+}
+
+static const MemoryRegionOps ngage_ccp_ops = {
+    .read = ngage_ccp_read, .write = ngage_ccp_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static uint16_t ngage_cam_lines(void *opaque)
+{
+    return ngage_cam_gpio_lines(&ngage_cam);
+}
+
+static void ngage_cam_drive(void *opaque, uint16_t drive)
+{
+    ngage_cam_gpio_drive(&ngage_cam, drive);
+}
+
+static void ngage_cam_log(void *opaque, const char *msg)
+{
+    static uint16_t nlog;
+
+    if (ngage_log_hot(&nlog) || !strncmp(msg, "module", 6) || !strncmp(msg, "camx", 4)) {
+        qemu_log_mask(LOG_UNIMP, "ngage-cam: %s\n", msg);
+    }
+}
+
+static void ngage_cam_setup(MemoryRegion *sys, qemu_irq irq)
+{
+    static MemoryRegion mr;
+    static const NgageDmaPeer peer = { ngage_cam_dma_start, ngage_cam_dma_stop, NULL };
+
+    ngage_cam.log = ngage_cam_log;
+    ngage_cam_init(&ngage_cam);
+    switch (ngm->camera) {
+    case NGAGE_CAM_NHL8:
+        ngage_cam_set_sensor(&ngage_cam, CAM_I2C_ADDR_NHL8, true);
+        break;
+    case NGAGE_CAM_RM25:
+        ngage_cam.rot90 = true;
+        break;
+    case NGAGE_CAM_CAMX:
+        ngage_cam.camx = true;
+        break;
+    case NGAGE_CAM_RM51:
+        ngage_cam_set_sensor(&ngage_cam, CAM_I2C_ADDR_RM51, false);
+        ngage_cam.cmdport = true;
+        break;
+    default:
+        break;
+    }
+    ngage_cam_irq_line = irq;
+    ngage_cam_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_cam_frame, NULL);
+    memory_region_init_io(&mr, NULL, &ngage_ccp_ops, NULL, "ngage.ccp", CAM_CCP_SIZE);
+    memory_region_add_subregion(sys, CAM_CCP_BASE, &mr);
+    ngage_dma_set_peer(&peer);
+    ngage_keys_gpio_peer(ngage_cam_lines, ngage_cam_drive, NULL);
+    if (ngm->slide) {
+        ngage_keys_slide(true, ngage_slide_closed);
+    }
+}
 
 /* ---- interrupt controller (Q16) ---------------------------------------- */
 /*
@@ -935,6 +1369,25 @@ static uint32_t ngage_timer_count(NgageTimer *s)
     return gone >= s->start_count ? 0 : s->start_count - gone;
 }
 
+/*
+ * H-ngage-flash-fiq: timer 3 in periodic mode with a period under NGAGE_TIMER_FAST_NS is medint.pdd's flash-program
+ * clock (0x186-0x1FE ticks = 11-15 us, one halfword per FIQ, Q54). QEMU delivered each period's host timer ~200 us
+ * late on average (up to ~9 ms) [V, measured 2026-11-26], so the phone programmed ~3500 halfwords/s instead of
+ * ~80 000. Instead of a host timer per period, a period counts as elapsed at once: at the start of a run (+10) and
+ * whenever the FIQ handler acknowledges (+08), so the FIQ comes again as soon as the handler returns, until it stops
+ * the timer (+04 = 0) at the end of its buffer. QEMU's flash completes every program at once, so the handler always
+ * finds it ready. NEM-4 factory-fresh boot to SysAp: 252 s -> ~200 s. Slow writes are the suspected cause [I] of
+ * the NEM-4's ViewSrv 11 restarts (Phone.app in EStor.dll, Starter renamed "CRASH"); NGAGE_NO_FAST_FIQ=1 turns it off.
+ */
+#define NGAGE_TIMER_FAST_NS 100000
+
+static bool ngage_timer_fast(NgageTimer *s)
+{
+    return s->index == 3 && s->regs[0x04 >> 2] == 2 && s->regs[0x18 >> 2] &&
+           muldiv64(s->regs[0x18 >> 2], NANOSECONDS_PER_SECOND, ngage_timer_hz(s)) < NGAGE_TIMER_FAST_NS &&
+           !getenv("NGAGE_NO_FAST_FIQ");
+}
+
 static void ngage_timer_expire(void *opaque)
 {
     NgageTimer *s = opaque;
@@ -943,6 +1396,9 @@ static void ngage_timer_expire(void *opaque)
     s->regs[0x10 >> 2] = 0;
     qemu_set_irq(s->irq, 1);
     if (s->regs[0x04 >> 2] == 2 && s->regs[0x18 >> 2]) {
+        if (ngage_timer_fast(s)) {
+            return;             /* the next period starts at the acknowledgement (+08) */
+        }
         ngage_timer_arm(s, s->regs[0x18 >> 2]);
     }
 }
@@ -1005,15 +1461,27 @@ static void ngage_timer_write(void *opaque, hwaddr addr, uint64_t val, unsigned 
         break;
     case 0x08:
         qemu_set_irq(s->irq, 0);
+        if (ngage_timer_fast(s) && !timer_pending(s->t)) {
+            s->regs[0x08 >> 2] |= 1;            /* H-ngage-flash-fiq: the next period has passed */
+            qemu_set_irq(s->irq, 1);
+        }
         break;
     case 0x10:                  /* (re)start the countdown; written after the mode [V] */
         qemu_set_irq(s->irq, 0);
         /* medint.pdd starts timer 3 by writing the count without a mode (Q46): one-shot */
-        if (val || s->regs[0x04 >> 2]) {
+        if (val && ngage_timer_fast(s)) {
+            timer_del(s->t);                    /* H-ngage-flash-fiq: the first period too */
+            s->regs[0x08 >> 2] |= 1;
+            s->regs[0x10 >> 2] = 0;
+            qemu_set_irq(s->irq, 1);
+        } else if (val || s->regs[0x04 >> 2]) {
             /*
              * count 0 in a running mode expires at once: the 6600 kernel's busy wait 0x5031b950(0) queues a
              * 0-tick one-shot on timer 1 and spins on its callback (the real NOS's init ends with it); as
              * "stopped" it never came. With mode 0 (the bootstrap's stop: mode, reload, count = 0) it stays off.
+             * H-ngage-timer-zero is the same case: the kernel's one-shot queue (timer 1) loads the head's delta
+             * unclamped when the queue was empty (ekern 0x503414d4, 6260); ecomm.ldd's IrDA turnaround timer has
+             * a delta of 0 and must expire for the IrDA write it gates to start.
              */
             ngage_timer_arm(s, val);
         } else {
@@ -1409,8 +1877,13 @@ static const MemoryRegionOps ngage_nostrace_ops = {
 
 #include "ngage_nos_stub.h"
 #include "ngage_nhl10_nos_stub.h"
+#include "ngage_nem4_nos_stub.h"
 #include "ngage_rm51_nos_stub.h"
+#include "ngage_rh51_nos_stub.h"
+#include "ngage_rm25_nos_stub.h"
 #include "ngage_nhl2_nos_stub.h"
+#include "ngage_nhl8_nos_stub.h"
+#include "ngage_nhl8x_nos_stub.h"
 static bool ngage_flash_restored;    /* Q55: saved flash applied, not a factory-fresh phone */
 #include "ngage_isi.h"
 #include "ngage_keys.h"
@@ -1535,6 +2008,11 @@ static uint64_t ngage_nos_read(void *opaque, hwaddr addr, unsigned size)
     if (addr >= 0x100) {
         return ngage_isi_fetched_word(addr - 0x100);
     }
+    if (addr == 0x48 || addr == 0x4c) {
+        /* H-uem-rtc: the date the NOS keeps for the RTC (TTime lo/hi; 0 = none: the stand-in passes rtc.dll's own) */
+        uint64_t t = ngage_uem_base_ttime();
+        return addr == 0x48 ? (uint32_t)t : (uint32_t)(t >> 32);
+    }
     return addr == 0x28 ? n->result : (addr < 0x24 ? n->a[addr >> 2] : 0);
 }
 
@@ -1630,6 +2108,10 @@ static void ngage_nos_write(void *opaque, hwaddr addr, uint64_t val, unsigned si
                 pending = ngage_nos_items[i].pending;
                 src = "";
             }
+        }
+        if (item == 14 && ngm->nos_item14) {
+            value = ngm->nos_item14;
+            src = " (model product code)";
         }
         if (item == 12 && ngage_flash_restored) {
             /* Q55: 105 makes Starter run the deep factory restore, which formats the user area
@@ -1991,6 +2473,35 @@ static const NgageModel ngage_rh29 = {
     .nos_rx_dfc = 0x8000c578,           /* nos_standin.S RX_DFC / RX_FLAG (Q50, Q56) */
     .nos_rx_flag = 0x8000c570,
     .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+    /* no uem_rtc yet: the 7650's EmonServer race (see ngage_nhl2), lost in 2 of 3 QD boots */
+};
+
+/*
+ * N-Gage (NEM-4 V 4.03, the first N-Gage; docs/devices/nokia-ngage-nem4/bring-up.md): the QD's kernel generation
+ * (506 ekern exports, the same ordinals and kernel-data layout: 0x800066EC, 0x80006740, 0x80000398 referenced as
+ * often as in the QD's ROM; bootstrap digests at ROM 0x8F00/0x8F18) [V static], with the 3650's flash layout: ROM.bin
+ * 0..7 MB in chip 0, 0x700000.. in chip 1 (flash 0x02000000), 0xB00000.. in chip 2 (flash 0x04000000) [V: the MCU
+ * file's blocks]. NOS entry 0x5149D284 (nosstarter literal), NOS bss 0x8000C680; nosdriver's two NOS imports
+ * (slots 0x511B4028 / 0x511B4030) [V]. Trace mask bit 30 already set in this ROM (0xC020A003).
+ */
+static const uint32_t ngage_nem4_nos_exports[][2] = {
+    { 0x514a13cc, NGAGE_NEM4_NOS_SYM_nos_channel_ctor },
+    { 0x514a0a50, NGAGE_NEM4_NOS_SYM_nos_channel_open },
+};
+
+static const NgageModel ngage_nem4 = {
+    .name = "ngagenem4",
+    .nchips = 3,
+    .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006c0000, 2 } },
+    .nrom_map = 3,
+    .nos_alias = 0x51400000,
+    .stub = ngage_nem4_nos_stub, .stub_len = sizeof(ngage_nem4_nos_stub), .stub_va = NGAGE_NEM4_NOS_STUB_VA,
+    .nos_exports = ngage_nem4_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_nem4_nos_exports),
+    .screen_chunk_ptr = 0x800066ec,
+    .nos_rx_dfc = 0x8000c680 + 0x200,   /* nos_standin.S RX_DFC / RX_FLAG with this ROM's RAM */
+    .nos_rx_flag = 0x8000c680 + 0x1f8,
+    .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+    .uem_rtc = true,
 };
 
 /*
@@ -2039,6 +2550,77 @@ static const NgageModel ngage_nhl2 = {
     /* bootstrap 0x2A8C checks {start, end, MD5} entries at ROM 0x7FD0 (PPM) / 0x7FE8 (MCU,
      * 0x50009000-0x50EF9FFF, stored digest wrong as on the N-Gage) and halts at 0x2A84 [V] */
     .md5_entries = { 0x7fd0, 0x7fe8 },
+    /*
+     * no uem_rtc yet, although rtc.dll and cbus.dll are the 6600's code (relocated) [V]: with a valid clock the boot
+     * skips the start-up time query, and EmonServer then starts before SelfTestServer has taken its stop (the ISI
+     * table's PN_EPOC_TEST indication, H-ngage-selftest-stop), while BTTestServer still holds btldd's only channel:
+     * no "EMON Server: BT connection initialized", "Emon server panic 4" on the home screen (3 of 3 runs, bisected
+     * to the PR #3 RTC commit; the boot check's emon_bt_lost regression). The QD loses the same race in 2 of 3
+     * boots. Open: hand the stop to SelfTestServer before EmonServer starts.
+     */
+    .camera = NGAGE_CAM_NHL2,
+    .irda = true,
+    .slide = true,
+};
+
+/*
+ * Nokia 3650 (NHL-8 V 04.17) and 3660 (NHL-8X V 05.08): the N-Gage's generation of kernel, not the 7650's (506 ekern
+ * exports, the N-Gage's ordinals 469/394/493/7/479/64, bootstrap digests at ROM 0x8F00/0x8F18, three flash banks), so the
+ * model is the RH-29's with the values read from these ROMs (statically; none of it has been run). NOS alias 0x51400000
+ * as the N-Gage. Stub: nos_standin.S with the ROM's own ekern addresses (build.sh).
+ * [U] nchips 3 (the ROM spans chips 0..2 of the bank table; chip count and flash IDs are the N-Gage's defaults),
+ * the fatal-fault address in ngage_run.py, the 3660's RGB565 screen (3650: 12-bit as the N-Gage).
+ */
+static const uint32_t ngage_nhl8_nos_exports[][2] = {
+    { 0x514a1440, NGAGE_NHL8_NOS_SYM_nos_channel_ctor },
+    { 0x514a0ac4, NGAGE_NHL8_NOS_SYM_nos_channel_open },
+};
+
+static const NgageModel ngage_nhl8 = {
+    .name = "nokia3650",
+    .nchips = 3,
+    .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006e0000, 2 } },
+    .nrom_map = 3,
+    .nos_alias = 0x51400000,
+    .stub = ngage_nhl8_nos_stub, .stub_len = sizeof(ngage_nhl8_nos_stub), .stub_va = NGAGE_NHL8_NOS_STUB_VA,
+    .nos_exports = ngage_nhl8_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_nhl8_nos_exports),
+    .screen_chunk_ptr = 0x800066ec,
+    .nos_rx_dfc = 0x8000be38,           /* nos_standin.S RX_DFC / RX_FLAG with this ROM's RAM base */
+    .nos_rx_flag = 0x8000be30,
+    .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+    .uem_rtc = true,
+    .camera = NGAGE_CAM_NHL8,           /* camerapdd: the 7650's receiver, its own sensor (docs/.../camera.md) */
+    .irda = true,
+};
+
+static const uint32_t ngage_nhl8x_nos_exports[][2] = {
+    { 0x514a147c, NGAGE_NHL8X_NOS_SYM_nos_channel_ctor },
+    { 0x514a0b00, NGAGE_NHL8X_NOS_SYM_nos_channel_open },
+};
+
+static const NgageModel ngage_nhl8x = {
+    .name = "nokia3660",
+    .nchips = 3,
+    .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006d0000, 2 } },
+    .nrom_map = 3,
+    .nos_alias = 0x51400000,
+    .stub = ngage_nhl8x_nos_stub, .stub_len = sizeof(ngage_nhl8x_nos_stub), .stub_va = NGAGE_NHL8X_NOS_STUB_VA,
+    .nos_exports = ngage_nhl8x_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_nhl8x_nos_exports),
+    .screen_chunk_ptr = 0x800066ec,
+    .screen_rgb565 = true,              /* [U] Wikipedia: 16-bit display */
+    .nos_rx_dfc = 0x8000bfa0,
+    .nos_rx_flag = 0x8000bf98,
+    /*
+     * The 3660's product_info (ROM 0x50414330) reads item 14 and accepts the codes 0x2186404, 0x2186468, 0x21864cc,
+     * 0x2186530 and 0x2186594 (all lead to the same state 3) or value/100 in {0, 1004, 4400}; with 0 it reads item 15
+     * and, for an index of 0 or 1, ends in the "product_" panic (reason 0) at 0x50414ac8 [V static]. Which of the
+     * five is this phone's is not known: the lowest, as any of them takes the same path [U].
+     */
+    .nos_item14 = 0x2186404,
+    .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+    .uem_rtc = true,
+    .camera = NGAGE_CAM_NHL8,           /* as the 3650 (sensor variant 1: register 0xC007 != 0x36) */
+    .irda = true,
 };
 
 /* the NOS exports enosdriver.ldd imports (hidden module 0x504128B0, nos_standin_nhl10.S) */
@@ -2051,6 +2633,8 @@ static const uint32_t ngage_nhl10_nos_exports[][2] = {
 static const NgageModel ngage_nhl10 = {
     .name = "nokia6600",
     .uem_rtc = true,
+    .camera = NGAGE_CAM_NHL2,           /* campdd.pdd: the 7650's hardware, sensor at 0x3C (docs/.../camera.md) */
+    .irda = true,                       /* euart1.pdd is SIR.PDD, COMM::1 of irda.esk (docs/research/6600-irda.md) */
     .nchips = 4,
     .rom_map = { { 0, 0x00800000, 0 }, { 0x00800000, 0x00700000, 2 }, { 0x00f00000, 0x00800000, 3 } },
     .nrom_map = 3,
@@ -2091,6 +2675,7 @@ static const uint32_t ngage_rm51_nos_exports[][2] = {
 static const NgageModel ngage_rm51 = {
     .name = "nokia3230",
     .uem_rtc = true,
+    .camera = NGAGE_CAM_RM51,           /* campdd: a camera module behind a command port (I2C 0x30) */
     .nchips = 3,
     .rom_map = { { 0, 0x01000000, 0 }, { 0x01000000, 0x00b00000, 1 } },
     .nrom_map = 2,
@@ -2109,6 +2694,78 @@ static const NgageModel ngage_rm51 = {
      * part the phone has], AMD command set (the bootstrap's fallback ID read 0x5FC0 unlocks at 0x555/0x2AA)
      */
     .flash_manuf = 0xec, .flash_device = 0x22fa, .flash_amd = true,
+    .irda = true,
+};
+
+/*
+ * Nokia 7610 (RH-51) and 6670 (RH-67), V 4.20 (S60 2nd Edition FP1, Symbian 7.0s): one core image
+ * (RH51_52_67_68PE706420.C1), a phone's own PPM (.26); docs/devices/nokia-7610-rh51/bring-up.md.
+ * ekern is the 3230's byte for byte, 0x22000 lower (kernel-data layout identical) [V]; the bootstrap's chip
+ * ID and combination tables are the 3230's [V]. Bank table: ROM 0..16 MB in chip 0, 9 MB in chip 1 (PPM at
+ * flash 0x02A00000), an 8 MB device window at 0x04000000 (C:) [V: bootstrap table ROM 0x650].
+ * NOS: nosstarter entry 0x528929E4, data 0x80002230 (0x5054 bytes from 0x52B0357C), bss 0x80007284 + 0xC55D0;
+ * the hidden NOS module (header 0x5042D620) exports 1, 2, 4 [V].
+ */
+static const uint32_t ngage_rh51_nos_exports[][2] = {
+    { 0x52898f10, NGAGE_RH51_NOS_SYM_nos_export1 },
+    { 0x52898ee0, NGAGE_RH51_NOS_SYM_nos_export2 },
+    { 0x52898ea4, NGAGE_RH51_NOS_SYM_nos_export4 },
+};
+
+static const NgageModel ngage_rh51 = {
+    .name = "nokia7610",
+    .uem_rtc = true,
+    .camera = NGAGE_CAM_CAMX,           /* camxpdd: sensor 0x3C, 44-byte frame header, JPEG stills [V] */
+    .nchips = 3,
+    .rom_map = { { 0, 0x01000000, 0 }, { 0x01000000, 0x00900000, 1 } },
+    .nrom_map = 2,
+    .nos_alias = 0x52800000,
+    .stub = ngage_rh51_nos_stub, .stub_len = sizeof(ngage_rh51_nos_stub),
+    .stub_va = NGAGE_RH51_NOS_STUB_VA,
+    .screen_chunk_ptr = 0x80001780,     /* the 3230's kernel data [V same ekern] */
+    .screen_rgb565 = true,
+    .nos_exports = ngage_rh51_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_rh51_nos_exports),
+    .trace_mask_or = 0x40000000,
+    .nos_rx_dfc = 0x80007284 + 0x200,   /* the stub's RX_DFC / RX_FLAG (RAM = the NOS bss) */
+    .nos_rx_flag = 0x80007284 + 0x1f8,
+    .flash_manuf = 0xec, .flash_device = 0x22fa, .flash_amd = true,  /* as the 3230 (same tables) [V tables] */
+};
+
+static NgageModel ngage_rh67;           /* the 6670: ngage_rh51 under its own name (same core image) */
+
+/*
+ * Nokia 6260 (RM-25), V 5.0536 (S60 2nd Edition FP1, Symbian 7.0s): core image RM25PE505360.C1, PPM .26;
+ * docs/devices/nokia-6260-rm25/bring-up.md. ekern is the 3230's byte for byte, 0x4000 higher (kernel-data
+ * layout identical) [V]. Bank table as the 7610's: ROM 0..16 MB in chip 0, 13 MB in chip 1 (PPM at flash
+ * 0x02D00000), an 8 MB device window at 0x04000000 (C:) [V: bootstrap table ROM 0x650].
+ * NOS: nosstarter entry 0x52894194, data 0x80002230 (0x5314 bytes from 0x52B286A4), bss 0x80007544 + 0xC6568;
+ * the hidden NOS module (header 0x504573F0) exports 1, 2, 4 [V].
+ */
+static const uint32_t ngage_rm25_nos_exports[][2] = {
+    { 0x5289a6c0, NGAGE_RM25_NOS_SYM_nos_export1 },
+    { 0x5289a690, NGAGE_RM25_NOS_SYM_nos_export2 },
+    { 0x5289a654, NGAGE_RM25_NOS_SYM_nos_export4 },
+};
+
+static const NgageModel ngage_rm25 = {
+    .name = "nokia6260",
+    .uem_rtc = true,
+    .camera = NGAGE_CAM_RM25,           /* campdd.pdd: the 6600's driver (128 sensor registers), same hardware;
+                                           viewfinder 176x144 and stills in YUV, shown turned 90 degrees [V run] */
+    .nchips = 3,
+    .rom_map = { { 0, 0x01000000, 0 }, { 0x01000000, 0x00d00000, 1 } },
+    .nrom_map = 2,
+    .nos_alias = 0x52800000,
+    .stub = ngage_rm25_nos_stub, .stub_len = sizeof(ngage_rm25_nos_stub),
+    .stub_va = NGAGE_RM25_NOS_STUB_VA,
+    .screen_chunk_ptr = 0x80001780,     /* the 3230's kernel data [V same ekern] */
+    .screen_rgb565 = true,
+    .nos_exports = ngage_rm25_nos_exports, .nnos_exports = ARRAY_SIZE(ngage_rm25_nos_exports),
+    .trace_mask_or = 0x40000000,
+    .nos_rx_dfc = 0x80007544 + 0x200,   /* the stub's RX_DFC / RX_FLAG (RAM = the NOS bss) */
+    .nos_rx_flag = 0x80007544 + 0x1f8,
+    .flash_manuf = 0xec, .flash_device = 0x22fa, .flash_amd = true,  /* as the 3230 [I] */
+    .irda = true,
 };
 
 static void ngage_init(MachineState *machine)
@@ -2268,9 +2925,24 @@ static void ngage_init(MachineState *machine)
             t->t[i].irq = in[i];                                         /* IrqTimer<i> */
         }
         ngage_fiq_group_irq = in[26];                       /* the CTSI FIQ group (H-nos-fbus-tx) */
-        ngage_keys_init(sys, in[25], ngm == &ngage_rm51 ? NGAGE_KPD_RM51 : (ngm == &ngage_nhl10 || ngm == &ngage_nhl2) ? NGAGE_KPD_NHL10 : NGAGE_KPD_NGAGE);  /* 7650: the 6600's ekeyb (94% same code, same key lists) [V] */                       /* keypad, IrqCTSI_IRQ (Q53) */
+        ngage_keys_init(sys, in[25], ngm == &ngage_rm51 ? NGAGE_KPD_RM51
+            : ngm == &ngage_nem4 ? NGAGE_KPD_NEM4
+            : ngm == &ngage_rm25 ? NGAGE_KPD_RM25
+            : (ngm == &ngage_rh51 || ngm == &ngage_rh67) ? NGAGE_KPD_RH51
+            : (ngm == &ngage_nhl10 || ngm == &ngage_nhl2 || ngm == &ngage_nhl8) ? NGAGE_KPD_NHL10
+            : (ngm == &ngage_nhl8x) ? NGAGE_KPD_NHL8X
+            : NGAGE_KPD_NGAGE);  /* 7650: the 6600's ekeyb (94% same code, same key lists) [V] */ /* keypad, IrqCTSI_IRQ (Q53) */
         ngage_lprf_setup();                                 /* Bluetooth, CBus dev 5, CTSI 2 */
         ngage_mmc_init(sys, in, ngage_mmc_file);            /* MMC 21-24, DMA channels 6.. [I] */
+        if (ngm->camera != NGAGE_CAM_NONE) {
+            ngage_cam_setup(sys, in[CAM_IRQ]);              /* camera (IrqCCPStatus) */
+        }
+        if (ngm->irda) {
+            QEMU_BUILD_BUG_ON(NGAGE_SIR_IRQ != 26);         /* the FIQ group's source: driven through it */
+            ngage_sir_setup(sys, in[NGAGE_SIR_IRQ]);        /* IrDA SIR UART (FiqCTSI_FIQ) */
+        } else if (ngage_irda_spec) {
+            warn_report("%s: no IrDA port on this model, irda=%s ignored", ngm->name, ngage_irda_spec);
+        }
         memory_region_init_io(&t->mr, NULL, &ngage_timer_ops, t, "ngage.timers",
                               0x20 * NGAGE_TIMERS);
         memory_region_add_subregion(sys, NGAGE_TIMER_BASE, &t->mr);       /* Q13 Q17 Q31 */
@@ -2380,6 +3052,17 @@ static void ngage_set_flash(Object *obj, const char *value, Error **errp)
     ngage_flash_file = *value ? g_strdup(value) : NULL;
 }
 
+static char *ngage_get_irda(Object *obj, Error **errp)
+{
+    return g_strdup(ngage_irda_spec ? ngage_irda_spec : "");
+}
+
+static void ngage_set_irda(Object *obj, const char *value, Error **errp)
+{
+    g_free(ngage_irda_spec);
+    ngage_irda_spec = *value ? g_strdup(value) : NULL;
+}
+
 static char *ngage_get_mmc(Object *obj, Error **errp)
 {
     return g_strdup(ngage_mmc_file ? ngage_mmc_file : "");
@@ -2397,9 +3080,27 @@ static void ngage_init_rh29(MachineState *machine)
     ngage_init(machine);
 }
 
+static void ngage_init_nem4(MachineState *machine)
+{
+    ngm = &ngage_nem4;
+    ngage_init(machine);
+}
+
 static void ngage_init_nhl2(MachineState *machine)
 {
     ngm = &ngage_nhl2;
+    ngage_init(machine);
+}
+
+static void ngage_init_nhl8(MachineState *machine)
+{
+    ngm = &ngage_nhl8;
+    ngage_init(machine);
+}
+
+static void ngage_init_nhl8x(MachineState *machine)
+{
+    ngm = &ngage_nhl8x;
     ngage_init(machine);
 }
 
@@ -2415,9 +3116,38 @@ static void ngage_init_rm51(MachineState *machine)
     ngage_init(machine);
 }
 
+static void ngage_init_rh51(MachineState *machine)
+{
+    ngm = &ngage_rh51;
+    ngage_init(machine);
+}
+
+static uint8_t ngage_swivel = 1;                /* machine property swivel (6260), before the machine runs */
+static bool ngage_swivel_live;
+
+static void ngage_init_rm25(MachineState *machine)
+{
+    ngm = &ngage_rm25;
+    ngage_init(machine);
+    ngage_keys_swivel(ngage_swivel);
+    ngage_swivel_live = true;
+}
+
+static void ngage_init_rh67(MachineState *machine)
+{
+    ngage_rh67 = ngage_rh51;
+    ngage_rh67.name = "nokia6670";
+    ngm = &ngage_rh67;
+    ngage_init(machine);
+}
+
 static void ngage_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    object_class_property_add_str(oc, "irda", ngage_get_irda, ngage_set_irda);
+    object_class_property_set_description(oc, "irda",
+        "IR link on the board's own UDP socket: udp:HOST:PORT@[LHOST]:LPORT (models with IrDA; else -serial #2)");
 
     object_class_property_add_str(oc, "mmc", ngage_get_mmc, ngage_set_mmc);
     object_class_property_set_description(oc, "mmc",
@@ -2445,7 +3175,7 @@ static void ngage_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "ppm",
         "directory of extracted PPM flash segments (segment_*_<flash address>.bin)");
 
-    mc->desc = "Nokia N-Gage QD (RH-29, DCT4 UPP, EKA1) bring-up board";
+    mc->desc = "Nokia N-Gage QD (RH-29, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
     mc->init = ngage_init_rh29;
     mc->ignore_memory_transaction_failures = true;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("ti925t");
@@ -2460,7 +3190,25 @@ static const TypeInfo ngage_machine_type = {
     .interfaces = arm_machine_interfaces,
 };
 
-/* Nokia 6600: the same board and options, its own NgageModel */
+/* N-Gage (NEM-4): the same board and options, its own NgageModel. -M ngage stays the QD (the first machine of this
+   board; existing phones' flash files are QD phones) */
+static void ngage_nem4_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia N-Gage (NEM-4, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_nem4;
+}
+
+static const TypeInfo ngage_nem4_machine_type = {
+    .name = MACHINE_TYPE_NAME("ngagenem4"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_nem4_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+/* Nokia 6600 */
 static void ngage_nhl10_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -2477,12 +3225,28 @@ static const TypeInfo ngage_nhl10_machine_type = {
     .interfaces = arm_machine_interfaces,
 };
 
-/* Nokia 7650 */
+/* Nokia 7650: its keypad slide (the camera lens is behind it), open unless slide-closed=on */
+static bool ngage_get_slide(Object *obj, Error **errp)
+{
+    return ngage_cam_timer ? ngage_keys_slide_closed() : ngage_slide_closed;
+}
+
+static void ngage_set_slide(Object *obj, bool value, Error **errp)
+{
+    ngage_slide_closed = value;
+    if (ngage_cam_timer) {                          /* the machine runs: move it now */
+        ngage_keys_slide(true, value);
+    }
+}
+
 static void ngage_nhl2_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ngage_machine_class_init(oc, data);
+    object_class_property_add_bool(oc, "slide-closed", ngage_get_slide, ngage_set_slide);
+    object_class_property_set_description(oc, "slide-closed",
+        "the keypad slide is closed (covers the camera; F7 toggles it)");
     mc->desc = "Nokia 7650 (NHL-2NA, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
     mc->init = ngage_init_nhl2;
 }
@@ -2491,6 +3255,40 @@ static const TypeInfo ngage_nhl2_machine_type = {
     .name = MACHINE_TYPE_NAME("nokia7650"),
     .parent = TYPE_MACHINE,
     .class_init = ngage_nhl2_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+/* Nokia 3650 */
+static void ngage_nhl8_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia 3650 (NHL-8, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_nhl8;
+}
+
+static const TypeInfo ngage_nhl8_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia3650"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_nhl8_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+/* Nokia 3660 */
+static void ngage_nhl8x_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia 3660 (NHL-8X, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_nhl8x;
+}
+
+static const TypeInfo ngage_nhl8x_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia3660"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_nhl8x_class_init,
     .interfaces = arm_machine_interfaces,
 };
 
@@ -2511,10 +3309,93 @@ static const TypeInfo ngage_rm51_machine_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+/* Nokia 7610 and 6670 (one core image) */
+static void ngage_rh51_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia 7610 (RH-51, DCT4 UPP, S60 2nd FP1, Symbian 7.0s EKA1) bring-up board";
+    mc->init = ngage_init_rh51;
+}
+
+static const TypeInfo ngage_rh51_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia7610"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_rh51_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+static void ngage_rh67_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    mc->desc = "Nokia 6670 (RH-67, DCT4 UPP, S60 2nd FP1, Symbian 7.0s EKA1; the 7610's core) bring-up board";
+    mc->init = ngage_init_rh67;
+}
+
+static const TypeInfo ngage_rh67_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia6670"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_rh67_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+/* Nokia 6260: its swivel/fold position, ekeyb's 0-5 (H-rm25-switches; 1 = all sensor lines high) */
+static void ngage_get_swivel(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint8_t p = ngage_swivel_live ? ngage_keys_swivel_pos() : ngage_swivel;
+
+    visit_type_uint8(v, name, &p, errp);
+}
+
+static void ngage_set_swivel(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint8_t p;
+
+    if (!visit_type_uint8(v, name, &p, errp)) {
+        return;
+    }
+    if (p >= NGAGE_SWIVEL_POSITIONS) {
+        error_setg(errp, "swivel: position 0-%d", NGAGE_SWIVEL_POSITIONS - 1);
+        return;
+    }
+    ngage_swivel = p;
+    if (ngage_swivel_live) {
+        ngage_keys_swivel(p);
+    }
+}
+
+static void ngage_rm25_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ngage_machine_class_init(oc, data);
+    object_class_property_add(oc, "swivel", "uint8", ngage_get_swivel, ngage_set_swivel, NULL, NULL);
+    object_class_property_set_description(oc, "swivel",
+        "the swivel/fold position as ekeyb decodes it, 0-5 (scan codes 0xB6, B7, B8, BB, BA, B9; 1 at power-on)");
+    mc->desc = "Nokia 6260 (RM-25, DCT4 UPP, S60 2nd FP1, Symbian 7.0s EKA1) bring-up board";
+    mc->init = ngage_init_rm25;
+}
+
+static const TypeInfo ngage_rm25_machine_type = {
+    .name = MACHINE_TYPE_NAME("nokia6260"),
+    .parent = TYPE_MACHINE,
+    .class_init = ngage_rm25_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void ngage_machine_init(void)
 {
+    type_register_static(&ngage_rm25_machine_type);
+    type_register_static(&ngage_rh51_machine_type);
+    type_register_static(&ngage_rh67_machine_type);
     type_register_static(&ngage_machine_type);
+    type_register_static(&ngage_nem4_machine_type);
     type_register_static(&ngage_nhl2_machine_type);
+    type_register_static(&ngage_nhl8_machine_type);
+    type_register_static(&ngage_nhl8x_machine_type);
     type_register_static(&ngage_nhl10_machine_type);
     type_register_static(&ngage_rm51_machine_type);
 }

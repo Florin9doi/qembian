@@ -20,7 +20,16 @@ QEMU = pathlib.Path(os.environ['NGAGE_QEMU']) if os.environ.get('NGAGE_QEMU') el
 # machine, its ROM, PPM segments and ISI table, the extraction root (manifest, user-exports.tsv)
 # and the kernel addresses the tools read. 6600 values marked [I] are unconfirmed.
 MODELS = {
-    'ngage': dict(
+    'ngagenem4': dict(                      # N-Gage (NEM-4 V 4.03): the QD's kernel generation at other addresses
+        machine='ngagenem4', root=ROOT / 'eka1/nem4',
+        rom=ROOT / 'eka1/nem4/output/rom/ROM.bin', ppm=ROOT / 'eka1/nem4/extracted/nem440.326',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
+        fatal=0x50324240,                   # the QD's 0x5031E340, port_addr.py: unique 12/12 match
+        cur_thread=0x80006740,              # the QD's kernel-data layout (the same constants, as often) [V static]
+        containers=0x80000398,
+        code=(0x50320f9c, 0x511c0000),      # ekern start .. ROM end
+        ttb=0x0A074000),
+    'ngage': dict(                          # N-Gage QD (RH-29)
         machine='ngage', root=ROOT / 'eka1',
         rom=ROOT / 'eka1/output/rom/ROM.bin', ppm=ROOT / 'eka1/extracted/RH2941.026',
         isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
@@ -28,6 +37,24 @@ MODELS = {
         cur_thread=0x80006740,              # the kernel's current DThread
         containers=0x80000398,              # K:: object containers (processes first)
         code=(0x5031af9c, 0x51170000),      # ROM code range for return-address scans
+        ttb=0x0A074000),
+    'nokia3650': dict(
+        machine='nokia3650', root=ROOT / 'eka1/nhl8',
+        rom=ROOT / 'eka1/nhl8/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl8/extracted/NHL83041.726',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
+        fatal=0x5034dd44,                   # Kern::Fault's body (0x5034dd3c: reason + 0x10000, falls in; r0 = category, r1 = reason), same code as the 3660's [V static]
+        cur_thread=0x80006740,              # N-Gage kernel-data layout (the 3650/3660 ROMs hold the same constants) [I]
+        containers=0x80000398,
+        code=(0x5033af9c, 0x51230000),      # ekern start .. an upper bound [I]
+        ttb=0x0A074000),
+    'nokia3660': dict(
+        machine='nokia3660', root=ROOT / 'eka1/nhl8x',
+        rom=ROOT / 'eka1/nhl8x/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl8x/extracted/NHL83050.826',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
+        fatal=0x5032ae68,                   # Kern::Fault's body (0x5032ae60: reason + 0x10000, falls in; r0 = category, r1 = reason); it ends at the halt 0x5031b244 [V static]
+        cur_thread=0x80006740,              # N-Gage kernel-data layout (the 3650/3660 ROMs hold the same constants) [I]
+        containers=0x80000398,
+        code=(0x50317f9c, 0x51230000),      # ekern start .. an upper bound [I]
         ttb=0x0A074000),
     'nokia6600': dict(
         machine='nokia6600', root=ROOT / 'eka1/nhl10',
@@ -48,13 +75,52 @@ MODELS = {
         containers=0x800003b8,              # as the 6600 (17 users agree)
         code=(0x5033bf9c, 0x51b00000),
         ttb=0x0A074000),                    # [I] as the 6600
+    'nokia7610': dict(                      # Nokia 7610 V 4.20 (RH-51): ekern = the 3230's, 0x22000 lower [V]
+        machine='nokia7610', root=ROOT / 'eka1/rh51',
+        rom=ROOT / 'eka1/rh51/output/rom/ROM.bin', ppm=ROOT / 'eka1/rh51/extracted/RH51PE706420.26',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rh51.txt',
+        fatal=0x5031cb34,                   # the 3230's 0x5033EB34 - 0x22000 [V same bytes]
+        cur_thread=0x800017d4,              # as the 3230 (identical ekern)
+        containers=0x800003b8,
+        code=(0x50319f9c, 0x51a00000),
+        ttb=0x0A074000),                    # [I] as the 6600
+    'nokia6670': dict(                      # Nokia 6670 V 4.20 (RH-67): the 7610's core image, its own PPM
+        machine='nokia6670', root=ROOT / 'eka1/rh67',
+        rom=ROOT / 'eka1/rh67/output/rom/ROM.bin', ppm=ROOT / 'eka1/rh67/extracted/RH67PE706420.26',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rh51.txt',
+        fatal=0x5031cb34,
+        cur_thread=0x800017d4,
+        containers=0x800003b8,
+        code=(0x50319f9c, 0x51a00000),
+        ttb=0x0A074000),
+    'nokia6260': dict(                      # Nokia 6260 V 5.0536 (RM-25): ekern = the 3230's, 0x4000 higher [V]
+        machine='nokia6260', root=ROOT / 'eka1/rm25',
+        rom=ROOT / 'eka1/rm25/output/rom/ROM.bin', ppm=ROOT / 'eka1/rm25/extracted/RM25PE505360.26',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm25.txt',
+        fatal=0x5033eb34 + 0x4000,          # the 3230's Kern::Fault + 0x4000 [V same bytes]
+        cur_thread=0x800017d4,              # as the 3230 (identical ekern)
+        containers=0x800003b8,
+        code=(0x5033ff9c, 0x51d00000),
+        ttb=0x0A074000),                    # [I] as the 6600
     'nokia6630': dict(
         machine='nokia6630', root=ROOT / 'eka1/rm1/core',
         rom=ROOT / 'eka1/rm1/core/ROM.bin', ppm=ROOT / 'eka1/rm1/core',
         isi=ROOT / 'src/qemu-ngage/isi-replies-rm1.txt',
         fatal=0x5001e664,                   # the kernel's fault routine (IRQs off, reason, variant hook +0x210); Kern::Fault 0x5001e65c (reason + 0x10000) falls into it [V]
+        panic=0x500ce040,                   # EUser RThread::Panic, ported from the 9500 (12/12 words); caught CamServerCore's USER-EXEC 3 [V run]
         cur_thread=0x800018c8,              # ported from the 3230 (40 users agree)
         containers=0x8000048c,              # ported from the 3230 (13 users agree)
+        code=(0x50009f9c, 0x50c00000),
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x04000000),
+        ttb=0x10000000),
+    'nokia6680': dict(
+        machine='nokia6680', root=ROOT / 'eka1/rm36/core',
+        rom=ROOT / 'eka1/rm36/core/ROM.bin', ppm=ROOT / 'eka1/rm36/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm1.txt',
+        fatal=0x5001e664,
+        cur_thread=0x800018c8,
+        containers=0x8000048c,
         code=(0x50009f9c, 0x50c00000),
         vectors=0xffff0000,
         sdram=(0x10000000, 0x04000000),
@@ -70,6 +136,17 @@ MODELS = {
         sdram=(0x03000000, 0x01000000),
         thread_sp=0x160,                    # DThread saved SP (6.0 kernel; +0x158 on 6.1+) [V a thread's saved registers]
         ttb=0x03000000),
+    'nokia9210i': dict(
+        machine='nokia9210i', root=ROOT / 'eka1/rae5/core',
+        rom=ROOT / 'eka1/rae5/core/ROM.bin', ppm=ROOT / 'eka1/rae5/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rae3.txt',
+        fatal=0x50016270,                   # Kern::Fault body [V static ROM]
+        cur_thread=0x80007214,              # 21 literal users in the RAE-5 ROM [V code match]
+        containers=0x80000264,              # 17 literal users [V code match]
+        code=(0x50001f9c, 0x50fd0000),
+        sdram=(0x03000000, 0x01000000),
+        thread_sp=0x160,                    # DThread saved SP (6.0 kernel; +0x158 on 6.1+) [V a thread's saved registers]
+        ttb=0x03000000),
     'nokian70': dict(
         machine='nokian70', root=ROOT / 'eka1/rm84/core',
         rom=ROOT / 'eka1/rm84/core/ROM.bin', ppm=ROOT / 'eka1/rm84/core',
@@ -82,15 +159,61 @@ MODELS = {
         sdram=(0x10000000, 0x08000000),
         objstride=2,                        # container entries {DObject*, key} (as the 7710's kernel) [V run]
         ttb=0x10000000),
+    'nokian72': dict(
+        machine='nokian72', root=ROOT / 'eka1/rm180/core',
+        rom=ROOT / 'eka1/rm180/core/ROM.bin', ppm=ROOT / 'eka1/rm180/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm84.txt',
+        fatal=0x5001fa8c,                   # as the N70's: ekern's code is the N70's word for word (only its pointers into other modules move) [V ROM]
+        cur_thread=0x8000295c,              # as the N70 (21 users in both ROMs)
+        containers=0x8000048c,              # as the N70 (17 users in both ROMs)
+        code=(0x50008f9c, 0x50b00000),
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x08000000),
+        objstride=2,                        # as the N70
+        ttb=0x10000000),
+    'nokian90': dict(
+        machine='nokian90', root=ROOT / 'eka1/rm42/core',
+        rom=ROOT / 'eka1/rm42/core/ROM.bin', ppm=ROOT / 'eka1/rm42/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm84.txt',
+        fatal=0x500203a4,                   # the fault routine after Kern::Fault (0x5002039c: reason + 0x10000, then falls in), as the N70's [V code]
+        cur_thread=0x800018c4,              # ported from the N70 (40 users agree)
+        containers=0x80000488,              # ported from the N70 (16 users agree)
+        code=(0x5000bf9c, 0x51000000),
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x08000000),
+        objstride=2,                        # [I] as the N70
+        ttb=0x10000000),
     'nokia7650': dict(
         machine='nokia7650', root=ROOT / 'eka1/nhl2',
         rom=ROOT / 'eka1/nhl2/output/rom/ROM.bin', ppm=ROOT / 'eka1/nhl2/extracted/NHL23250.677',
-        isi=ROOT / 'src/qemu-ngage/isi-replies-nhl2.txt',
+        isi=ROOT / 'src/qemu-ngage/isi-replies.txt',
         fatal=0x5030b0f4,                   # ported (unique 6-word match)
         cur_thread=0x80006740,              # as N-Gage (10 ported users agree)
         containers=0x80000398,              # as N-Gage (12 ported users agree)
         code=(0x50307f9c, 0x50f00000),
         ttb=0x0A074000),                    # [I]
+    'nokia9300': dict(
+        machine='nokia9300', root=ROOT / 'eka1/rae6/core',
+        rom=ROOT / 'eka1/rae6/core/ROM.bin', ppm=ROOT / 'eka1/rae6/images',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-ra2.txt',
+        fatal=0x50020260,                   # Kern::Fault(desc, reason): 0x50020260 [V]
+        cur_thread=0x800018c0,              # as 9500/6600
+        containers=0x80000430,              # as 9500/6600
+        code=(0x5000cf9c, 0x51100000),
+        vectors=0xffff0000,                 # high vectors
+        panic=0x500d8e58,                   # EUser RThread::Panic(cat, reason) [V]
+        ttb=0x10000000),                    # [I]
+    'nokia9300i': dict(
+        machine='nokia9300i', root=ROOT / 'eka1/ra8/core',
+        rom=ROOT / 'eka1/ra8/core/ROM.bin', ppm=ROOT / 'eka1/ra8/images',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-ra2.txt',
+        fatal=0x50021260,                   # Kern::Fault(desc, reason): 0x50021260 [V]
+        cur_thread=0x800018c0,              # as 9500/6600
+        containers=0x80000430,              # as 9500/6600
+        code=(0x5000df9c, 0x51200000),
+        vectors=0xffff0000,                 # high vectors
+        panic=0x500dd0b8,                   # EUser RThread::Panic(cat, reason) [V]
+        ttb=0x10000000),                    # [I]
     'nokia9500': dict(
         machine='nokia9500', root=ROOT / 'eka1/ra2/core',
         rom=ROOT / 'eka1/ra2/core/ROM.bin', ppm=ROOT / 'eka1/ra2/images',
@@ -126,6 +249,18 @@ MODELS = {
         panic=0x5005788c,                   # EUser RThread::Panic, ported from the P910i (12/12 words)
         sdram=(0xd0000000, 0x01000000),     # 16 MB (bootstrap table) [V]
         ttb=0xd0024000),                    # PORT
+    'p900': dict(
+        machine='p900', root=ROOT / 'eka1/p900/core',
+        rom=ROOT / 'eka1/p900/core/ROM.bin', ppm=ROOT / 'eka1/p900',
+        isi=ROOT / 'src/qemu-ngage/p910i-ose-replies.txt',
+        fatal=0x50025364,                   # Kern::Fault, export 119 as the P910i's (16/16 words) [V]
+        cur_thread=0x80001e88,              # literal voting from the P910i (15 agree, as the P800's)
+        containers=0x800000c4,              # literal voting from the P910i (as the P800's)
+        code=(0x50011f9c, 0x51800000),
+        vectors=0xffff0000,                 # [I] as the P910i
+        panic=0x5005ad90,                   # EUser RThread::Panic: the P910i's 32 bytes, unique [V]
+        sdram=(0xd0000000, 0x01000000),     # 16 MB (bootstrap table) [V]
+        ttb=0xd0028000),                    # page directory: maps 0x80000000 and the vector page [V: RAM search]
     'p910i': dict(
         machine='p910i', root=ROOT / 'eka1/p910i/core',
         rom=ROOT / 'eka1/p910i/core/ROM.bin', ppm=ROOT / 'eka1/p910i',
@@ -238,10 +373,15 @@ def container(mon, glob):
 def rom_namer():
     import bisect, csv, json
     root = M['root']
-    man = json.loads((root / 'output/rom/manifest.json').read_text())
+    mf = root / 'output/rom/manifest.json'
+    if not mf.exists():
+        # no module list (the 9500's eka1/ra2/core has none): no names; a crash dump must not fail over it
+        # (regression rom_namer_no_manifest: the daemon died writing crash-1 of a 9500 data abort)
+        return lambda v: None
+    man = json.loads(mf.read_text())
     files = sorted((f['rom_virtual_address'], f['size'], f['path'].split('/')[-1])
                    for f in man['files'] if f.get('rom_virtual_address'))
-    tsv = root / 'analysis/user-exports.tsv'
+    tsv = M.get('analysis', root / 'analysis') / 'user-exports.tsv'
     names = sorted((int(r['address'], 16), r['module'], r['name'])
                    for r in csv.DictReader(tsv.open(), delimiter='\t')) if tsv.exists() else []
     keys = [n[0] for n in names]
@@ -325,7 +465,7 @@ def dsp_table(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--model', default=os.environ.get('NGAGE_MODEL', 'ngage'), choices=sorted(MODELS),
-                    help='the phone (default ngage = N-Gage QD; nokia6600)')
+                    help='the phone (default ngage = N-Gage QD; ngagenem4 = N-Gage NEM-4; nokia6600 ...)')
     ap.add_argument('--secs', type=float, default=5)
     ap.add_argument('--name', default='run')
     ap.add_argument('--rom', help='default: the model\'s ROM.bin')
@@ -372,7 +512,7 @@ def main():
         + (',dsp=%s' % dsp_table(a) if a.nos == 'real' and dsp_table(a) else '') \
         + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '') \
         + (',flash=%s' % os.path.abspath(a.flash) if a.flash else '')
-    cmd = [str(QEMU), '-M', mach, '-bios', a.rom, '-display', 'none', '-serial', 'file:%s' % ser,
+    cmd = [str(QEMU), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none', '-serial', 'file:%s' % ser,
            '-monitor', 'unix:%s,server,nowait' % mon, '-d', a.debug, '-D', str(log)] + a.extra
     if a.brk or a.watch or a.trace:
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()

@@ -104,5 +104,96 @@ class Partitions(unittest.TestCase):
         self.assertIn('RA2n6270.u18', rows[0])
 
 
+NEED_ROM = unittest.skipUnless(ROM.exists(), 'eka1/ra2/core/ROM.bin not extracted')
+
+
+def rom_word(rom, va):
+    return struct.unpack_from('<I', rom, va - 0x50000000)[0]
+
+
+class Ra2Irda(unittest.TestCase):
+    """IrDA (docs/research/ra2-irda.md): Euart3.pdd drives OMAP UART3 in SIR mode; nokia9500_ir.h (unit test
+    tests/nokia9500_ir_test.c) + the glue in nokia9500.c + QEMU patch 0030 (CPC per element)."""
+
+    def test_board_wires_it(self):
+        self.assertIn('ra2_ir_port_init(', func(BOARD, 'static void ra2_devices_9500('))
+        init = func(BOARD, 'static void ra2_ir_port_init(')
+        self.assertIn('mpu->ih[0], OMAP_INT_UART3', init)
+        self.assertIn('mpu->drq[RA2_IR_DRQ_TX]', init)
+        self.assertIn('mpu->drq[RA2_IR_DRQ_RX]', init)
+        self.assertIn('omap_dma_cpc_last(mpu->dma, RA2_IR_DRQ_RX)', init)
+        self.assertIn('object_class_property_add_str(oc, "irda"', BOARD.read_text())
+        h = (REPO / 'src/qemu-ngage/hw/arm/nokia9500_ir.h').read_text()
+        self.assertIn('#define RA2_IR_DRQ_TX    18', h)
+        self.assertIn('#define RA2_IR_DRQ_RX    19', h)
+
+    def test_ir_link_rx_reentry(self):
+        """Regression ir_link_rx_reentry: a frame from the link raised the RX DMA request, QEMU's DMA read RHR at
+        once, and the MMIO handler kicked the link, which fed the same datagram again: every frame reached the
+        phone twice (the 9500 connected to ngage_irsend.py, then sent DISC). No kick while the link hands over."""
+        self.assertIn('!p->in_link_rx &&', func(BOARD, 'static void ra2_ir_after('))
+        rx = func(BOARD, 'static void ra2_ir_link_rx(')
+        self.assertLess(rx.index('p->in_link_rx = true'), rx.index('ra2_ir_line_rx('))
+        self.assertLess(rx.index('ra2_ir_line_rx('), rx.index('p->in_link_rx = false'))
+
+    def test_ir_tx_at_wire_end(self):
+        """Regression ir_tx_at_wire_end: frames went to the link at once while the phone's echo (and so its
+        9600 -> 115200 switch after UA) came after the wire time; ngage_irsend.py answered at 115200 into a
+        phone still at 9600 and the link stalled. The frame goes out at the echo."""
+        self.assertNotIn('ngage_irlink_tx', func(BOARD, 'static void ra2_ir_cb_send('))
+        ex = func(BOARD, 'static void ra2_ir_echo_expire(')
+        self.assertLess(ex.index('ngage_irlink_tx'), ex.index('ra2_ir_echo('))
+
+    def test_dma_extra_element_after_drq_drop(self):
+        """Regression dma_extra_element_after_drq_drop: QEMU's element-synced DMA ran one more element after the
+        element that emptied the UART's FIFO (setup deactivated the channel, the transfer still ran): the RX
+        buffer got frame + 1 byte, Euart3.pdd's count came out one high, and a 2052-byte frame (the first full
+        OBEX packet from ngage_irsend.py) exceeded its 0x802 limit and was delivered empty ("the other device
+        cancelled the transfer"). Patch 0030: an opt-in channel whose request has dropped moves nothing."""
+        pt = (REPO / 'patches/qemu-ngage/0031-omap-dma-cpc-per-element.patch').read_text()
+        self.assertIn('+    if (omap_dma_cpc_elem(s, ch) && !(s->dma->drqbmp & (1ULL << ch->sync))) {', pt)
+        self.assertIn('+        dma->bytes = 0;', pt)
+        self.assertIn('+    if (!bytes) {', pt)          # the do-while in transfer_generic would move one
+
+    def test_patch_0030_is_opt_in(self):
+        """CPC per element only for the requests the board names: the XBUS poller (UART2 RX) keeps patch 0010"""
+        pt = (REPO / 'patches/qemu-ngage/0031-omap-dma-cpc-per-element.patch').read_text()
+        self.assertIn('void omap_dma_cpc_last(struct soc_dma_s *dma, int sync)', pt)
+        self.assertIn('if (cpc_elem) {', pt)
+        self.assertNotIn('OMAP_DMA_UART2', BOARD.read_text().split('omap_dma_cpc_last(mpu->dma', 1)[1][:40])
+
+    @NEED_ROM
+    def test_rom_tx_length_is_buffer_minus_one(self):
+        """StartTx: TXFL = descriptor length - 1 (byte 0 is the XBOF count), the DMA gets the same count"""
+        rom = ROM.read_bytes()
+        self.assertEqual(rom_word(rom, 0x5011BBD4), 0xE2488001)     # sub r8, r8, #1
+        self.assertEqual(rom_word(rom, 0x5011BCE4), 0xE1A01008)     # mov r1, r8 -> TX DMA count
+        self.assertEqual(rom_word(rom, 0x5011C450), 0xE2801001)     # add r1, r0, #1: source = buffer + 1
+
+    @NEED_ROM
+    def test_rom_rx_count_from_cpc(self):
+        """RX handler: bytes stored by DMA = (channel +0x18 & 0xFFF) + 1, i.e. CPC = the last element's address"""
+        rom = ROM.read_bytes()
+        self.assertEqual(rom_word(rom, 0x5011BEDC), 0xE3800018)     # orr r0, r0, #0x18 (CPC)
+        self.assertEqual(rom_word(rom, 0x5011BEEC), 0xE2844001)     # add r4, r4, #1
+
+    @NEED_ROM
+    def test_rom_echo_path(self):
+        """IIR bit 2 with the TX busy flag set sends the next frame (0x5011BE74 -> 0x5011BB08); ACREG's per-baud
+        values never set DIS_IR_RX (bit 5), so the receiver hears the phone's own frames"""
+        rom = ROM.read_bytes()
+        self.assertEqual(rom_word(rom, 0x5011BE74), 0xE5963008)     # ldr r3, [r6, #8] (TX busy)
+        self.assertEqual(rom_word(rom, 0x5011BE84), 0xEBFFFF1F)     # bl 0x5011BB08
+        for va in range(0x5011CF10, 0x5011CF48, 4):
+            self.assertEqual(rom_word(rom, va) & 0x20, 0, hex(va))
+
+    @NEED_ROM
+    def test_rom_baud_divisors(self):
+        """divisor = 115200 / baud: TBps 9600 (index 14) -> 12, 115200 (index 18) -> 1"""
+        rom = ROM.read_bytes()
+        self.assertEqual(rom_word(rom, 0x5011CE9C + 14 * 4), 12)
+        self.assertEqual(rom_word(rom, 0x5011CE9C + 18 * 4), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

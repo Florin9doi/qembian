@@ -13,10 +13,13 @@
  *               cover-open, kbd-byte)
  *   Microwire CS0: the cover display (nokia9500_cover.c, its own graphic console; the inner panel
  *               is the OMAP LCD controller's console 0)
+ *   0xFFFB9800  UART3 replaced by the IrDA port in SIR mode (9500: nokia9500_ir.h, the IR link of
+ *               ngage_irlink.c)
  *   CS1..CS3    catch-all: every unmodelled access logged ("nokia9500:"), reads return the last
  *               write (so polling loops and probes show up)
- * Options: -M nokia9500,ppm=DIR[,isi=FILE]  DIR = eka1/ra2/images (ra2_extract.py output), FILE = the
- *          modem's ISI reply table (ngage_isi.c format)
+ * Options: -M nokia9500,ppm=DIR[,isi=FILE][,flash=FILE][,irda=udp:HOST:PORT@[LHOST]:LPORT]  DIR =
+ *          eka1/ra2/images (ra2_extract.py output), isi = the modem's ISI reply table (ngage_isi.c format),
+ *          flash = C: kept across boots, irda = the IR link's UDP socket (9500; without it IR is not linked)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -25,6 +28,7 @@
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "hw/arm/omap.h"
 #include "hw/core/boards.h"
 #include "hw/arm/boot.h"
@@ -44,6 +48,8 @@
 #include "nokia9500_kbd.h"
 #include "nokia7710_input.h"
 #include "nokia6630_soc.h"
+#include "nokia9500_ir.h"
+#include "ngage_irlink.h"
 
 #define RA2_SDRAM_SIZE   (64 * MiB)
 #define RA2_CORE_LOAD    0x10600000     /* both phones' core ROM image (9500 C record, 7710 r06) [V] */
@@ -51,6 +57,7 @@
 static char *ra2_images;            /* -M nokia9500,ppm=DIR */
 static char *ra2_isi;               /* -M nokia9500,isi=FILE */
 static char *ra2_flash;             /* -M nokia9500,flash=FILE: C: kept across boots */
+static char *ra2_irda;              /* -M nokia9500,irda=udp:HOST:PORT@[LHOST]:LPORT: the IR link */
 static int ra2_flash_fd = -1;
 
 /* ---- catch-all for unmodelled chip selects (as ngage.c's) ---------------------------------- */
@@ -150,6 +157,18 @@ typedef struct {
     uint8_t *data;
     uint32_t len;
 } Ra2Part;
+
+static Ra2Part ra2_parts_9300[] = {
+    { "RAE6n6270.u18", "r01-", 163808 },        /* 0: C: (EFile reads its boot sector) [V] */
+    { NULL, NULL, 0 },                          /* 1: directory + ROFS + ROFx (ra2_part1) */
+    { NULL, NULL, 2048 },                       /* 2: asked for its size only; blank [I] */
+};
+
+static Ra2Part ra2_parts_9300i[] = {
+    { "RA8n6270.u18", "r01-", 163808 },         /* 0: C: (EFile reads its boot sector) [V] */
+    { NULL, NULL, 0 },                          /* 1: directory + ROFS + ROFx (ra2_part1) */
+    { NULL, NULL, 2048 },                       /* 2: asked for its size only; blank [I] */
+};
 
 static Ra2Part ra2_parts_9500[] = {
     { "RA2n6270.u18", "r01-", 163808 },         /* 0: C: (EFile reads its boot sector) [V] */
@@ -438,6 +457,8 @@ static size_t ra2_load(const char *sub, const char *prefix, const char *tag, hwa
 static const uint32_t ra2_boot_stub[] = { 0xe51ff004, RA2_CORE_LOAD };
 
 #include "ngage_ra2_doc_stub.h"
+#include "ngage_rae6_doc_stub.h"
+#include "ngage_ra8_doc_stub.h"
 
 /* ROM virtual address -> its physical address in the SDRAM copy of the core */
 #define RA2_CORE_PHYS(va) (RA2_CORE_LOAD + ((va) - 0x50000000))
@@ -454,6 +475,22 @@ static uint32_t ra2_branch(uint32_t from, uint32_t to)
 {
     return 0xea000000 | (((to - (from + 8)) >> 2) & 0x00ffffff);
 }
+
+static const uint32_t ra2_doc_exports_9300[][2] = {
+    { 0x50064ec0, NGAGE_RAE6_DOC_NOS_SYM_doc_flcall },     /* ord 1 flCall */
+    { 0x50064ec8, NGAGE_RAE6_DOC_NOS_SYM_doc_ord2 },       /* ord 2 */
+    { 0x50064ec4, NGAGE_RAE6_DOC_NOS_SYM_doc_exit },       /* ord 3 flExit */
+    { 0x50064edc, NGAGE_RAE6_DOC_NOS_SYM_doc_setenv },     /* ord 4 flSetEnvAll */
+    { 0x50064ecc, NGAGE_RAE6_DOC_NOS_SYM_doc_setbase },    /* ord 5 setDocBase */
+};
+
+static const uint32_t ra2_doc_exports_9300i[][2] = {
+    { 0x50067a60, NGAGE_RA8_DOC_NOS_SYM_doc_flcall },      /* ord 1 flCall */
+    { 0x50067a68, NGAGE_RA8_DOC_NOS_SYM_doc_ord2 },        /* ord 2 */
+    { 0x50067a64, NGAGE_RA8_DOC_NOS_SYM_doc_exit },        /* ord 3 flExit */
+    { 0x50067a7c, NGAGE_RA8_DOC_NOS_SYM_doc_setenv },      /* ord 4 flSetEnvAll */
+    { 0x50067a6c, NGAGE_RA8_DOC_NOS_SYM_doc_setbase },     /* ord 5 setDocBase */
+};
 
 /*
  * H-ra2-doc: DiskOnChip.dll's exports (directory 0x5007F224, each a one-word thunk at 0x50065F20.. [V]) branch into the TrueFFS stand-in,
@@ -514,6 +551,8 @@ static void ra2_dsp_boot_patch(void)
 
 #include "ngage_ra2_bal_stub.h"
 #include "ngage_rm12_bal_stub.h"
+#include "ngage_rae6_bal_stub.h"
+#include "ngage_ra8_bal_stub.h"
 
 /*
  * H-ra2-bal: Bal.dll's DSP node and stream calls succeed without a DSP. The stand-in goes over the
@@ -1013,8 +1052,203 @@ static void ra2_uart_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
     ra2_uart = u;
 }
 
+/*
+ * ---- UART3: the IrDA port (Euart3.pdd, COMM::3 of IrDa.esk; nokia9500_ir.h, docs/research/ra2-irda.md) ----
+ * The UART frames SIR itself: frames move by system DMA (TX request 18, RX 19), the link (ngage_irlink.c)
+ * carries the wrapped SIR stream. UDP only: QEMU's 2nd and 3rd serial ports stay with its own UART2 / UART3
+ * models (the XBUS overlay hides UART2, this one UART3), so there is no chardev to put the link on.
+ * Each TX frame reaches the link when its wire time at the phone's baud ends (VIRTUAL clock), together with
+ * its echo: the peer must not get a frame before the phone has finished it. Sent at once, the 9600 UA after
+ * SNRM reached ngage_irsend.py 57 ms before the phone switched to 115200 (the switch follows the echo); the
+ * peer's first 115200 frames were taken at 9600 and the link stalled (regression ir_tx_at_wire_end).
+ */
+typedef struct {
+    MemoryRegion mr;
+    Ra2Ir ir;
+    NgageIrLink link;
+    qemu_irq irq, drq_tx, drq_rx;
+    QEMUTimer *echo;
+    uint8_t wire[RA2_IR_WIRE_MAX];  /* the frame on the air: to the link at its wire end */
+    unsigned wire_len;
+    struct soc_dma_s *dma;
+    bool was_open;
+    bool in_link_rx;                /* the link is handing bytes over: no kick from inside (see ra2_ir_after) */
+    unsigned logged;
+    unsigned trace;                 /* accesses still to log after a long frame's end (-d unimp) */
+} Ra2IrPort;
+
+static void ra2_ir_cb_irq(void *o, bool l)
+{
+    qemu_set_irq(((Ra2IrPort *)o)->irq, l);
+}
+
+static void ra2_ir_cb_drq_tx(void *o, bool l)
+{
+    qemu_set_irq(((Ra2IrPort *)o)->drq_tx, l);
+}
+
+static void ra2_ir_cb_drq_rx(void *o, bool l)
+{
+    qemu_set_irq(((Ra2IrPort *)o)->drq_rx, l);
+}
+
+static void ra2_ir_cb_send(void *o, const uint8_t *wire, unsigned n)
+{
+    Ra2IrPort *p = o;
+
+    if (p->logged < 400) {
+        p->logged++;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: tx frame %u bytes (%u on the wire) %02x %02x, dma tx %x rx %x\n",
+                      ra2_ir_txfl(&p->ir), n, p->ir.tx[0], ra2_ir_txfl(&p->ir) > 1 ? p->ir.tx[1] : 0,
+                      omap_dma_sync_state(p->dma, RA2_IR_DRQ_TX), omap_dma_sync_state(p->dma, RA2_IR_DRQ_RX));
+    }
+    memcpy(p->wire, wire, n);
+    p->wire_len = n;
+}
+
+static void ra2_ir_cb_echo_after(void *o, unsigned wire_bytes)
+{
+    Ra2IrPort *p = o;
+
+    timer_mod(p->echo, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              (int64_t)wire_bytes * 10 * NANOSECONDS_PER_SECOND / MAX(p->ir.baud, 1200u));
+}
+
+static void ra2_ir_cb_baud(void *o, unsigned baud)
+{
+    ngage_irlink_set_baud(&((Ra2IrPort *)o)->link, baud);
+}
+
+/* after every change: log the port opening / closing, let the link hand over what it holds */
+static void ra2_ir_after(Ra2IrPort *p)
+{
+    bool open = ra2_ir_open(&p->ir);
+
+    if (open != p->was_open) {
+        p->was_open = open;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: port %s (%u baud; tx %u rx %u frames, %u dropped, %u bad)\n",
+                      open ? "on" : "off", p->ir.baud, p->ir.tx_frames, p->ir.rx_frames, p->ir.rx_dropped,
+                      p->ir.rx_bad);
+    }
+    /*
+     * Not while the link is inside ra2_ir_link_rx: the frame raises the RX DMA request, QEMU's DMA runs at
+     * once and reads RHR through this region, and a kick from there fed the same datagram again (its read
+     * position moves only after the call): every frame reached the phone twice and IrLAP disconnected
+     * (regression ir_link_rx_reentry, tests/nokia9500_board_test.py).
+     */
+    if (!p->in_link_rx && ngage_irlink_rx_pending(&p->link) && ra2_ir_rx_room(&p->ir)) {
+        ngage_irlink_kick(&p->link);
+    }
+}
+
+static void ra2_ir_echo_expire(void *opaque)
+{
+    Ra2IrPort *p = opaque;
+
+    for (unsigned i = 0; i < p->wire_len; i++) {
+        ngage_irlink_tx(&p->link, p->wire[i]);
+    }
+    p->wire_len = 0;
+    ra2_ir_echo(&p->ir);
+    ra2_ir_after(p);
+}
+
+static unsigned ra2_ir_link_room(void *opaque)
+{
+    return ra2_ir_rx_room(&((Ra2IrPort *)opaque)->ir);
+}
+
+static void ra2_ir_link_rx(void *opaque, const uint8_t *buf, unsigned n)
+{
+    Ra2IrPort *p = opaque;
+    unsigned before = p->ir.q_count + p->ir.rx_frames;
+
+    p->in_link_rx = true;
+    ra2_ir_line_rx(&p->ir, buf, n);
+    p->in_link_rx = false;
+    if (p->logged < 400 && p->ir.q_count + p->ir.rx_frames != before) {
+        p->logged++;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: rx %u bytes, %u frames queued (rx %u, dropped %u, bad %u)\n", n,
+                      p->ir.q_count, p->ir.rx_frames, p->ir.rx_dropped, p->ir.rx_bad);
+    }
+}
+
+static uint64_t ra2_ir_mmio_read(void *opaque, hwaddr a, unsigned size)
+{
+    Ra2IrPort *p = opaque;
+    unsigned rx_before = p->ir.rx_frames;
+    uint64_t v = ra2_ir_read(&p->ir, a & 0x3fc);
+
+    if (p->ir.rx_frames != rx_before && p->ir.sfreg >= 0x700 && p->logged < 400) {
+        p->trace = 40;              /* a long frame ended: show what the PDD does with it */
+    }
+    if (p->trace && (a & 0x3fc) != RA2_IR_RHR) {
+        p->trace--;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: R %02x = %02x (sfreg %u, tx_busy %d, rx_wait %u) pc=%08x\n",
+                      (unsigned)(a & 0x3fc), (unsigned)v, p->ir.sfreg, p->ir.tx_busy, p->ir.rx_wait,
+                      current_cpu ? (unsigned)ARM_CPU(current_cpu)->env.regs[15] : 0);
+    }
+    ra2_ir_after(p);
+    return v;
+}
+
+static void ra2_ir_mmio_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
+{
+    Ra2IrPort *p = opaque;
+
+    if (p->trace) {
+        p->trace--;
+        qemu_log_mask(LOG_UNIMP, "nokia9500-ir: W %02x = %02x pc=%08x\n", (unsigned)(a & 0x3fc), (unsigned)v,
+                      current_cpu ? (unsigned)ARM_CPU(current_cpu)->env.regs[15] : 0);
+    }
+    ra2_ir_write(&p->ir, a & 0x3fc, v);
+    ra2_ir_after(p);
+}
+
+static const MemoryRegionOps ra2_ir_ops = {
+    .read = ra2_ir_mmio_read, .write = ra2_ir_mmio_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void ra2_ir_reset(void *opaque)
+{
+    Ra2IrPort *p = opaque;
+
+    timer_del(p->echo);
+    p->wire_len = 0;
+    ra2_ir_init(&p->ir);
+    p->ir.irq = ra2_ir_cb_irq;
+    p->ir.drq_tx = ra2_ir_cb_drq_tx;
+    p->ir.drq_rx = ra2_ir_cb_drq_rx;
+    p->ir.send = ra2_ir_cb_send;
+    p->ir.echo_after = ra2_ir_cb_echo_after;
+    p->ir.set_baud = ra2_ir_cb_baud;
+    p->ir.opaque = p;
+    p->was_open = false;
+    ra2_ir_update(&p->ir);
+}
+
+static void ra2_ir_port_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
+{
+    Ra2IrPort *p = g_new0(Ra2IrPort, 1);
+
+    p->irq = qdev_get_gpio_in(mpu->ih[0], OMAP_INT_UART3);
+    p->drq_tx = mpu->drq[RA2_IR_DRQ_TX];
+    p->drq_rx = mpu->drq[RA2_IR_DRQ_RX];
+    p->dma = mpu->dma;
+    omap_dma_cpc_last(mpu->dma, RA2_IR_DRQ_RX);     /* the PDD counts the RX DMA's bytes from CPC (patch 0030) */
+    p->echo = timer_new_ns(QEMU_CLOCK_VIRTUAL, ra2_ir_echo_expire, p);
+    ra2_ir_reset(p);
+    ngage_irlink_init(&p->link, "nokia9500-ir", ra2_irda, NULL, ra2_ir_link_room, ra2_ir_link_rx, p);
+    memory_region_init_io(&p->mr, NULL, &ra2_ir_ops, p, "nokia9500.uart3-irda", RA2_IR_SIZE);
+    memory_region_add_subregion_overlap(sys, RA2_IR_BASE, &p->mr, 10);
+    qemu_register_reset(ra2_ir_reset, p);
+}
+
 static void ra2_devices_9500(MachineState *machine, struct omap_mpu_state_s *mpu)
 {
+    ra2_ir_port_init(get_system_memory(), mpu);     /* IrDA on UART3 */
     ra2_cover_init(mpu);                /* the cover panel on Microwire CS0: graphic console 1 */
     ra2_kbd_init(OBJECT(machine), mpu); /* keyboard controller and lid on I2C 0x56, MPUIO 2 */
     ra2_codec_init(mpu);                /* TLV320AIC23 on I2C 0x1A */
@@ -1025,6 +1259,40 @@ static void ra2_devices_7710(MachineState *machine, struct omap_mpu_state_s *mpu
     ra2_codec_init(mpu);                /* Aic23.ldd is in the ROM too [V module] */
     rm12_input_init(OBJECT(machine), mpu);  /* touch on Microwire CS 0 + MPUIO 4, keys on the MPUIO matrix */
 }
+
+static const Ra2Phone ra2_phone_9300 = {
+    .machine = "nokia9300",
+    .core_file = "RAE6n6270.c01", .core_prefix = "r01-", .core_tag = "C",
+    .var_file = "RAE6n6270.l18", .var_prefix = "r09-", .var_tag = "V", .var_load = 0x11700000,
+    .rofs_file = "RAE6n6270.c01", .rofs_prefix = "r02-", .rofx_file = "RAE6n6270.l18", .rofx_prefix = "r06-",
+    .parts = ra2_parts_9300, .nparts = ARRAY_SIZE(ra2_parts_9300),
+    .doc_exports = ra2_doc_exports_9300, .ndoc_exports = ARRAY_SIZE(ra2_doc_exports_9300),
+    .doc_stub = ngage_rae6_doc_nos_stub, .doc_stub_len = sizeof(ngage_rae6_doc_nos_stub),
+    .doc_stub_va = NGAGE_RAE6_DOC_NOS_STUB_VA,
+    .ehwa_delta = 0x507ead64 - 0x507f60d4,      /* Ehwaomap.pdd */
+    .bal_delta = 0x5091ab2c - 0x50925ecc,       /* Bal.dll (Dasfgwc.dll the same) */
+    .dms_delta = 0x5092aac8 - 0x50935e68,       /* DeviceManagementServer.exe */
+    .bal_stub = ngage_rae6_bal_nos_stub, .bal_stub_len = sizeof(ngage_rae6_bal_nos_stub),
+    .patches = ra2_patches_dsp,
+    .devices = ra2_devices_9500,
+};
+
+static const Ra2Phone ra2_phone_9300i = {
+    .machine = "nokia9300i",
+    .core_file = "RA8n6270.c01", .core_prefix = "r01-", .core_tag = "C",
+    .var_file = "RA8n6270.l18", .var_prefix = "r09-", .var_tag = "V", .var_load = 0x11800000,
+    .rofs_file = "RA8n6270.c01", .rofs_prefix = "r02-", .rofx_file = "RA8n6270.l18", .rofx_prefix = "r06-",
+    .parts = ra2_parts_9300i, .nparts = ARRAY_SIZE(ra2_parts_9300i),
+    .doc_exports = ra2_doc_exports_9300i, .ndoc_exports = ARRAY_SIZE(ra2_doc_exports_9300i),
+    .doc_stub = ngage_ra8_doc_nos_stub, .doc_stub_len = sizeof(ngage_ra8_doc_nos_stub),
+    .doc_stub_va = NGAGE_RA8_DOC_NOS_STUB_VA,
+    .ehwa_delta = 0x507f2a94 - 0x507f60d4,      /* Ehwaomap.pdd */
+    .bal_delta = 0x509228cc - 0x50925ecc,       /* Bal.dll (Dasfgwc.dll the same) */
+    .dms_delta = 0x50932868 - 0x50935e68,       /* DeviceManagementServer.exe */
+    .bal_stub = ngage_ra8_bal_nos_stub, .bal_stub_len = sizeof(ngage_ra8_bal_nos_stub),
+    .patches = ra2_patches_dsp,
+    .devices = ra2_devices_9500,
+};
 
 static const Ra2Phone ra2_phone_9500 = {
     .machine = "nokia9500",
@@ -1110,14 +1378,18 @@ static void ra2_board_init(MachineState *machine, const Ra2Phone *ph)
 
 /*
  * The phones on this board: the Nokia 6630 and the Nokia N70 (RM-84, S60 2nd FP3, Symbian 8.1a: the same SoC
- * blocks at the same addresses [V bootstrap literals], docs/devices/nokia-n70-rm84/bring-up.md). Per phone: the
- * machine name and its core patches (each phone's own addresses, old words checked).
+ * blocks at the same addresses [V bootstrap literals], docs/devices/nokia-n70-rm84/bring-up.md) with its relatives
+ * (the N72 RM-180, the N90 RM-42). Per phone: the machine name and its core patches (each phone's own addresses,
+ * old words checked).
  */
 typedef struct Rm1Phone {
     const char *name;                       /* machine name, for messages */
     const char *images;                     /* the ppm= hint */
     void (*patch)(uint8_t *core, gsize len);
     bool omap1710;                          /* report the OMAP1710's ID registers (rm1_omap1710_ids) */
+    unsigned lcd_w, lcd_h;                  /* the main display (0: the 6630's 176x208) */
+    bool lcd_ctrl;                          /* behind a display controller (nokia6630_lcd.h "Controller mode") */
+    int camera;                             /* campdd.pdd's camera (nokia6630_cam.c): RM1_CAM_NONE / _6630 / _N90 */
 } Rm1Phone;
 static const Rm1Phone *rm1_phone;
 
@@ -1264,13 +1536,17 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     memory_region_add_subregion(sys, OMAP_EMIFF_BASE, machine->ram);
     mpu = omap1610_mpu_init(machine->ram, machine->cpu_type);
     rm1_gptimers_init(sys, mpu);
-    rm1_display_init(sys, mpu);
+    rm1_display_init(sys, mpu, ph->lcd_w, ph->lcd_h, ph->lcd_ctrl);
     rm1_gpio_init(sys, mpu);
+    if (ph->camera) {
+        rm1_cam_init(sys, mpu, ph->camera);
+    }
     rm1_wdt_init(sys);
     rm1_ssi_init(sys, mpu, ra2_isi);
     rm1_keys_init(mpu, ph->omap1710);
     if (ph->omap1710) {
         rm1_omap1710_ids(sys);
+        rm1_spi_init(sys, mpu);
     }
     {
         g_autofree char *nand = g_build_filename(ra2_images, "nand.img", NULL);
@@ -1339,17 +1615,121 @@ static void rm1_patches_n70(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm84-drmhelper", 0x508214e4, 0x1c0444a5, 0x46c04770);
 }
 
-static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false };
-static const Rm1Phone rm1_phone_n70 = { "nokian70", "eka1/rm84/core", rm1_patches_n70, true };
+static void rm1_patches_6680(uint8_t *core, gsize len)
+{
+    /* Nokia 6680 (RM-36 V 5.04.40): the 6630's patches at RM-36's addresses (+0x7BD0 for DSP/Bal/EapGwc) */
+    rm1_patch(core, len, "H-rm36-dsp-boot", 0x5024a954, 0x1afffffb, 0xe1a00000);
+    rm1_patch(core, len, "H-rm36-dsp-timeout", 0x50240458, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d7a8, 0xe92d40f0, 0xe3a00000);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d7ac, 0xe24dd008, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d6e0, 0xe92d4030, 0xe3a00000);
+    rm1_patch(core, len, "H-rm36-bal-run", 0x5028d6e4, 0xe24dd00c, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm36-eapgwc", 0x50230384, 0x2600d12c, 0x2600e02c);
+    rm1_patch(core, len, "H-rm36-eapgwc", 0x502312d8, 0xd1282800, 0xe0282800);
+    rm1_patch(core, len, "H-rm36-secenvinit", 0x502f2cdc, 0x4657b5f0, 0x47702000);
+    rm1_patch(core, len, "H-rm36-drmhelper", 0x50ac14bc, 0x4c19b510, 0x42402001);
+    rm1_patch(core, len, "H-rm36-drmhelper", 0x50ac14c0, 0x1c0444a5, 0x46c04770);
+}
+
+/*
+ * Nokia N90 (RM-42 V 5.0607.7, S60 2nd FP3, Symbian 8.1a, OMAP1710): the N70's patches (H-rm84-*) at RM-42's
+ * addresses, each found by a unique 16/16 masked code match with the old word identical [V eka1/rm42/core/ROM.bin]
+ * (docs/devices/nokia-n90-rm42/bring-up.md).
+ */
+static void rm1_patches_n90(uint8_t *core, gsize len)
+{
+    rm1_patch(core, len, "H-rm42-dsp-boot", 0x505f41c4, 0x1afffffb, 0xe1a00000);
+    rm1_patch(core, len, "H-rm42-dsp-timeout", 0x505e9cb8, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm42-bal-run", 0x505296f0, 0xe92d40f0, 0xe3a00000);
+    rm1_patch(core, len, "H-rm42-bal-run", 0x505296f4, 0xe24dd008, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm42-bal-run", 0x50529628, 0xe92d4030, 0xe3a00000);
+    rm1_patch(core, len, "H-rm42-bal-run", 0x5052962c, 0xe24dd00c, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm42-eapgwc", 0x5052ef48, 0x2600d12c, 0x2600e02c);
+    rm1_patch(core, len, "H-rm42-eapgwc", 0x50520858, 0xd1282800, 0xe0282800);
+    rm1_patch(core, len, "H-rm42-secenvinit", 0x5050d06c, 0x4657b5f0, 0x47702000);
+    rm1_patch(core, len, "H-rm42-drmhelper", 0x50ac0e4c, 0x4c19b510, 0x42402001);
+    rm1_patch(core, len, "H-rm42-drmhelper", 0x50ac0e50, 0x1c0444a5, 0x46c04770);
+}
+
+/*
+ * Nokia N72 (RM-180 V 5.0819.4, S60 2nd FP3, Symbian 8.1a, OMAP1710): the N70 relinked (the same kernel code, the
+ * same drivers modulo relocated addresses, 176x208, the N70's keypad). The N70's patches (H-rm84-*) at RM-180's
+ * addresses, each a unique exact match of the 32 words around the N70's site, at the same module offset, old word
+ * identical [V eka1/rm180/core/ROM.bin] (docs/devices/nokia-n72-rm180/bring-up.md).
+ */
+static void rm1_patches_n72(uint8_t *core, gsize len)
+{
+    rm1_patch(core, len, "H-rm180-dsp-boot", 0x504f6864, 0x1afffffb, 0xe1a00000);
+    rm1_patch(core, len, "H-rm180-dsp-timeout", 0x504ec330, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm180-bal-run", 0x5048df60, 0xe92d40f0, 0xe3a00000);
+    rm1_patch(core, len, "H-rm180-bal-run", 0x5048df64, 0xe24dd008, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm180-bal-run", 0x5048de98, 0xe92d4030, 0xe3a00000);
+    rm1_patch(core, len, "H-rm180-bal-run", 0x5048de9c, 0xe24dd00c, 0xe12fff1e);
+    rm1_patch(core, len, "H-rm180-eapgwc", 0x50492348, 0x2600d12c, 0x2600e02c);
+    rm1_patch(core, len, "H-rm180-eapgwc", 0x504850a8, 0xd1282800, 0xe0282800);
+    rm1_patch(core, len, "H-rm180-secenvinit", 0x5047700c, 0x4657b5f0, 0x47702000);
+    rm1_patch(core, len, "H-rm180-drmhelper", 0x50819bb0, 0x4c19b510, 0x42402001);
+    rm1_patch(core, len, "H-rm180-drmhelper", 0x50819bb4, 0x1c0444a5, 0x46c04770);
+}
+
+static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630 };
+static const Rm1Phone rm1_phone_6680 = { "nokia6680", "eka1/rm36/core", rm1_patches_6680, false, 0, 0, false, RM1_CAM_6630 };
+static const Rm1Phone rm1_phone_n70 = { "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70 };
+static const Rm1Phone rm1_phone_n72 = { "nokian72", "eka1/rm180/core", rm1_patches_n72, true, 0, 0, false, RM1_CAM_N70 };
+/* H-rm42-display: the N90's 352x416 main display behind a controller on SoSSI (genericlcd_lcd.ldd) */
+static const Rm1Phone rm1_phone_n90 = { "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90 };
 
 static void nokia6630_init(MachineState *machine)
 {
     rm1_board_init(machine, &rm1_phone_6630);
 }
 
+static void nokia6680_init(MachineState *machine)
+{
+    rm1_board_init(machine, &rm1_phone_6680);
+}
+
 static void nokian70_init(MachineState *machine)
 {
     rm1_board_init(machine, &rm1_phone_n70);
+}
+
+static void nokian72_init(MachineState *machine)
+{
+    rm1_board_init(machine, &rm1_phone_n72);
+}
+
+static bool n90_fold_closed;
+static bool n90_twisted;
+static uint8_t n90_cam_angle = 180;
+static bool n90_switches_live;
+
+/* Nokia N90 (RM-42): four switch lines ekeyp.dll reads (docs/devices/nokia-n90-rm42/displays.md).
+ * Resting open phone: GPIO 42 high, GPIO 61 / 54 / 43 low (camera-angle 180). */
+static void n90_apply_switches(void)
+{
+    rm1_gpio_set_input(3, 13, n90_fold_closed);        /* GPIO 61 = Gpio4 bit 13, high = closed */
+    rm1_gpio_set_input(2, 10, !n90_twisted);           /* GPIO 42 = Gpio3 bit 10, high = normal */
+    rm1_gpio_set_input(3, 6, n90_cam_angle == 0);      /* GPIO 54 = Gpio4 bit 6, active high */
+    rm1_gpio_set_input(2, 11, n90_cam_angle != 180);   /* GPIO 43 = Gpio3 bit 11, active low */
+}
+
+static void nokian90_init(MachineState *machine)
+{
+    rm1_board_init(machine, &rm1_phone_n90);
+    n90_cover_init();
+    n90_apply_switches();
+    n90_switches_live = true;
+}
+
+static void nokia9300_init(MachineState *machine)
+{
+    ra2_board_init(machine, &ra2_phone_9300);
+}
+
+static void nokia9300i_init(MachineState *machine)
+{
+    ra2_board_init(machine, &ra2_phone_9300i);
 }
 
 static void nokia9500_init(MachineState *machine)
@@ -1395,8 +1775,21 @@ static void ra2_set_flash(Object *obj, const char *value, Error **errp)
     ra2_flash = *value ? g_strdup(value) : NULL;
 }
 
+static char *ra2_get_irda(Object *obj, Error **errp)
+{
+    return g_strdup(ra2_irda ? ra2_irda : "");
+}
+
+static void ra2_set_irda(Object *obj, const char *value, Error **errp)
+{
+    g_free(ra2_irda);
+    ra2_irda = *value ? g_strdup(value) : NULL;
+}
+
 static void ra2_class_props(ObjectClass *oc)
 {
+    object_class_property_add_str(oc, "irda", ra2_get_irda, ra2_set_irda);
+    object_class_property_set_description(oc, "irda", "the IR link (9500): udp:HOST:PORT@[LHOST]:LPORT");
     object_class_property_add_str(oc, "ppm", ra2_get_ppm, ra2_set_ppm);
     object_class_property_set_description(oc, "ppm", "eka1/ra2/images (ra2_extract.py output)");
     object_class_property_add_str(oc, "isi", ra2_get_isi, ra2_set_isi);
@@ -1404,6 +1797,46 @@ static void ra2_class_props(ObjectClass *oc)
     object_class_property_add_str(oc, "flash", ra2_get_flash, ra2_set_flash);
     object_class_property_set_description(oc, "flash", "C: (partition 0) kept in this file across boots");
 }
+
+static void nokia9300_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    mc->desc = "Nokia 9300 (RAE-6, OMAP1510, Symbian 7.0s EKA1) bring-up board";
+    mc->init = nokia9300_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("ti925t");
+    mc->default_ram_size = RA2_SDRAM_SIZE;
+    mc->default_ram_id = "nokia9300.sdram";
+}
+
+static const TypeInfo nokia9300_type = {
+    .name = MACHINE_TYPE_NAME("nokia9300"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokia9300_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+static void nokia9300i_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    mc->desc = "Nokia 9300i (RA-8, OMAP1510, Symbian 7.0s EKA1) bring-up board";
+    mc->init = nokia9300i_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("ti925t");
+    mc->default_ram_size = RA2_SDRAM_SIZE;
+    mc->default_ram_id = "nokia9300i.sdram";
+}
+
+static const TypeInfo nokia9300i_type = {
+    .name = MACHINE_TYPE_NAME("nokia9300i"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokia9300i_class_init,
+    .interfaces = arm_machine_interfaces,
+};
 
 static void nokia9500_class_init(ObjectClass *oc, const void *data)
 {
@@ -1465,6 +1898,26 @@ static const TypeInfo nokia6630_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+static void nokia6680_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    mc->desc = "Nokia 6680 (RM-36, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
+    mc->init = nokia6680_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");     /* as the 6630 */
+    mc->default_ram_size = 64 * MiB;                        /* as the 6630 */
+    mc->default_ram_id = "nokia6680.sdram";
+}
+
+static const TypeInfo nokia6680_type = {
+    .name = MACHINE_TYPE_NAME("nokia6680"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokia6680_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void nokian70_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1487,11 +1940,114 @@ static const TypeInfo nokian70_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+static void nokian72_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    mc->desc = "Nokia N72 (RM-180, BB5 OMAP1710, S60 2nd FP3, Symbian 8.1a EKA1) bring-up board";
+    mc->init = nokian72_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
+    /* the bootstrap's memory table (ROM +0xD0C): 64 MB at 0x10100000, as the N70's [V] */
+    mc->default_ram_size = 128 * MiB;
+    mc->default_ram_id = "nokian72.sdram";
+}
+
+static const TypeInfo nokian72_type = {
+    .name = MACHINE_TYPE_NAME("nokian72"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokian72_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
+static bool n90_get_fold(Object *obj, Error **errp)
+{
+    return n90_fold_closed;
+}
+
+/* object_class_property_add_bool's plain setter: a visitor-style one here took `value` for a Visitor * and crashed */
+static void n90_set_fold(Object *obj, bool value, Error **errp)
+{
+    n90_fold_closed = value;
+    if (n90_switches_live) {
+        n90_apply_switches();
+    }
+}
+
+static bool n90_get_twisted(Object *obj, Error **errp)
+{
+    return n90_twisted;
+}
+
+/* object_class_property_add_bool's plain setter: a visitor-style one here took `value` for a Visitor * and crashed */
+static void n90_set_twisted(Object *obj, bool value, Error **errp)
+{
+    n90_twisted = value;
+    if (n90_switches_live) {
+        n90_apply_switches();
+    }
+}
+
+static void n90_get_cam_angle(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint8(v, name, &n90_cam_angle, errp);
+}
+
+static void n90_set_cam_angle(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint8_t val;
+
+    if (!visit_type_uint8(v, name, &val, errp)) {
+        return;
+    }
+    if (val != 0 && val != 90 && val != 180) {
+        error_setg(errp, "camera-angle: 0, 90 or 180");
+        return;
+    }
+    n90_cam_angle = val;
+    if (n90_switches_live) {
+        n90_apply_switches();
+    }
+}
+
+static void nokian90_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    object_class_property_add_bool(oc, "fold-closed", n90_get_fold, n90_set_fold);
+    object_class_property_set_description(oc, "fold-closed", "clamshell fold closed (GPIO 61 high)");
+    object_class_property_add_bool(oc, "twisted", n90_get_twisted, n90_set_twisted);
+    object_class_property_set_description(oc, "twisted", "display twisted to landscape (GPIO 42 low)");
+    object_class_property_add(oc, "camera-angle", "uint8", n90_get_cam_angle, n90_set_cam_angle, NULL, NULL);
+    object_class_property_set_description(oc, "camera-angle", "camera hinge angle: 0, 90 or 180 (default 180)");
+    mc->desc = "Nokia N90 (RM-42, BB5 OMAP1710, S60 2nd FP3, Symbian 8.1a EKA1) bring-up board";
+    mc->init = nokian90_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
+    /* the bootstrap's memory table (ROM +0xD04): 64 MB at 0x10100000, as the N70's [V] */
+    mc->default_ram_size = 128 * MiB;
+    mc->default_ram_id = "nokian90.sdram";
+}
+
+static const TypeInfo nokian90_type = {
+    .name = MACHINE_TYPE_NAME("nokian90"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokian90_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void nokia9500_register(void)
 {
+    type_register_static(&nokia9300_type);
+    type_register_static(&nokia9300i_type);
     type_register_static(&nokia9500_type);
     type_register_static(&nokia6630_type);
+    type_register_static(&nokia6680_type);
     type_register_static(&nokian70_type);
+    type_register_static(&nokian72_type);
+    type_register_static(&nokian90_type);
     type_register_static(&nokia7710_type);
 }
 

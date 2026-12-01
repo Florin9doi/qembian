@@ -24,6 +24,7 @@ reply 15 04 67 00 00                                      # N-Gage: BB5: MTC_POW
 reply 15 12 75 00 00                                      # N-Gage: BB5: MTC_SHUTDOWN_SYNC_REQ -> OK
 reply 09 19 1A 2F 24                                      # N-Gage: BB5: SIM_NETWORK_INFO read (service 2F): data not available
 reply 0A 00 01 00 01 00 08 05 00 00 00 00 00                # NET_MODEM_REG_STATUS_GET (NOKIATSY and SIMATKTSY, object 0x56): [10] 00 OK, [11] 1 sub-block: 0x00 (common) of 8 bytes, status 05 = no service, not searching [I layout]. SIMATKTSY 0x501C9FFC finds sub-block 0 unchecked (no sub-blocks: USER 21) and wants sub-block 9 for status < 4; the N-Gage 4-byte sub-block made NOKIATSY overread (USER 21) [V runs]
+reply 1B 00 01 00 01 41 14 00 0F 33 35 30 30 30 30 30 30 30 30 30 30 30 30 36 00     # INFO_SERIAL_NUMBER_READ {41 = IMEI}: the TSY asks it for RMobilePhone::GetPhoneId (etelmm ord 104, IPC 0xBC8), which CamServerCore waits on before it opens the camera (Camera stayed blank) [V run]. [10] 00 OK, [11] 1 sub-block 0x41 of 0x14 bytes: [2] 00, [3] length 0x0F, the IMEI in ASCII from [4], NUL: the N95 modem's layout (syborg_modem_core.c H-imei) [V there]; the string one byte earlier made the TSY fault and the kernel stop (Kern::Fault) [V run]. A dummy Luhn-valid IMEI
 reply 31 19 1A len=12                                     # N-Gage: GPDS_STATUS_RESP: isimsg reads offsets 10, 11, 20, 21 and a tail from 22 [V]; all 0 [I] ("1A 00 00" made phonetsy panic USER 21, q68)
 reply 1C 10 11 00 00                                      # N-Gage: unknown 1C request, OK [I]
 reply 0B 11 12 @06 06 01 06 08 00 00 00 00 00 00              # N-Gage: audio 0B 11 {06 01} = phonetsy GetHandsfreeMode (IPC 0x2733): subtype 06, exactly 1 sub-block, u16 BE at sb+4 (0x000D = handsfree) [V parser 0x5093d2cc]; 0 = not handsfree [I]
@@ -66,3 +67,4 @@ reply 0B 04 05 00 00
 # (1,1) (2,2) (1,3) (1,6) [V Ghidra]; (1,1) chosen [I meaning]
 reply 1C 2D 2E 01 01 00
 # SMS 02 16 {00 00} (NOKIATSY): the 9500's reply `17 00 x13` made CTelServer panic USER 21 here [V run]: left unanswered
+reply 19 0A 0B 01 02 01 0C 01 00 rtc 00 04 04 01 00       # RTC time read (6630, 6680: custom.ldd, object 0x7F, sets the clock from sb 01 read at frame [12], the N70's parse; this NokiaDSY sends no 19 0A): QEMU's -rtc clock as UTC (H-rm84-rtc, docs/research/n70-rtc.md)

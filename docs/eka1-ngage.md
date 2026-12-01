@@ -1,7 +1,10 @@
 # N-Gage QD (EKA1) on the `ngage` board: start here
 
 The original Nokia N-Gage QD firmware (RH-29 V 04.10, Symbian 6.1, EKA1 kernel, Series 60
-1.x) boots unmodified on our own QEMU board `ngage`. This page covers:
+1.x) boots unmodified on our own QEMU board `ngage`, as `-M ngage` (`--model ngage`). The first N-Gage
+(NEM-4 V 4.03, the same kernel generation) is `-M ngagenem4` (`--model ngagenem4`):
+[devices/nokia-ngage-nem4/bring-up.md](devices/nokia-ngage-nem4/bring-up.md). The QD's firmware is extracted into `eka1/output/`
+and `eka1/extracted/`, every later phone's into its own folder (`eka1/nem4/`, `eka1/nhl10/`, ...; [../eka1/README.md](../eka1/README.md)). This page covers:
 - the state of the work;
 - how to run the phone;
 - how the pieces fit;
@@ -12,13 +15,14 @@ The same board also runs the **Nokia 7650** (NHL-2NA, Symbian 6.1) as `-M nokia7
 ([devices/nokia-7650-nhl2/bring-up.md](devices/nokia-7650-nhl2/bring-up.md)) and the **Nokia 6600** (NHL-10, Symbian 7.0s) as `-M nokia6600`: per-phone
 values are an `NgageModel` in `ngage.c`; the tools take `--model nokia6600`. Its notes:
 [devices/nokia-6600-nhl10/bring-up.md](devices/nokia-6600-nhl10/bring-up.md). Run
-`python3 tests/ngage-boot-check.py [--model nokia6600]` after every board change.
+`python3 tests/ngage-boot-check.py [--model ngage|ngagenem4|nokia6600]` after every board change.
 The EKA1 tree also holds boards of their own: the **Nokia 9500 Communicator** (`-M nokia9500`, QEMU's
 OMAP1510: [devices/nokia-9500-ra2/bring-up.md](devices/nokia-9500-ra2/bring-up.md)), the **Nokia 7710** (`-M nokia7710`,
 the same board, S90 Desk: [devices/nokia-7710-rm12/bring-up.md](devices/nokia-7710-rm12/bring-up.md)), the **Sony Ericsson P800**
-(`-M p800`, the P910i's board, UIQ 2.0 home screen: [devices/se-p800/bring-up.md](devices/se-p800/bring-up.md)) and the **Sony Ericsson
+(`-M p800`, the P910i's board, UIQ 2.0 home screen: [devices/se-p800/bring-up.md](devices/se-p800/bring-up.md)), the **Sony Ericsson P900**
+(`-M p900`, the P910i's board, UIQ 2.1 home screen: [devices/se-p900/bring-up.md](devices/se-p900/bring-up.md)) and the **Sony Ericsson
 P910i** (`-M p910i`, a PNX4000 board modelled from the phone's code, UIQ 2.1 home screen:
-[devices/se-p910i/bring-up.md](devices/se-p910i/bring-up.md)). All eight phones (+ the 3230, `-M nokia3230`: [devices/nokia-3230-rm51/bring-up.md](devices/nokia-3230-rm51/bring-up.md), and the 6630, `-M nokia6630`, S60 FP2 on an OMAP1610: [devices/nokia-6630-rm1/bring-up.md](devices/nokia-6630-rm1/bring-up.md), and the N70, `-M nokian70`, S60 FP3 on the 6630's board: [devices/nokia-n70-rm84/bring-up.md](devices/nokia-n70-rm84/bring-up.md), and the 9210 Communicator, `-M nokia9210`, Symbian 6.0 on its own board: [devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md)): `docs/device-matrix.md` 2.2b.
+[devices/se-p910i/bring-up.md](devices/se-p910i/bring-up.md)). All eight phones (+ the 3230, `-M nokia3230`: [devices/nokia-3230-rm51/bring-up.md](devices/nokia-3230-rm51/bring-up.md), the 7610 and 6670, `-M nokia7610` / `nokia6670`: [devices/nokia-7610-rh51/bring-up.md](devices/nokia-7610-rh51/bring-up.md), the 6260, `-M nokia6260`: [devices/nokia-6260-rm25/bring-up.md](devices/nokia-6260-rm25/bring-up.md), and the 6630, `-M nokia6630`, S60 FP2 on an OMAP1610: [devices/nokia-6630-rm1/bring-up.md](devices/nokia-6630-rm1/bring-up.md), and the N70, `-M nokian70`, S60 FP3 on the 6630's board: [devices/nokia-n70-rm84/bring-up.md](devices/nokia-n70-rm84/bring-up.md) (its relinked sibling the N72, `-M nokian72`: [devices/nokia-n72-rm180/bring-up.md](devices/nokia-n72-rm180/bring-up.md)), and the 9210 Communicator, `-M nokia9210`, Symbian 6.0 on its own board: [devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md)): `docs/device-matrix.md` 2.2b.
 
 Related documents:
 
@@ -71,6 +75,8 @@ blank or white for a long time. **That is not a hang.** It happens once: the pho
 |---|---|---|---|
 | N-Gage QD | ~40 s to the logo, ~95 s to the UI | ~7 s | EStart formats C: |
 | Nokia 6600 | ~60 s format, then the time query | ~20 s | EStart formats C: |
+| Nokia 7610 / 6670 | **~3 min** white screen, then the time query | ~30 s to the time query | as the 3230 |
+| Nokia 6260 | **~155 s** white screen, then the time query | not timed | as the 3230 |
 | Nokia 3230 | **~150 s** white screen, then the NOKIA splash | ~30 s to the time query | C: is formatted **twice**: EStart, then the restore-factory-settings script (`FORMAT C:` in RfsServer), ~0.7 s per 64 KB sector |
 | Nokia 6630 | **~3.5 min** logo / white screen, then the home-city list | (a kept NAND: open, stall 26) | mednand formats the NAND's user area (C:) |
 | Nokia N70 | **~3.5 min** NOKIA logo (C: formatted), then the city list; ~5 min to the home screen | (a kept NAND: not checked yet) | as the 6630 |
@@ -115,6 +121,37 @@ python3 eka1/tools/ngage_phone.py            # --phone NAME, --fresh, --scale 3,
 
   The buttons under the screen do the same.
 
+## Infrared (Nokia 6600)
+
+How to use it, step by step: [devices/nokia-6600-nhl10/infrared.md](devices/nokia-6600-nhl10/infrared.md).
+
+The 6600's IrDA UART is QEMU's 2nd serial port (`ngage_sir.c`, hack H-nhl10-sir, evidence
+[research/6600-irda.md](research/6600-irda.md)). The phone's IrDA stack frames everything itself, so the port carries the
+raw SIR byte stream, and two emulated phones joined by one link beam to each other:
+
+```sh
+python3 eka1/tools/ngage_phone.py --model nokia6600 --phone ir-1 --irda a
+python3 eka1/tools/ngage_phone.py --model nokia6600 --phone ir-2 --irda b
+```
+
+`a` and `b` are the two ends of a local UDP link (ports 7470/7471). On one phone: Menu, Connect., Infrared (it
+listens for about two minutes). On the other: an item's Options, Send, Via infrared (e.g. a Calendar entry; the
+Gallery has no files on a fresh phone). The item arrives in the receiver's Messaging Inbox as "Infrared device".
+The IR link is UDP: `a`, `b` or `udp:HOST:PORT@[LHOST]:LPORT` is the board's own non-blocking socket
+(`-M ...,irda=`, `ngage_irlink.c`), and `ngage_sess.py start --irda` takes the same values. An empty LHOST is the loopback
+(127.0.0.1; give `0.0.0.0` or an address to beam between machines), and the board drops datagrams from any host but
+HOST. (It replaced QEMU's udp
+chardev, which froze the whole phone once its peer exited.) Fallback, not the usual path: a `tcp:...` value or a host
+serial port such as `/dev/ttyUSB0` (a real IR dongle; its baud follows the phone's) goes on the 2nd serial port. Without
+`--irda`, a session writes what the phone transmits to `serial2`.
+The 6260 beams the same way (`--model nokia6260`); the 7650, 3650/3660 and 3230 have the port on, not tried yet (`NgageModel.irda`).
+The **9210** (`--model nokia9210`, its own UART: `nokia9210_ir.h`) beams to and from `ngage_irsend.py`: Menu, Tools,
+Receive via infrared / an entry's File, Send, Via infrared ([devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md) "IrDA").
+The **9500** (`--model nokia9500`, OMAP UART3 in SIR mode: `nokia9500_ir.h`) beams to and from `ngage_irsend.py` too:
+Chr + Right turns infrared on; send from a Calendar entry's File, Send, Via infrared
+([devices/nokia-9500-ra2/bring-up.md](devices/nokia-9500-ra2/bring-up.md) "IrDA"). UDP links only on this board.
+The link code (the UDP socket) is shared: `ngage_irlink.c`.
+
 ## How it fits together
 
 | Piece | Where | Notes |
@@ -123,7 +160,7 @@ python3 eka1/tools/ngage_phone.py            # --phone NAME, --fresh, --scale 3,
 | NOS stand-in | `src/qemu-ngage/nos-standin/nos_standin.S` | copied over the NOS entry; registers the variant interfaces as trap objects; each call goes to the board's NOS device (0x0C1F0000); also the RTC hand-over and the ISI delivery DFC |
 | ISI / PhoNet | `src/qemu-ngage/hw/arm/ngage_isi.c` | decodes NOSDRIVER sends; answers from `src/qemu-ngage/isi-replies.txt` (`reply RES REQ RESP BYTES`, `len=`, `echo`, `ind UNIT OBJ ...`) |
 | Keypad | `src/qemu-ngage/hw/arm/ngage_keys.c` | the matrix ekeyb scans; QEMU input → matrix |
-| Machine options | `-M ngage,ppm=DIR,isi=FILE,flash=FILE` | |
+| Machine options | `-M ngage,ppm=DIR,isi=FILE,flash=FILE,mmc=FILE,irda=udp:HOST:PORT@[LHOST]:LPORT` | `irda=`: the IR link on the board's own UDP socket (models with IrDA; also `-M nokia9210`, `-M nokia9500`) |
 
 Environment knobs (experiments):
 
@@ -133,6 +170,7 @@ Environment knobs (experiments):
 | `NGAGE_STARTCODE=N` | start-up code (default 1 = normal, -1 = off; Q51) |
 | `NGAGE_ITEM12=N` | NOS product data item 12, the SW start-up reason (Q44) |
 | `NGAGE_POWERON=N` | UEM power-on reason register (Q51) |
+| `NGAGE_RTC=...` | QEMU `-rtc` value the launchers pass (default `base=localtime`): the phones' clock (H-uem-rtc; the N70, N72 and N90 get it as UTC over ISI, H-rm84-rtc), e.g. `base=2005-06-15T15:20:00` |
 
 ## Debugging
 

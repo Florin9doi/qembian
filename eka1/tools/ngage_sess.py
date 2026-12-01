@@ -17,7 +17,8 @@ machine, without another boot.
 Catch names: fatal = the kernel fatal-fault routine (0x5031e340), pabt / dabt / undef = the
 exception vectors (VA 0x0c / 0x10 / 0x04, +0xffff0000 on a high-vector kernel), panic = RThread::Panic
 (models that know it). Any VA also works; VA=w:LABEL is a write watchpoint on that word. Session files are in
-build/ngage/sess-NAME/ (qemu.log, serial/serial2/serial3 = UART1..3, crash-N/). Offline: `ngage_sess.py dumpx DIR VA [N]`
+build/ngage/sess-NAME/ (qemu.log, serial/serial2/serial3 = UART1..3, crash-N/; --irda SPEC links the
+IrDA port of the 6600 / 9210 / 9500 ... over UDP instead). Offline: `ngage_sess.py dumpx DIR VA [N]`
 reads a crash dump's RAM through its page tables, with no machine running.
 """
 import argparse, json, os, re, pathlib, select, signal, socket, struct, subprocess, sys, time
@@ -36,6 +37,13 @@ REGNAMES = ['r%d' % i for i in range(13)] + ['sp', 'lr', 'pc']
 
 def sdir(name):
     return ROOT / 'build/ngage' / ('sess-' + name)
+
+
+def qemu_failure(d):
+    """The message for a QEMU that exited before its gdb stub answered: QEMU's own words (qemu.out)."""
+    out = (d / 'qemu.out').read_text(errors='replace').strip() if (d / 'qemu.out').exists() else ''
+    errs = [l for l in out.splitlines() if 'info:' not in l] or out.splitlines()
+    return 'QEMU did not start: ' + ('\n'.join(errs[-5:]) or '(no output)')
 
 
 # ---- gdb remote protocol (just what we need) ----
@@ -102,6 +110,10 @@ class Rsp:
         return out
 
 
+# The two ends of a local IR link between two phones: each sends to the other's port (docs/eka1-ngage.md "Infrared").
+IRDA_ENDS = {'a': 'udp:127.0.0.1:7471@127.0.0.1:7470', 'b': 'udp:127.0.0.1:7470@127.0.0.1:7471'}
+
+
 # ---- daemon ----
 class Daemon:
     def __init__(self, a):
@@ -124,9 +136,15 @@ class Daemon:
         mach = nr.M['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
             + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.nos == 'real' and a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
-        cmd = [str(nr.QEMU), '-M', mach, '-bios', a.rom, '-display', 'none',
+        # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
+        irda_udp = a.irda.startswith('udp:')
+        if irda_udp:
+            mach += ',irda=%s' % a.irda
+        cmd = [str(nr.QEMU), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none',
+
                '-serial', 'file:%s' % (d / 'serial'),
-               '-serial', 'file:%s' % (d / 'serial2'), '-serial', 'file:%s' % (d / 'serial3'),
+               '-serial', (a.irda if a.irda and not irda_udp else 'file:%s' % (d / 'serial2')),
+               '-serial', 'file:%s' % (d / 'serial3'),
                '-monitor', 'unix:%s,server,nowait' % (d / 'mon'),
                '-qmp', 'unix:%s,server,nowait' % (d / 'qmp'),
                '-d', a.debug, '-D', str(d / 'qemu.log'), '-gdb', 'tcp:127.0.0.1:%d' % port, '-S'] \
@@ -134,10 +152,14 @@ class Daemon:
         self.q = subprocess.Popen(cmd, stdout=open(d / 'qemu.out', 'w'), stderr=subprocess.STDOUT)
         (d / 'qemu.pid').write_text(str(self.q.pid))
         for _ in range(100):
+            if self.q.poll() is not None:       # QEMU refused the machine (bad option, missing image)
+                break
             try:
                 self.rsp = Rsp(port); break
             except OSError:
                 time.sleep(0.1)
+        if not hasattr(self, 'rsp'):
+            sys.exit(qemu_failure(d))
         self.rsp.cmd('?')
         for c in filter(None, a.catch.split(',')):
             c, _, cond = c.partition('?')           # VA[=LABEL][?EXPR]: stop only if EXPR holds
@@ -434,7 +456,7 @@ def main():
     ap.add_argument('--debug', default='unimp,guest_errors')
     ap.add_argument('--dfilter', default='', help="QEMU -dfilter (e.g. '0x0..0xfffff,0x50014f00+0x200' with --debug exec,nochain)")
     ap.add_argument('--model', default=os.environ.get('NGAGE_MODEL', 'ngage'), choices=sorted(nr.MODELS),
-                    help='the phone (default ngage = N-Gage QD; nokia6600); start only, later '
+                    help='the phone (default ngage = N-Gage QD; ngagenem4 = N-Gage (NEM-4); nokia6600); start only, later '
                          'commands read it from the session')
     ap.add_argument('--rom', help="default: the model's ROM.bin")
     ap.add_argument('--ppm', help="default: the model's PPM segments")
@@ -446,6 +468,9 @@ def main():
                     '(default: the test card; H-nos-sim)')
     ap.add_argument('--mmc', default='', help='memory card image (E:), eka1/tools/ngage_card.py; default none')
     ap.add_argument('--isi', help='ISI reply table (Q50); "" = none; default: the model\'s')
+    ap.add_argument('--irda', default='', help='the IR link instead of the serial2 file: "a" or "b" = the two ends of a local UDP link '
+                    '(one phone each), or udp:HOST:PORT@[LHOST]:LPORT; fallback: tcp:... or a host tty on the 2nd '
+                    'serial port (docs/eka1-ngage.md "Infrared")')
     a = ap.parse_args()
     d = sdir(a.session)
     if a.op != 'start' and (d / 'model').exists():
@@ -463,6 +488,7 @@ def main():
     a.isi = (str(m['isi']) if m['isi'].exists() else '') if a.isi is None else a.isi
     if a.dsp is None:
         a.dsp = str(m['dsp']) if m.get('dsp') and m['dsp'].exists() else ''
+    a.irda = IRDA_ENDS.get(a.irda, a.irda)
     if a.op == '_daemon':
         dm = Daemon(a)
         try:
@@ -487,14 +513,14 @@ def main():
         args = [sys.executable, __file__, '-s', a.session, '_daemon', '--model', a.model, '--catch', a.catch,
                 '--debug', a.debug, '--dfilter', a.dfilter, '--rom', a.rom, '--ppm', a.ppm, '--isi', a.isi,
                 '--flash', os.path.abspath(a.flash) if a.flash else '',
-                '--mmc', os.path.abspath(a.mmc) if a.mmc else '', '--nos', a.nos, '--dsp', a.dsp, '--sim', a.sim]
-        subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=open(d / 'daemon.out', 'w'), stderr=subprocess.STDOUT)
+                '--mmc', os.path.abspath(a.mmc) if a.mmc else '', '--irda', a.irda, '--nos', a.nos, '--dsp', a.dsp, '--sim', a.sim]
+        dproc = subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=open(d / 'daemon.out', 'w'), stderr=subprocess.STDOUT)
         for _ in range(100):
-            if (d / 'ctl').exists():
+            if (d / 'ctl').exists() or dproc.poll() is not None:
                 break
             time.sleep(0.1)
-        else:
+        if not (d / 'ctl').exists():
             sys.exit('session did not start:\n' + (d / 'daemon.out').read_text()[-1500:])
         show(call(a.session, {'op': 'status'}))
         return

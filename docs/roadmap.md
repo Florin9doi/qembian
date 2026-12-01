@@ -225,6 +225,12 @@ nokia9500`. Open: finish the wizard (F9 = command button 1 = OK, untested), Desk
 unconfirmed and a cover-UI freeze after some of them / Select->Save ("Contacts not ready"), no flash
 persistence (the wizard returns every boot), isolation checks not re-run after 0015-0017 (OMAP only).
 
+2026-11-29: the wizard completes (F9) and the Desk runs; **IrDA beams both ways** with `ngage_irsend.py` (OMAP
+UART3 in SIR mode, H-ra2-ir, QEMU patch 0030; docs/devices/nokia-9500-ra2/bring-up.md "IrDA"). Open: a fresh
+flash is needed for each boot (owner, 2026-11-29); the wizard sometimes hangs on "My contact card" / "Time and
+date" (seen 3 times in 9 fresh boots, keys reach the matrix, the CPU idles; not investigated); phone-to-phone IR
+not tried.
+
 ### Original plan (owner, 2026-11-18)
 
 Firmware RA-002 v.06.27 (extracted to eka1/ra2_rom/, git-ignored). Two displays (cover and
@@ -238,6 +244,10 @@ OMAP1510 [I]. Flash format: Phoenix A2 with 0x28 records; the core is one raw-de
 
 Same list as the 6600 below (ISI after idle, starting with the self-test `59 02`; menu and apps; time asked
 every boot; first-boot hint; camera, IrDA, Bluetooth, sound). docs/devices/nokia-7650-nhl2/bring-up.md.
+Camera done with a test pattern (2026-11-26, docs/devices/nokia-7650-nhl2/camera.md); the host camera as a source is next if wanted.
+Camera also on the 6260, 7610 and 6670 (2026-11-26, same document); the 3230's camera module (a command port) is open.
+Camera on the 6630 (2026-11-27, OMAP1610 board: same document, "Nokia 6630"); the 6680 with the same model (photos only,
+"Nokia 6680"); the N70's own sensor (photos, 2026-11-28, "Nokia N70"). N90: frames reach the driver, the viewfinder stays blank (video set-up, likely the DSP; "Nokia N90").
 
 ## Nokia 6600 (NHL-10, EKA1): boots, not really working yet (owner, 2026-11-18)
 
@@ -246,9 +256,12 @@ verdict is "it does boot but that's mostly it". Parked for the 7650; to make it 
 1. Answer the unanswered ISI requests after idle (TSY 5A 00, SIM 09 09/29/23, SMS 02 1E/16, DSY 0B 11 {01 00})
    and give the phone a network state (MTC/NET replies), as the N-Gage table does.
 2. The menu and the main apps (Phone, Messaging, Camera, Gallery), each until it opens without a stall.
-3. Time and date: no longer asked on a restart (H-nhl10-rtc); the clock still starts at rtc.dll's default date.
+3. Time and date: no longer asked on a restart (H-nhl10-rtc); every boot comes up on the host's local time (H-uem-rtc,
+   2026-11-26).
 4. A first-boot hint in the phone window: the screen is white for ~60 s while C: is formatted.
-5. Memory card (mmc.pdd, new driver), power key (UEM), sound, camera, IrDA, Bluetooth.
+5. Memory card (mmc.pdd, new driver), power key (UEM), sound, Bluetooth. Camera done (7da861e). IrDA done
+   (2026-11-26): two phones beam to each other (docs/eka1-ngage.md "Infrared"); the 6260 beams too (2026-11-26,
+   H-ngage-timer-zero); the 7650, 3650/3660 and 3230 have it on, not tried; the N-Gage QD's is off. Contacts: blank list, one "PLAT 3" kernel fault (bring-up page).
 6. Fixed 2026-11-18: the restart hang (owner: hangs on the home screen when not --fresh). Phone.app was killed by
    the view server (ViewSrv 11) while blocked in GetALSLine (SIM 09 29, unanswered); not a regression (8be36d8
    does the same). Replies 09 29 / 09 23 and H-nhl10-rtc (no time query on restart). Details:

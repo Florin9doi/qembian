@@ -217,6 +217,12 @@ no kernel change. Record/replay (3) is still open.
 - **An OSE request decoder:** a tool that takes a signal number and prints its swbp.dll stub, the awaited reply
   signals and the decoder's reads (done by hand with grep over a listing, see docs/devices/se-p910i/how-it-was-done.md
   s. 3), and a `p910i-gsm:` log reader that lists UNANSWERED requests per run.
+- **EKA1 ROM disassembler without a cross toolchain:** `docs/eka1-ngage.md` "Reading the firmware" names an ARM
+  objdump under `~/gcc-builds` that is not on every machine. What worked (2026-11-26, the 7650 camera): wrap ROM.bin
+  in a one-section ARM ELF at 0x50000000 (40 lines of Python) and use `gdb-multiarch -batch -ex 'x/Ni VA'`; plus
+  an import-stub resolver (ARM `ldr ip,[pc]; ldr pc,[ip]` and Thumb `push {r6}; ldr r6,[pc,#8]` stubs -> module and
+  ordinal through each module's export table) and a DLL-reference lister. *Half an hour rebuilt by hand.* Cost:
+  small (`eka1/tools/rom_dis.py`). The Ghidra scripts now find the snap install themselves (`tools/ghidra/*.sh`).
 - **Leave finder:** a one-shot "who left with code N" (the CPU-state trace on User::Leave's first block, filtered
   and symbolised) instead of grepping qemu.log by hand.
 
@@ -259,3 +265,30 @@ no kernel change. Record/replay (3) is still open.
   imported by nobody, but its C1/C2 alias 52 is (home screen KERN-EXEC 3). Wanted: `tools/e32patch.py` (apply a
   patch list to a ROFS module) and `tools/deadspace.py MODULE` (exports/aliases no ROM module imports, not
   referenced by words or branches, relocation-free, aligned).
+
+## From the 6630 camera (2026-11-27)
+- **A DMA register trace for qemu-ngage:** the camera's channel set-up (CSDP/CCR/addresses/counts) was found by
+  adding a `qemu_log_mask` to the build tree's `hw/dma/omap_dma.c` for one run. A `-d trace:omap_dma*`-style switch
+  (or a `--debug dma` in ngage_sess.py) would make it one flag.
+- **ngage_sess.py `stack` on a thread name with brackets / a library name** fails silently or times out; listing
+  which container a name is in (thread, chunk, library) would have saved a detour (CAESTILLCONVERTER is a DLL).
+- **Conditional breakpoints** (`VA=LABEL?EXPR`) stopped on the first hit regardless of EXPR here too (P910i note above).
+- **The ARM objdump** is at `build/toolchains/arm-2009q3/bin/arm-none-symbianelf-objdump` on this machine (the doc's
+  `~/gcc-builds` path does not exist); `nokia6630` now has a `panic` catch (RThread::Panic 0x500ce040).
+
+## From the 9500 IrDA (2026-11-29)
+
+- **A wizard runner for fresh 9500 boots:** every test needs a fresh flash and the start-up wizard (lid open, F9 x5
+  with ~12 s between presses; faster presses were lost or hung the wizard). A `ngage_sess.py` recipe op ("keys
+  F9:12s x5, then shot") or `ngage_phone.py --setup` would save ~3 minutes per run.
+- **Catches that tell user faults from kernel faults:** `dabt` froze the phone on an ordinary user-thread fault
+  (MMFControllerProxyServer KERN-EXEC 3 when an IR item arrived). A `dabt-kernel` variant (mode/address filter)
+  would leave user faults to the kernel, as on the phone.
+- **The crash summary needs no ROM manifest:** it died on the 9500 (no `output/rom/manifest.json`), so the first
+  data abort left no registers. Fixed (`rom_namer` returns no names); a 9500 module list would give names.
+- **pkill -f in a tool command** matched its own shell and killed it; use the PIDs (`pgrep -f ...` then `kill`).
+- **EKA1 sessions, from the 9300 Startup hunt (2026-11-29):** `ngage_sess.py stack` printed no frames on the 9300 (the
+  saved SP sits in the run-address window; a manual scan of the home address worked); `x` takes a decimal count only;
+  no memory-write op (forcing a branch flag needed a whole new boot); logging catches on hot kernel paths
+  (`DTimer::After`, the tick one-shot) from boot stalled the start-up, so add them later with `break` or use
+  `?r2==N` conditions; no delta-queue walker (the frozen tick queue was found by walking links by hand).

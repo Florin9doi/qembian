@@ -1,0 +1,137 @@
+diff -ru a/hw/dma/omap_dma.c b/hw/dma/omap_dma.c
+--- a/hw/dma/omap_dma.c	2026-11-28 23:58:06.759584976 +0200
++++ b/hw/dma/omap_dma.c	2026-11-29 01:39:10.170268884 +0200
+@@ -116,8 +116,16 @@
+     int chans;
+     struct omap_dma_channel_s ch[32];
+     struct omap_dma_lcd_channel_s lcd_ch;
++    uint64_t cpc_last;      /* qembian: request lines whose channels keep CPC per element (omap_dma_cpc_last) */
++    unsigned cpc_logged;    /* qembian: enable log lines for those channels, bounded */
+ };
+ 
++/* qembian: CPC of channels synchronised to these requests follows each element (see omap_dma_cpc_last) */
++static inline bool omap_dma_cpc_elem(struct omap_dma_s *s, struct omap_dma_channel_s *ch)
++{
++    return ch->sync > 0 && ch->sync < 64 && ((s->cpc_last >> ch->sync) & 1);
++}
++
+ /* Interrupts */
+ #define TIMEOUT_INTR    (1 << 0)
+ #define EVENT_DROP_INTR (1 << 1)
+@@ -272,7 +280,9 @@
+                 struct omap_dma_channel_s *ch)
+ {
+     /* Update cpc */
+-    ch->cpc = ch->active_set.dest & 0xffff;
++    if (!omap_dma_cpc_elem(s, ch)) {
++        ch->cpc = ch->active_set.dest & 0xffff;
++    }
+ 
+     if (ch->pending_request && !ch->waiting_end_prog && ch->enable) {
+         /* Don't deactivate the channel */
+@@ -299,6 +309,12 @@
+         ch->enable = 1;
+         ch->waiting_end_prog = 0;
+         omap_dma_channel_load(ch);
++        if (omap_dma_cpc_elem(s, ch) && s->cpc_logged < 200) {
++            s->cpc_logged++;            /* qembian: where a CPC-per-element channel writes (patch 0031) */
++            qemu_log_mask(LOG_UNIMP, "omap-dma: sync %d enabled: dest %08x, %u elements, cpc %04x\n",
++                          ch->sync, (unsigned)ch->active_set.dest, (unsigned)ch->active_set.elements,
++                          ch->cpc);
++        }
+         /* TODO: theoretically if ch->sync && ch->prefetch &&
+          * !s->dma->drqbmp[ch->sync], we should also activate and fetch
+          * from source and then stall until signalled.  */
+@@ -331,6 +347,13 @@
+     }
+ }
+ 
++void omap_dma_cpc_last(struct soc_dma_s *dma, int sync)
++{
++    struct omap_dma_s *s = dma->opaque;
++
++    s->cpc_last |= (sync > 0 && sync < 64) ? 1ULL << sync : 0;     /* request lines are 6-bit */
++}
++
+ int omap_dma_sync_state(struct soc_dma_s *dma, int sync)
+ {
+     struct omap_dma_s *s = dma->opaque;
+@@ -376,7 +399,11 @@
+     struct omap_dma_channel_s *ch = dma->opaque;
+     struct omap_dma_reg_set_s *a = &ch->active_set;
+     int bytes = dma->bytes;
++    bool cpc_elem = omap_dma_cpc_elem(dma->dma->opaque, ch);
+ 
++    if (!bytes) {
++        return;                 /* qembian: nothing to move (see omap_dma_transfer_setup) */
++    }
+     do {
+         /* Transfer a single element */
+         /* FIXME: check the endianness */
+@@ -387,6 +414,9 @@
+ 
+         if (!ch->transparent_copy || *(uint32_t *) value != ch->color)
+             physical_memory_write(a->dest, value, ch->data_type);
++        if (cpc_elem) {
++            ch->cpc = a->dest & 0xffff;     /* qembian: the last element's address */
++        }
+ 
+         a->src += a->elem_delta[0];
+         a->dest += a->elem_delta[1];
+@@ -406,7 +436,9 @@
+              * the Nokia 9500's XbusDma RX poller (0x500B4D78) took that for a partial frame and
+              * disabled its fresh receive (XBUSProtocol fault 0x1000D).
+              */
+-            ch->cpc = a->dest & 0xffff;
++            if (!cpc_elem) {
++                ch->cpc = a->dest & 0xffff;
++            }
+         }
+     } while ((bytes -= ch->data_type));
+ }
+@@ -433,6 +465,19 @@
+ 
+     a = &ch->active_set;
+ 
++    /*
++     * qembian (patch 0031, opt-in channels): a synchronised channel whose request has dropped transfers
++     * nothing. soc_dma runs setup and then always one element: when the element before had emptied the
++     * device's FIFO (the request fell during it), that extra element read the empty FIFO, one byte too many
++     * (the Nokia 9500's IrDA RX DMA stored frame + 1 byte; a 2052-byte frame then exceeded Euart3.pdd's
++     * 0x802 limit and was delivered empty: regression dma_extra_element_after_drq_drop).
++     */
++    if (omap_dma_cpc_elem(s, ch) && !(s->dma->drqbmp & (1ULL << ch->sync))) {
++        dma->bytes = 0;
++        omap_dma_deactivate_channel(s, ch);
++        return;
++    }
++
+     src_p = &s->mpu->port[ch->port[0]];
+     dest_p = &s->mpu->port[ch->port[1]];
+     if ((!ch->constant_fill && !src_p->addr_valid(s->mpu, a->src)) ||
+@@ -594,7 +639,7 @@
+         a->dest += (uint64_t)min_elems * a->elem_delta[1] + frames * a->frame_delta[1];
+ 
+         /* qembian: synchronised channels too (see omap_dma_transfer_generic) */
+-        if (frames) {
++        if (frames && !omap_dma_cpc_elem(s, ch)) {
+             ch->cpc = a->dest & 0xffff;
+         }
+     }
+diff -ru a/include/hw/arm/omap.h b/include/hw/arm/omap.h
+--- a/include/hw/arm/omap.h	2026-11-28 23:58:06.760584980 +0200
++++ b/include/hw/arm/omap.h	2026-11-29 01:39:30.574361120 +0200
+@@ -179,6 +179,13 @@
+  * enabled, bit 1 active, bit 2 a request pending, bit 3 the request line high (drqbmp).
+  */
+ int omap_dma_sync_state(struct soc_dma_s *dma, int sync);
++/*
++ * qembian: channels synchronised to request `sync` keep CPC (+0x18) as the address of the last element
++ * written, after every element, as the Nokia 9500's Euart3.pdd reads it ((CPC & 0xFFF) + 1 = bytes the RX DMA
++ * stored), and transfer no element once the request has dropped (QEMU moved one more, reading the device's
++ * empty FIFO). Opt-in per request: the XBUS link's poller works with the per-frame CPC of patch 0010.
++ */
++void omap_dma_cpc_last(struct soc_dma_s *dma, int sync);
+ struct soc_dma_s *omap_dma_init(hwaddr base, qemu_irq *irqs,
+                                 MemoryRegion *sysmem,
+                                 qemu_irq lcd_irq,

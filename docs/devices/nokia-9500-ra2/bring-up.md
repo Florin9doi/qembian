@@ -146,6 +146,27 @@ watchpoint is `VA=w:LABEL`, an address-filtered instruction trace `--debug exec,
 Displays: Cuilcd.ldd / Cuilcdpdd.pdd (cover; touches 0xFFFB0000/0800/9800 and GPIO 0xFFFCE000 [V literals]),
 strings "Cover LCD", CoverUI apps and "EFlip" (the cover state); the inner panel's driver is not identified yet.
 
+## IrDA (2026-11-29)
+
+**Beams both ways** with `eka1/tools/ngage_irsend.py` [V run]. Euart3.pdd (COMM::3) drives OMAP UART3 in hardware
+SIR mode with frames by DMA (`nokia9500_ir.h`, H-ra2-ir; evidence and corrections
+[../../research/ra2-irda.md](../../research/ra2-irda.md)). The link is UDP (`--irda a|b|udp:...`, `ngage_irlink.c`):
+
+    python3 eka1/tools/ngage_phone.py --model nokia9500 --phone NAME --fresh --irda a
+    # a fresh phone each time: open the lid, go through the start-up wizard (F9 = OK)
+    # infrared on: Chr + Right ("Infrared activated")
+    # receive, on the host:
+    python3 eka1/tools/ngage_irsend.py FILE...       # lands in Messaging's Inbox as "Infrared"
+    # send: Calendar (F7), Edit day (F9), type a description, Done (F12), Menu, File, Send, Via infrared;
+    # on the host first:
+    python3 eka1/tools/ngage_irsend.py --out DIR     # gets cal.vcs
+
+Files of any size go through (8 KB tried: four 2048-byte frames). The phone is the IrLAP primary when it sends and the secondary when it receives; both switch 9600 -> 115200
+after UA. Receiving an item kills MMFControllerProxyServer ("Program closed", KERN-EXEC 3: a NULL load at
+0x507D95C8 while it plays the message tone with no audio backend); the item is in the Inbox and the phone goes on,
+but a debug session's `dabt` catch freezes the machine there (`ngage_sess.py del dabt`, `cont`).
+Tests: `tests/nokia9500_ir_test.c`, `tests/nokia9500_board_test.py` Ra2Irda.
+
 ## Hacks and unfinished work (state of 2026-11-18, commit 320ed9e and after)
 
 ### Hacks on the board (details and the real implementation in docs/hacks.md)
@@ -158,13 +179,14 @@ strings "Cover LCD", CoverUI apps and "EFlip" (the cover state); the inner panel
 | H-ra2-kbc | the QWERTY keyboard controller (I2C 0x56) as a byte FIFO; other controller events (0xF0-0xF3) and writes from EKeyb not modelled |
 | H-ra2-aic23 | the TLV320AIC23 codec on I2C 0x1A: registers kept, **no audio** |
 | H-ra2-dsp-boot | the C55x DSP is not emulated: the boot-word poll in Ehwaomap.pdd is patched out |
+| H-ra2-ir | OMAP UART3's IrDA (SIR) block: a model of what Euart3.pdd reads; the end of a TX frame is its echo (IIR bit 2); UDP link only |
 | H-ra2-bal | Bal.dll node/stream/message/power exports return success without a DSP; DeviceManagementServer: "ready" guard and no open retry; Dasfgwc commands accepted without a DSP reply. **No sound** anywhere (key clicks, tones, ring) |
 
 QEMU OMAP1 model fixes (not hacks; patches 0003-0017 in patches/qemu-ngage/): 0009 DMA channel state for
 diagnostics, 0010 DMA CPC per frame, 0011 DMA interrupts masked by CICR, 0012 Microwire IRQs/DRQ (+ write log),
 0013 LCD 16 bpp palette and palette-loaded interrupt once per palette [I: real LP clearing not modelled],
 0014 McBSP SPI clock-stop mode, 0015 I2C register log (bring-up aid, can go), 0016 I2C IV keeps RRDY/XRDY,
-0017 `omap_mpuio_key` (+ log line).
+0017 `omap_mpuio_key` (+ log line), 0030 DMA CPC per element for UART3 RX (IrDA).
 
 ### ISI replies that are guesses [I]
 
@@ -184,7 +206,7 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
   (2,1) (3,1) (4,1)) unconfirmed; the cover UI stopped reacting after some scroll presses and after
   Select -> Save ("Contacts not ready": the SIM phonebook path is not answered).
 - No persistence (see H-ra2-doc), no RTC model check (clock shows 10:14 at boot), no network/calls/SMS,
-  no audio, no camera, no MMC, no Bluetooth/WLAN/USB/IrDA.
+  no audio, no camera, no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
 - The start-up logo appears only on the inner display; whether the real phone shows one on the cover
   is not known.
 - The 0x1C 2D request of object 0x65 carries what looks like stale DSP-plug-in text; owner unknown.
@@ -193,3 +215,23 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
 - Tools: `ngage_sess.py stack` cannot resolve threads whose process owner reads as 0 (the cover UI
   threads in CuiAppLauncher); monitor `xp` returns zeros for 16-bit OMAP registers (DMA, Microwire),
   hence the logs in patches 0009/0012/0015/0017.
+
+## Nokia 9300 (RAE-6): second boot, Startup and the network-time request (2026-11-29)
+
+Owner's report: on a fresh 9300 the route lid → OK (language) → Desk → Media → Images opens Images; on
+the second boot (same `flash=` file) "Language selection" came back and Images said "System: Unable to
+find the specified object". C: itself was fine (`fsck.fat` clean); `Shortcuts.dat` went from 35707 to
+4459 bytes when Desk rebuilt it after the second language pick.
+
+| Step | Found | Answer |
+|---|---|---|
+| 1 | Startup (Startup.app, Thumb at 0x50F60644) runs a step machine (state word +0x298, CIdle steps, jump table 0x50F61514). State 1 (0x50F615C4) calls 0x50F61C6C → 0x50F61D1C: SysUtil 0x5009B3C1 → SpeDeClient 0x500B2531 reads product-profile item **0x19** (`1B 02 {00 01 47 08 00 01 19 00 ..}`, obj 0x66), parses it as a number and compares it with `User::Language()`; different → "Language selection" [V]. The wizard writes 19 = 01 with `1B 04`; the table only echoed, so the read gave 00 every boot [V] | `reply 1B 02 03 d2=47 d3=08 d6=19 .. 19 01 ..` (new `dN=XX` match in ngage_isi.c) |
+| 2 | With 01, Startup stopped on the splash. State 4 (0x50F61702) ends in 0x50F61314: DSClient connect, subsession 0x65, **fn 304** (`SendReceive(0x130, TPckg<TInt>)`), synchronous [V]. DosServer → Nokia.dsy → Custom.ldd request 3 → `19 0A {00 00}` trans 0x98, never answered [V by catches at 0x50F6136C / 0x50F61374]. The old flow hung in the same place behind the empty "Startup" screen; pressing Desk hid it | handler 0x500ABE8C (Custom.ldd 0x500A9EC0, ARM): msg **0B**; data[0] 01 and data[16] 01/03 → the client gets 1 ("network time available"), else 0; frame bytes 16..22 = year (BE), month, day, h, m, s, set as the time when valid; another msg id → KErrGeneral [V] |
+| 3 | Value 0: Startup asks "Time and date" on every boot, then state 5 arms a 2 s CTimer, its RunL (0x50F606E0 → 0x50F61E70) exits Startup and Desk comes up [V]. Value 1: state 5 arms 45 s (0x2AEA540) instead [V] | |
+| 4 | Value 1 with a valid date (the `rtc` token): the 45 s timer never fired, and no `RTimer::After` in the system did. The tick queue (head 0x80404AE8) kept its first link (a DTimer at 0x80490868) at delta 3 for minutes while the OS timer ticked (TVR 0x1FF, autoreload) [V]. Without the clock change (invalid month) the timer fired, Startup exited, Desk came up [V] | month 00 in the reply (H-ra2-nitz) |
+
+Why setting the clock freezes the tick queue is open: Custom.ldd's handler computes the difference to the current
+time (0x500AC074..) and either shifts by `seconds << 6` ticks (|d| < 15 s, 0x500ACE60) or sets the time
+(0x500ACE6C) [V calls, I meaning]. Our `rtc` gives UTC while the board clock runs on host local time, so the second
+path ran. The same freeze may follow any large clock change (Clock app, sync) on the RA-2 boards [I, untested].
+Tests: `tests/ngage_isi_test.c` `test_reply_data_byte_match`, `test_ra2_table_startup`.

@@ -11,12 +11,14 @@
 #include <assert.h>
 #include <unistd.h>
 #include "../src/qemu-ngage/hw/arm/ngage_isi.h"
+#include "system/rtc.h"
 
 GString *shim_log;
 static CPUState cpu0;
 CPUState *first_cpu = &cpu0;
 uint8_t shim_mem[65536];
 uint32_t shim_mem_base = 0x80000000;
+struct tm shim_rtc_tm;
 
 static uint8_t got[512];
 static uint32_t gotlen;
@@ -294,6 +296,160 @@ static void test_isc_defaults_mirror(void)
     assert(out[10] == 0x20 && out[12] == 0x00 && out[13] == 0x01 && out[14] == 0x01);
 }
 
+/* "robj=XX": a reply+ to a third party (another object than the requester), with its own media byte. Resource 7E:
+   used by no table (the tables loaded by earlier tests stay loaded) */
+static void test_reply_plus_robj(void)
+{
+    static const uint8_t req[] = { 0x00, 0x00, 0x00, 0x7e, 0x06, 0x00, 0x00, 0x54, 0x02, 0x01, 0x08, 0x00 };
+
+    load("reply 7E 01 02 00 00\n"
+         "reply+ 7E 01 01 09 09 media=00 robj=38\n");
+    ngage_isi_isa_send(req, sizeof(req));
+    assert(fetch());
+    assert(got[9] == 0x02 && got[6] == 0x54);           /* the reply: to the requester */
+    assert(fetch());
+    assert(got[0] == 0x00 && got[3] == 0x7e && got[6] == 0x38 && got[9] == 0x01);
+    assert(got[8] == 0x02 && got[10] == 0x09 && got[11] == 0x09);
+    assert(!fetch());
+}
+
+/* "media=XX" on an indication: the frame's media byte; without it, the subscription's (01) */
+static void test_ind_media(void)
+{
+    static const uint8_t sub[] = { 0x01, 0x00, 0x00, 0x00, 0x09, 0x00, 0x10, 0x54, 0x00, 0x00,
+                                   0x00, 0x01, 0x15, 0xc0 };
+    int seen = 0;
+
+    load("ind 84 54 7E 01 09 00 media=00\n");
+    ngage_isi_isa_send(sub, sizeof(sub));
+    while (fetch()) {
+        if (got[3] == 0x15) {
+            assert(got[0] == 0x01);
+            seen |= 1;
+        } else if (got[3] == 0x7e) {
+            assert(got[0] == 0x00 && got[6] == 0x54 && got[10] == 0x09);
+            seen |= 2;
+        }
+    }
+    assert(seen == 3);
+}
+
+/*
+ * Regression rm84_time_query_every_boot (Nokia N70): custom.ldd (object 0x40) and NokiaDSY (0x18) send the RTC
+ * time read 19 0A and nobody answered, so the clock stayed unset and Startup asked for the time and date at every
+ * boot (docs/research/n70-rtc.md). "rtc" puts QEMU's RTC date and time in the reply: YYYY BE, MM, DD, hh, mm, ss.
+ */
+static void test_rtc_time_read(void)
+{
+    static const uint8_t req[] = { 0x00, 0x00, 0x00, 0x19, 0x06, 0x00, 0x00, 0x40, 0x50, 0x0a, 0x00, 0x00 };
+    static const uint8_t want[] = { 0x01, 0x02, 0x01, 0x0c, 0x01, 0x00, 0x07, 0xd5, 0x06, 0x0f, 0x0f, 0x14, 0x00,
+                                    0x00, 0x04, 0x04, 0x01, 0x00 };
+    uint8_t out[512];
+
+    load("reply 19 0A 0B 01 02 01 0C 01 00 rtc 00 04 04 01 00   # isi-replies-rm84.txt\n");
+    shim_rtc_tm = (struct tm){ .tm_year = 105, .tm_mon = 5, .tm_mday = 15, .tm_hour = 15, .tm_min = 20 };
+    ngage_isi_isa_send(req, sizeof(req));
+    assert(ngage_isi_isa_take(out, sizeof(out)) == 10 + sizeof(want));
+    assert(out[3] == 0x19 && out[6] == 0x40 && out[8] == 0x50 && out[9] == 0x0b);
+    assert(out[4] == 4 + sizeof(want));                 /* length counts the 7 rtc bytes */
+    assert(!memcmp(out + 10, want, sizeof(want)));      /* sb 01 first (custom.ldd reads it at [12]), sb 04 at [24] */
+
+    /* the clock is read when the reply is queued, not when the table is loaded; a year past 255 is big-endian */
+    shim_rtc_tm = (struct tm){ .tm_year = 199, .tm_mon = 11, .tm_mday = 31, .tm_hour = 23, .tm_min = 59,
+                               .tm_sec = 59 };
+    ngage_isi_isa_send(req, sizeof(req));
+    assert(ngage_isi_isa_take(out, sizeof(out)) == 10 + sizeof(want));
+    assert(out[16] == 0x08 && out[17] == 0x33 && out[18] == 12 && out[19] == 31);
+    assert(out[20] == 23 && out[21] == 59 && out[22] == 59 && out[23] == 0x00 && out[24] == 0x04);
+}
+
+/*
+ * Regression rm180_rtc_is_utc (N72, N90): the phones take sb 01 as universal time and add the home city's offset;
+ * the first "rtc" sent QEMU's local fields (-rtc base=localtime), so with the host at UTC+2 and Abu Dhabi (UTC+4)
+ * as home city a phone showed 27/11 at 22:48 on 26/11. Local fields (tm_gmtoff set) are turned into UTC, also
+ * across a day, month and year boundary; UTC fields (gmtoff 0: base=utc or a fixed date) are sent as they are.
+ */
+static void test_rtc_sends_utc(void)
+{
+    static const uint8_t req[] = { 0x00, 0x00, 0x00, 0x19, 0x06, 0x00, 0x00, 0x18, 0x20, 0x0a, 0x00, 0x00 };
+    uint8_t out[512];
+
+    load("reply 19 0A 0B 01 02 01 0C 01 00 rtc 00 04 04 01 00\n");
+    shim_rtc_tm = (struct tm){ .tm_year = 127, .tm_mon = 0, .tm_mday = 1, .tm_hour = 1, .tm_min = 30,
+                               .tm_sec = 5, .tm_gmtoff = 2 * 3600 };       /* 2027-01-01 01:30:05 at UTC+2 */
+    ngage_isi_isa_send(req, sizeof(req));
+    assert(ngage_isi_isa_take(out, sizeof(out)) == 28);
+    assert(out[16] == 0x07 && out[17] == 0xea && out[18] == 12 && out[19] == 31);   /* 2026-12-31 */
+    assert(out[20] == 23 && out[21] == 30 && out[22] == 5);
+
+    shim_rtc_tm = (struct tm){ .tm_year = 126, .tm_mon = 10, .tm_mday = 26, .tm_hour = 22, .tm_min = 0,
+                               .tm_gmtoff = -5 * 3600 };                    /* 22:00 at UTC-5 */
+    ngage_isi_isa_send(req, sizeof(req));
+    assert(ngage_isi_isa_take(out, sizeof(out)) == 28);
+    assert(out[18] == 11 && out[19] == 27 && out[20] == 3 && out[21] == 0);         /* 27/11 03:00 UTC */
+}
+
+/*
+ * "dN=XX": a reply picked by request data byte N (the 9300/9500 product-profile read 1B 02 always has data[0] 00, the
+ * item is at data[6], so "@XX" cannot tell items apart). Frames are the 9300's reads of item 0x19 (obj 0x66, one
+ * item) and of {19, 1A, 1B} (obj 0x69); other items, other blocks and short frames keep the generic echo line.
+ */
+static void test_reply_data_byte_match(void)
+{
+    static const uint8_t item19[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x66, 0x7d, 0x02,
+                                      0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x19, 0x00, 0x00, 0x00 };
+    static const uint8_t item12[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x4b, 0x02, 0x02,
+                                      0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x12, 0x05, 0x00, 0x00 };
+    static const uint8_t block0c[] = { 0x00, 0x00, 0x00, 0x1b, 0x12, 0x00, 0x00, 0x69, 0x9b, 0x02,
+                                       0x00, 0x01, 0x47, 0x0c, 0x00, 0x03, 0x19, 0x00, 0x1a, 0x00 };
+    static const uint8_t shortreq[] = { 0x00, 0x00, 0x00, 0x1b, 0x06, 0x00, 0x00, 0x66, 0x01, 0x02, 0x00, 0x01 };
+
+    ngage_isi_isa_send(item19, sizeof(item19));
+    assert(fetch());
+    assert(got[8] == 0x7d && got[9] == 0x03);
+    assert(got[16] == 0x19 && got[17] == 0x01);     /* the dummy value */
+    ngage_isi_isa_send(item12, sizeof(item12));     /* another item: the generic echo */
+    assert(fetch());
+    assert(got[10] == 0x00 && got[16] == 0x12 && got[17] == 0x05);
+    ngage_isi_isa_send(block0c, sizeof(block0c));   /* the three-item block has its own line */
+    assert(fetch());
+    assert(got[13] == 0x0c && got[16] == 0x19 && got[17] == 0x01 && got[18] == 0x1a && got[19] == 0x00);
+    ngage_isi_isa_send(shortreq, sizeof(shortreq)); /* too short for d6: echo, no overread */
+    assert(fetch());
+    assert(got[9] == 0x03 && got[11] == 0x01);
+}
+
+/*
+ * Regression "ra2_startup_never_finishes" (owner, 2026-11-29): on the 9300's second boot Startup asked the
+ * language again (product-profile item 0x19 read back as the echo's 00), the Desk then rebuilt its shortcuts
+ * and Images said "Unable to find the specified object"; answered 01, Startup hung in state 4 on DosServer
+ * fn 304 -> Custom.ldd request 3 -> modem 19 0A (network time), which the table never answered. The real
+ * table (src/qemu-ngage/isi-replies-ra2.txt, run from the repository root) must answer both: item 0x19 = 01
+ * and 19 0A -> 0B with data[0] 01, data[16] 01 (network time available) and an invalid month (frame byte 18
+ * = 0), because a valid date sets the clock and that froze the kernel's tick queue.
+ */
+static void test_ra2_table_startup(void)
+{
+    static const uint8_t lang[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x66, 0x7d, 0x02,
+                                    0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x19, 0x00, 0x00, 0x00 };
+    static const uint8_t other[] = { 0x00, 0x00, 0x00, 0x1b, 0x0e, 0x00, 0x00, 0x4b, 0x02, 0x02,
+                                     0x00, 0x01, 0x47, 0x08, 0x00, 0x01, 0x12, 0x00, 0x00, 0x00 };
+    static const uint8_t nitz[] = { 0x00, 0x00, 0x00, 0x19, 0x06, 0x00, 0x00, 0x69, 0x98, 0x0a, 0x00, 0x00 };
+
+    ngage_isi_load("src/qemu-ngage/isi-replies-ra2.txt");
+    ngage_isi_isa_send(lang, sizeof(lang));
+    assert(fetch());
+    assert(got[3] == 0x1b && got[9] == 0x03 && got[16] == 0x19 && got[17] == 0x01);
+    ngage_isi_isa_send(other, sizeof(other));       /* other items: still the echo */
+    assert(fetch());
+    assert(got[16] == 0x12 && got[17] == 0x00);
+    ngage_isi_isa_send(nitz, sizeof(nitz));
+    assert(fetch());
+    assert(got[3] == 0x19 && got[8] == 0x98 && got[9] == 0x0b);
+    assert(gotlen >= 27 && got[10] == 0x01 && got[26] == 0x01);
+    assert(got[18] == 0x00);                        /* month 0: the clock is not set */
+}
+
 int main(void)
 {
     shim_log = g_string_new(NULL);
@@ -302,7 +458,10 @@ int main(void)
          "ind 84 54 15 C0 01 03\n"
          "reply 0B 11 12 @05 05 01 02 08 08 00 00 00\n"
          "reply 0B 11 12 EE\n"
-         "reply 0B 11 12 @06 06 01 06 08 00 00\n");
+         "reply 0B 11 12 @06 06 01 06 08 00 00\n"
+         "reply 1B 02 03 echo\n"
+         "reply 1B 02 03 d2=47 d3=08 d6=19 00 01 47 08 00 01 19 01 00 00\n"
+         "reply 1B 02 03 d2=47 d3=0C d6=19 00 01 47 0C 00 03 19 01 1A 00 1B 00\n");
     test_isa_crc_reply();
     test_isa_reply_sender_object();
     test_isa_devices_swapped();
@@ -317,6 +476,12 @@ int main(void)
     test_reply_plus();
     test_isc_channel_open();
     test_isc_defaults_mirror();
+    test_reply_plus_robj();
+    test_ind_media();
+    test_rtc_time_read();
+    test_rtc_sends_utc();
+    test_reply_data_byte_match();
+    test_ra2_table_startup();         /* last: it appends the real 9300 table */
     printf("ngage_isi_test: all passed\n");
     return 0;
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""ngage_phone: an emulator window for the virtual EKA1 phones (N-Gage QD, 6600, 7650, 3230, 6630, 7710, 9500, P800, P910i; like `sydb phone`).
+"""ngage_phone: an emulator window for the virtual EKA1 phones (N-Gage, N-Gage QD, 6600, 7650, 3230, 6630, 7710, 9500, P800, P900, P910i; like `sydb phone`).
 
-  python3 eka1/tools/ngage_phone.py [--model ngage|nokia6600|nokia7650|nokia7710|nokia9500|p910i] [--phone NAME] [--fresh]
-                                    [--scale 2] [--keep]
+  python3 eka1/tools/ngage_phone.py [--model ngage|ngagenem4|nokia6600|nokia7650|nokia7710|nokia9500|p800|p900|p910i] [--phone NAME] [--fresh]
+                                    [--scale 2] [--keep] [--irda a|b|udp:...]
 
---model picks the phone (default ngage = N-Gage QD; nokia6600 = Nokia 6600, -M nokia6600); --phone
+--model picks the phone (default ngage = N-Gage QD; ngagenem4 = N-Gage, NEM-4; nokia6600 = Nokia 6600, -M nokia6600); --phone
 names its flash file (default: the model's name).
 
 One command: it starts the phone (an ngage session, eka1/tools/ngage_sess.py, named phone-NAME)
@@ -21,6 +21,17 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   press is a long press.
   Host keyboard: arrows, Enter = select, F1/F2 = left/right softkey, F3 = call (green),
   F4 = end (red), F5 = menu, Backspace = clear, Shift = edit, 0-9, * and #, F12 = power.
+- Infrared (6600, 6260, 9210, 9500 ...): --irda a on one phone and --irda b on another (different --phone names)
+  links them; eka1/tools/ngage_irsend.py takes end b for a phone on a. 6600: Menu, Connect., Infrared to receive,
+  an item's Send, Via infrared to send. 9210: Menu, Tools, Receive via infrared; File, Send, Via infrared. 9500:
+  Chr + Right turns infrared on; a Calendar entry's File, Send, Via infrared (docs/eka1-ngage.md "Infrared").
+- Nokia 7650: a Slide button (or F7) opens and closes the keypad slide (qom-set /machine slide-closed); the
+  phone starts with it open. Closed, the keypad locks and the camera (behind the slide) is on stand-by; open,
+  the camera shows the board's test pattern (ngage_cam.c, docs/devices/nokia-7650-nhl2/camera.md).
+- Nokia 6260: a Fold/swivel list sets the position of the fold and the swivel display (qom-set /machine swivel 0-5,
+  ekeyb's own position numbers; H-rm25-switches). Open (1) is the power-on state; Closed (0) turns the lights off;
+  3, 4 and 5 start Camera, each with its own screen orientation; 2 has no visible effect. Which real positions 2-5
+  are is [I] (docs/devices/nokia-6260-rm25/bring-up.md "Swivel").
 - Nokia 9500 Communicator: two screens, the cover (128x128, its own console: screendump
   device=cover) and the inner 640x200 (the OMAP LCD controller, console 0), and a Lid button
   (qom-set /machine cover-open). The phone starts with the lid closed. The host keyboard is the
@@ -29,7 +40,7 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   F9-F12 = the four command buttons beside the inner screen (Cmd 1 = OK), lid open or closed.
   With the lid closed the same keys drive the cover keypad: 0-9, * and # (or \\), F1/F2 = left/right
   softkey, Enter = select, F3 = call, F4/Esc = end, arrows = scroll (not confirmed).
-- Sony Ericsson P910i: one 208x320 screen; the mouse is the pen (pressed = touching); a Flip button
+- Sony Ericsson P910i, P900, P800: one 208x320 screen; the mouse is the pen (pressed = touching); a Flip button
   (qom-set /machine flip-closed; the phone starts with the flip open). Keys go to the flip keypad's
   pads: with the flip closed 0-9, * and # (or \\), F1-F4 the keys above the digits; with it open the
   QWERTY letters, Backspace, Enter, Space, Shift, comma, period; F5-F7 the corner pads, Enter =
@@ -47,15 +58,26 @@ import ngage_sess as ns  # noqa: E402
 from PyQt6 import QtCore, QtGui, QtWidgets
 Qt = QtCore.Qt
 
+# Nokia 6260: ekeyb's swivel/fold positions (machine property swivel; scan codes 0xB6, B7, B8, BB, BA, B9) and what
+# the phone does in each [V run]; the physical position behind 2-5 is [I]
+SWIVEL_6260 = [
+    (1, 'Open (1)'),
+    (0, 'Closed: lights off (0)'),
+    (2, 'Position 2: no visible effect'),
+    (3, 'Camera, view turned left (3)'),
+    (4, 'Camera, view turned right (4)'),
+    (5, 'Camera, turned right, small viewfinder (5)'),
+]
+
 # (label, QEMU qcode) rows: the N-Gage QD's keys; the board maps each qcode (ngage.c NGAGE_KEYS)
 KEY_ROWS = [
     [('Left soft', 'f1'), ('Menu', 'f5'), ('Right soft', 'f2')],
     [('Call', 'f3'), ('▲', 'up'), ('End', 'f4')],
     [('◀', 'left'), ('Select', 'ret'), ('▶', 'right')],
     [('C', 'backspace'), ('▼', 'down'), ('Power', 'f12')],
-    [('1', '1'), ('2', '2'), ('3', '3')],
-    [('4', '4'), ('5', '5'), ('6', '6')],
-    [('7', '7'), ('8', '8'), ('9', '9')],
+    [('1', '1'), ('2 (abc)', '2'), ('3 (def)', '3')],
+    [('4 (ghi)', '4'), ('5 (jkl)', '5'), ('6 (mno)', '6')],
+    [('7 (pqrs)', '7'), ('8 (tuv)', '8'), ('9 (wxyz)', '9')],
     [('*', 'kp_multiply'), ('0', '0'), ('#', 'f10')],
 ]
 
@@ -70,9 +92,17 @@ for i in range(10):
     HOST_KEYS[getattr(Qt.Key, 'Key_%d' % i)] = str(i)
 
 
-TITLES = {'ngage': 'N-Gage QD', 'nokia6600': 'Nokia 6600', 'nokia7650': 'Nokia 7650',
-          'nokia9500': 'Nokia 9500 Communicator', 'p910i': 'Sony Ericsson P910i', 'nokia7710': 'Nokia 7710', 'p800': 'Sony Ericsson P800', 'nokia3230': 'Nokia 3230',
-          'nokia6630': 'Nokia 6630', 'nokian70': 'Nokia N70', 'nokia9210': 'Nokia 9210 Communicator'}
+TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'Nokia 3660',
+          'ngage': 'N-Gage QD', 'ngagenem4': 'N-Gage', 'nokia6600': 'Nokia 6600',
+          'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
+          'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
+          'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90',
+          'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
+          'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator',
+          'nokia7710': 'Nokia 7710', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i'}
+
+# the clamshell Communicators (cover panel, lid, QWERTY): the 9300 and the 9500
+COMMUNICATORS = ('nokia9300', 'nokia9300i', 'nokia9500')
 
 # Nokia 9500: every host key goes to the board as a qcode (nokia9500_kbd.c RA2_KEYS maps them)
 QWERTY = {getattr(Qt.Key, 'Key_' + c): c.lower() for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}
@@ -89,9 +119,11 @@ QWERTY.update({
     Qt.Key.Key_Asterisk: 'kp_multiply',
 })
 RA2_BUTTONS = [[('Cover: left soft', 'f1'), ('Select', 'ret'), ('Right soft', 'f2'), ('Call', 'f3'),
-                ('End', 'f4'), ('*', 'kp_multiply'), ('#', 'backslash'), ('Menu', 'menu')],
+                ('End', 'f4'), ('*', 'kp_multiply'), ('#', 'backslash')],
                [('Cmd 1 (OK)', 'f9'), ('Cmd 2', 'f10'), ('Cmd 3', 'f11'), ('Cmd 4', 'f12'),
-                ('Esc', 'esc'), ('Enter', 'ret'), ('Chr', 'alt'), ('Desk', 'f1')]]
+                ('Esc', 'esc'), ('Enter', 'ret'), ('Chr', 'alt'), ('Menu', 'menu')],
+               [('Desk', 'f1'), ('Telephone', 'f2'), ('Messaging', 'f3'), ('Internet', 'f4'),
+                ('Contacts', 'f5'), ('Documents', 'f6'), ('Calendar', 'f7'), ('My own', 'f8')]]
 
 
 # Sony Ericsson P910i (p910i_input.c maps them): the flip keypad's pads (flip closed: digits, *, #,
@@ -115,7 +147,7 @@ RM12_KEYS = {Qt.Key.Key_Up: 'up', Qt.Key.Key_Down: 'down', Qt.Key.Key_Left: 'lef
 RM12_KEYS.update({getattr(Qt.Key, 'Key_F%d' % i): 'f%d' % i for i in range(1, 8)})
 RM12_BUTTONS = [[('Menu', 'f1'), ('Desk', 'f2'), ('Call', 'f3'), ('End', 'f4'), ('Back', 'esc')],
                 [('◀', 'left'), ('▲', 'up'), ('Select', 'ret'), ('▼', 'down'), ('▶', 'right')],
-                [('Key F5', 'f5'), ('Key F6', 'f6'), ('Key F7', 'f7')]]
+                [('Voice', 'f5'), ('Zoom', 'f6'), ('Switch', 'f7')]]
 
 
 # Nokia 6630 (nokia6630_keys.h maps the qcodes to ekeyp's MPUIO matrix): as the N-Gage's rows, # = f8
@@ -129,15 +161,15 @@ RM1_BUTTONS[7] = [('*', 'kp_multiply'), ('0', '0'), ('#', 'f8')]
 # matrix adds [V ekeyp table; which physical keys: I]
 RM84_KEYS = dict(RM1_KEYS)
 RM84_KEYS.update({Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'})
-RM84_BUTTONS = [row[:] for row in RM1_BUTTONS] + [[('Key E3', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
+RM84_BUTTONS = [row[:] for row in RM1_BUTTONS] + [[('Camera', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
 
 # Nokia 9210 (nokia9210_keys.h RAE3_KEYS maps the qcodes to EKeyb's matrix): the QWERTY as typed, F1-F4 the
 # command buttons beside the screen (F1 = the top one, OK), F9 Menu, F10 Help, F5-F8 / F11 / F12 / Insert /
 # Delete the application keys (Desk, Telephone, ... [I order])
 RAE3_BUTTONS = [[('Cmd 1 (OK)', 'f1'), ('Cmd 2', 'f2'), ('Cmd 3', 'f3'), ('Cmd 4', 'f4'), ('Menu', 'f9'),
                  ('Esc', 'esc'), ('Enter', 'ret'), ('Help', 'f10')],
-                [('App 1', 'f5'), ('App 2', 'f6'), ('App 3', 'f7'), ('App 4', 'f8'), ('App 5', 'f11'),
-                 ('App 6', 'f12'), ('App 7', 'insert'), ('App 8', 'delete')]]
+                [('Desk', 'f5'), ('Telephone', 'f6'), ('Messaging', 'f7'), ('Internet', 'f8'), ('Contacts', 'f11'),
+                 ('Calendar', 'f12'), ('Office', 'insert'), ('Extras', 'delete')]]
 RAE3_HOST = dict(QWERTY)
 RAE3_HOST.update({Qt.Key.Key_Delete: 'delete'})
 
@@ -151,24 +183,28 @@ class Phone(QtWidgets.QWidget):
         self.setWindowTitle('%s (%s, session %s)' % (TITLES.get(model, model), model, session))
         lay = QtWidgets.QVBoxLayout(self)
         # (label, QMP screendump arguments, size in phone pixels, scale)
-        if model in ('p910i', 'p800'):
+        if model in ('p910i', 'p900', 'p800'):
             self.views = [('screen', {}, (208, 320), scale)]
             self.host_keys = P910_KEYS
         elif model == 'nokia7710':
             self.views = [('screen', {}, (640, 320), max(1, scale // 2 + scale % 2))]
             self.host_keys = RM12_KEYS
-        elif model == 'nokia9500':
+        elif model in COMMUNICATORS:
             self.views = [('cover', {'device': 'cover'}, (128, 128), scale),
                           ('inner', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = QWERTY
-        elif model == 'nokia6630':
+        elif model in ('nokia6630', 'nokia6680'):       # the 6680: the 6630's keys [I]
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
-        elif model == 'nokia9210':
+        elif model in ('nokia9210', 'nokia9210i'):
             self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = RAE3_HOST
-        elif model == 'nokian70':
+        elif model in ('nokian70', 'nokian72'):        # the N72: the N70's ekeyp.dll (same code) [V]
             self.views = [('screen', {}, (176, 208), scale)]
+            self.host_keys = RM84_KEYS
+        elif model == 'nokian90':                       # 130x130 cover + 352x416 main display; the N70's keys for now [I]
+            self.views = [('cover', {'device': 'cover'}, (130, 130), scale),
+                          ('screen', {}, (352, 416), max(1, scale // 2 + scale % 2))]
             self.host_keys = RM84_KEYS
         else:
             self.views = [('screen', {}, (176, 208), scale)]
@@ -186,22 +222,25 @@ class Phone(QtWidgets.QWidget):
         self.status = QtWidgets.QLabel('booting...')
         lay.addWidget(self.status)
         grid = QtWidgets.QGridLayout()
-        if model == 'nokia9500':
+        if model in COMMUNICATORS:
             self.lid = QtWidgets.QPushButton('Open lid')
             self.lid.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.lid.clicked.connect(self.toggle_lid)
             lay.addWidget(self.lid)
-        if model == 'p910i':
+        if model == 'nokia7710':
+            self.labels[0].installEventFilter(self)       # the pen
+        if model in ('p910i', 'p900', 'p800'):
             self.flip = QtWidgets.QPushButton('Close flip')
             self.flip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.flip.clicked.connect(self.toggle_flip)
             lay.addWidget(self.flip)
             self.labels[0].installEventFilter(self)       # the pen
-        if model in ('nokia7710', 'p800'):
-            self.labels[0].installEventFilter(self)       # the pen
-        rows = {'nokia9500': RA2_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS, 'p800': P910_BUTTONS,
-                'nokia6630': RM1_BUTTONS, 'nokian70': RM84_BUTTONS,
-                'nokia9210': RAE3_BUTTONS}.get(model, KEY_ROWS)
+        rows = {'nokia9210': RAE3_BUTTONS, 'nokia9210i': RAE3_BUTTONS,
+                'nokia9300': RA2_BUTTONS, 'nokia9300i': RA2_BUTTONS, 'nokia9500': RA2_BUTTONS,
+                'p800': P910_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
+                'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
+                'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM84_BUTTONS,
+                }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):
                 b = QtWidgets.QPushButton(label)
@@ -210,6 +249,40 @@ class Phone(QtWidgets.QWidget):
                 b.released.connect(lambda code=code: self.key(code, False))
                 grid.addWidget(b, r, c)
         lay.addLayout(grid)
+        if model == 'nokia7650': # the slide below the keys, as the N70's extra row
+            self.slide = QtWidgets.QPushButton('Close slide')
+            self.slide.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.slide.clicked.connect(self.toggle_slide)
+            lay.addWidget(self.slide)
+        if model == 'nokia6260':
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(QtWidgets.QLabel('Fold/swivel:'))
+            self.swivel = QtWidgets.QComboBox()
+            self.swivel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            for pos, label in SWIVEL_6260:
+                self.swivel.addItem(label, pos)
+            self.swivel.activated.connect(self.set_swivel)
+            row.addWidget(self.swivel, 1)
+            lay.addLayout(row)
+        if model == 'nokian90':
+            row = QtWidgets.QHBoxLayout()
+            self.n90_fold = QtWidgets.QPushButton('Close fold')
+            self.n90_fold.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.n90_fold.clicked.connect(self.toggle_n90_fold)
+            row.addWidget(self.n90_fold)
+            self.n90_twist = QtWidgets.QPushButton('Twist display')
+            self.n90_twist.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.n90_twist.clicked.connect(self.toggle_n90_twist)
+            row.addWidget(self.n90_twist)
+            row.addWidget(QtWidgets.QLabel('Cam:'))
+            self.n90_cam = QtWidgets.QComboBox()
+            self.n90_cam.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            for deg in (0, 90, 180):
+                self.n90_cam.addItem('%d°' % deg, deg)
+            self.n90_cam.setCurrentIndex(2)
+            self.n90_cam.activated.connect(self.set_n90_cam_angle)
+            row.addWidget(self.n90_cam)
+            lay.addLayout(row)
         self.t0 = time.time()
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.tick)
@@ -223,6 +296,9 @@ class Phone(QtWidgets.QWidget):
             self.status.setText('key: %s' % e)
 
     def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_F7 and hasattr(self, 'slide') and not e.isAutoRepeat():
+            self.toggle_slide()                     # 7650: F7 = the slide (keeps the button's label right)
+            return
         code = self.host_keys.get(e.key())
         if code and not e.isAutoRepeat():
             self.key(code, True)
@@ -260,13 +336,54 @@ class Phone(QtWidgets.QWidget):
         return super().eventFilter(obj, e)
 
     def toggle_flip(self):
-        """The P910i's flip: a GPIO pin read by Exyin and ekeypad (p910i_input.c flip-closed)."""
+        """The P910i's / P900's / P800's flip: a GPIO pin read by Exyin and the keypad driver (p910i_input.c flip-closed)."""
         try:
             closed = bool(self.qmp.cmd('qom-get', path='/machine', property='flip-closed').get('return'))
             self.qmp.cmd('qom-set', path='/machine', property='flip-closed', value=not closed)
             self.flip.setText('Open flip' if not closed else 'Close flip')
         except OSError as err:
             self.status.setText('flip: %s' % err)
+
+    def set_swivel(self, index):
+        """The 6260's fold and swivel: five sensor lines ekeyb decodes into a position (ngage_keys.c, H-rm25-switches)."""
+        try:
+            self.qmp.cmd('qom-set', path='/machine', property='swivel', value=self.swivel.itemData(index))
+        except OSError as err:
+            self.status.setText('swivel: %s' % err)
+
+    def toggle_n90_fold(self):
+        """The N90's clamshell fold: GPIO 61 (nokia9500.c fold-closed)."""
+        try:
+            closed = bool(self.qmp.cmd('qom-get', path='/machine', property='fold-closed').get('return'))
+            self.qmp.cmd('qom-set', path='/machine', property='fold-closed', value=not closed)
+            self.n90_fold.setText('Open fold' if not closed else 'Close fold')
+        except OSError as err:
+            self.status.setText('fold: %s' % err)
+
+    def toggle_n90_twist(self):
+        """The N90's display twist: GPIO 42 (nokia9500.c twisted)."""
+        try:
+            twisted = bool(self.qmp.cmd('qom-get', path='/machine', property='twisted').get('return'))
+            self.qmp.cmd('qom-set', path='/machine', property='twisted', value=not twisted)
+            self.n90_twist.setText('Untwist display' if not twisted else 'Twist display')
+        except OSError as err:
+            self.status.setText('twist: %s' % err)
+
+    def set_n90_cam_angle(self, index):
+        """The N90's camera-angle switches: GPIO 54 / 43 (nokia9500.c camera-angle)."""
+        try:
+            self.qmp.cmd('qom-set', path='/machine', property='camera-angle', value=self.n90_cam.itemData(index))
+        except OSError as err:
+            self.status.setText('camera-angle: %s' % err)
+
+    def toggle_slide(self):
+        """The 7650's keypad slide: the switch line ekeyb reads (ngage_keys.c, H-nhl2-slide)."""
+        try:
+            closed = bool(self.qmp.cmd('qom-get', path='/machine', property='slide-closed').get('return'))
+            self.qmp.cmd('qom-set', path='/machine', property='slide-closed', value=not closed)
+            self.slide.setText('Open slide' if not closed else 'Close slide')
+        except OSError as err:
+            self.status.setText('slide: %s' % err)
 
     def cover_open(self):
         r = self.qmp.cmd('qom-get', path='/machine', property='cover-open')
@@ -305,10 +422,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--scale', type=int, default=2)
     ap.add_argument('--model', default='ngage', choices=sorted(TITLES),
-                    help='which phone model (ngage = N-Gage QD, nokia6600 = Nokia 6600, nokia7650 = Nokia 7650, '
-                         'nokia9500 = Nokia 9500 Communicator, p910i = Sony Ericsson P910i, nokia7710 = Nokia 7710, p800 = Sony Ericsson P800, nokia3230 = Nokia 3230)')
+                    help='which phone model (ngage = N-Gage QD, ngagenem4 = N-Gage (NEM-4), nokia6600 = Nokia 6600, nokia7650 = Nokia 7650, '
+                         'nokia9500 = Nokia 9500 Communicator, p910i = Sony Ericsson P910i, nokia7710 = Nokia 7710, p800 = Sony Ericsson P800, p900 = Sony Ericsson P900, nokia3230 = Nokia 3230, nokia7610 = Nokia 7610, nokia6670 = Nokia 6670, nokia6260 = Nokia 6260)')
     ap.add_argument('--phone', help="which phone (its flash file); default: the model's name")
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')
+    ap.add_argument('--irda', default='', help='infrared (6600, 9210, 9500 ...): "a" or "b" = the two ends of a local UDP link (one phone '
+                    'each), or udp:HOST:PORT@[LHOST]:LPORT (docs/eka1-ngage.md "Infrared")')
     ap.add_argument('--fresh', action='store_true', help='factory-fresh: forget the saved flash')
     ap.add_argument('--keep', action='store_true', help='leave the session running when the window closes')
     a = ap.parse_args()
@@ -330,7 +449,8 @@ def main():
         # crash catches only: a fault freezes the machine and the status line names the dump
         subprocess.run([sys.executable, ns.__file__, '-s', a.session, 'start', '--model', a.model,
                         '--flash', str(flash)]
-                       + (['--mmc', os.path.abspath(a.mmc)] if a.mmc else []),
+                       + (['--mmc', os.path.abspath(a.mmc)] if a.mmc else [])
+                       + (['--irda', a.irda] if a.irda else []),
                        check=True, stdout=subprocess.DEVNULL)
         started = True
     app = QtWidgets.QApplication(sys.argv)

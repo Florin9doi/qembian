@@ -17,8 +17,10 @@
  * then the ISI message: transaction id, message id, data.
  *
  * Replies come from a table (-M ngage,isi=FILE; the BB5 fake modem's format, `reply RES REQ
- * RESP [@XX] BYTES...`; `@XX`: only when the request's byte 10, its subtype, is XX; such a line
- * wins over one without). A reply frame mirrors the request [I]: same resource, receiver = the
+ * RESP [@XX] [dN=XX...] BYTES...`; `@XX`: only when the request's byte 10, its subtype, is XX;
+ * `dN=XX` (up to 4): only when the request's data byte N (frame byte 10 + N) is XX, for requests
+ * whose first data bytes are all alike (the 9300's product-profile read 1B 02 has the item at
+ * data[6]); such a line wins over one without). A reply frame mirrors the request [I]: same resource, receiver = the
  * request's sender object, sender object 0, the request's transaction id, RESP, BYTES. It is
  * queued on the channel the request came from and handed to the stub when that channel has a
  * receive (request 0) outstanding: the stub's DFC fetches it (device +0x30..), writes it into
@@ -39,6 +41,10 @@
  * length (LE, from the receiver object on), receiver object, sender object, transaction id,
  * message id, data [V: isaapi CheckCrcMsgL]. A reply swaps devices and objects [I]. A reply's
  * data byte written `rq10` is the request's byte 10 (the N70's ISC channel open: {channel, object}).
+ * `rtc` stands for 7 data bytes, QEMU's RTC clock (-rtc base=..., NGAGE_RTC) as UTC when the reply is
+ * queued: YYYY (big-endian), month 1-12, day 1-31, hour, minute, second (the N70/N72/N90 RTC time read
+ * 19 0A -> 0B, sub-block 01: the phone takes it as universal time and adds the home city's offset [V run];
+ * docs/research/n70-rtc.md).
  * Indications (`ind UNIT OBJ RES MSG BYTES`, as for the N-Gage): UNIT is the subscribing object
  * (decimal); the indication goes to object OBJ when UNIT subscribes (resource 0, message 0, to
  * object 0x10: a list of resource/message pairs [I]), from object 0x10.
@@ -48,6 +54,8 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "hw/core/cpu.h"
+#include "qemu/cutils.h"
+#include "system/rtc.h"
 #include "ngage_isi.h"
 
 #define NGAGE_ISI_CHANS 32
@@ -65,11 +73,15 @@ typedef struct {
     uint8_t res, req, resp, len;
     bool echo;                  /* "echo": the request's data, first byte 0 (BB5 H-light) */
     int sub;                    /* "@XX": only for requests whose byte 10 (subtype) is XX; -1 any */
+    uint8_t mpos[4], mval[4];   /* "dN=XX": only for requests whose data byte N (frame byte 10 + N) is XX */
+    uint8_t nmatch;
     bool more;                  /* "reply+": an extra frame sent after the request's reply (3230 audio) */
     uint8_t data[200];          /* len= up to 200 (the 9500's SIM 09 31 reply needs a 76-byte frame) */
     uint8_t rq10[4];            /* "rq10": data positions that take the request's byte 10 (N70 ISC channel) */
     uint8_t nrq10;
+    uint8_t rtc_at;             /* "rtc": 1 + data position of the 7 date/time bytes; 0 = none */
     int media, sobj;            /* "media=XX", "sobj=XX": override the media byte / sender object; -1 = mirror */
+    int robj;                   /* "robj=XX": another receiver object (a reply+ to a third party); -1 = the requester */
 } NgageIsiReply;
 
 static NgageIsiReply *replies;
@@ -78,6 +90,7 @@ static unsigned nreplies;
 typedef struct {
     uint8_t unit, obj, res, msg, len;
     uint8_t data[64];
+    int media;                  /* "media=XX": the frame's media byte; -1 = the subscription's (ISA path) */
 } NgageIsiInd;
 
 static NgageIsiInd *inds;
@@ -182,7 +195,7 @@ void ngage_isi_open(uint32_t dlc, uint32_t unit)
             if (inds[i].unit == unit) {
                 uint8_t hdr[10] = { 0, 0, 0, inds[i].res, 0, 0, 0, inds[i].obj, 0, 0 };
                 NgageIsiReply r = { .res = inds[i].res, .resp = inds[i].msg, .len = inds[i].len,
-                                    .media = -1, .sobj = -1 };
+                                    .media = inds[i].media, .sobj = -1, .robj = -1 };
 
                 memcpy(r.data, inds[i].data, inds[i].len);
                 enqueue(c, hdr, sizeof(hdr), &r);
@@ -256,7 +269,7 @@ void ngage_isi_load(const char *path)
     for (char **l = lines; *l; l++) {
         char *h = strchr(*l, '#');
         g_auto(GStrv) t = NULL;
-        NgageIsiReply r = { .sub = -1, .media = -1, .sobj = -1 };
+        NgageIsiReply r = { .sub = -1, .media = -1, .sobj = -1, .robj = -1 };
         unsigned k = 0, pad = 0;
 
         if (h) {
@@ -264,11 +277,15 @@ void ngage_isi_load(const char *path)
         }
         t = g_strsplit_set(g_strstrip(*l), " \t", -1);
         if (t[0] && !strcmp(t[0], "ind")) {
-            NgageIsiInd in = { 0 };
+            NgageIsiInd in = { .media = -1 };
             unsigned j = 0;
 
             for (char **w = t + 1; *w; w++) {
                 if (!**w) {
+                    continue;
+                }
+                if (!strncmp(*w, "media=", 6)) {
+                    in.media = strtoul(*w + 6, NULL, 16);
                     continue;
                 }
                 unsigned v = strtoul(*w, NULL, j == 0 ? 10 : 16);    /* the unit is decimal */
@@ -307,6 +324,11 @@ void ngage_isi_load(const char *path)
                 r.sub = strtoul(*w + 1, NULL, 16);
                 continue;
             }
+            if (**w == 'd' && g_ascii_isdigit((*w)[1]) && strchr(*w, '=') && r.nmatch < sizeof(r.mpos)) {
+                r.mpos[r.nmatch] = strtoul(*w + 1, NULL, 10);
+                r.mval[r.nmatch++] = strtoul(strchr(*w, '=') + 1, NULL, 16);
+                continue;
+            }
             if (!strncmp(*w, "len=", 4)) {
                 pad = strtoul(*w + 4, NULL, 0);
                 continue;
@@ -317,6 +339,17 @@ void ngage_isi_load(const char *path)
             }
             if (!strncmp(*w, "sobj=", 5)) {
                 r.sobj = strtoul(*w + 5, NULL, 16);
+                continue;
+            }
+            if (!strncmp(*w, "robj=", 5)) {
+                r.robj = strtoul(*w + 5, NULL, 16);
+                continue;
+            }
+            if (!strcmp(*w, "rtc") && k >= 3 && !r.rtc_at && r.len + 7 <= sizeof(r.data)) {
+                r.rtc_at = r.len + 1;
+                memset(r.data + r.len, 0, 7);
+                r.len += 7;
+                k += 7;
                 continue;
             }
             if (!strcmp(*w, "rq10") && k >= 3 && r.len < sizeof(r.data) && r.nrq10 < sizeof(r.rq10)) {
@@ -346,6 +379,28 @@ void ngage_isi_load(const char *path)
     }
     qemu_log_mask(LOG_UNIMP, "ngage-isi: %u replies, %u indications from %s\n", nreplies, ninds,
                   path);
+}
+
+/* "@XX" and "dN=XX" conditions of a reply line against the request frame b */
+static bool reply_matches(const NgageIsiReply *r, const uint8_t *b, uint32_t len)
+{
+    if (r->res != b[3] || r->req != b[9]) {
+        return false;
+    }
+    if (r->sub >= 0 && (len <= 10 || r->sub != b[10])) {
+        return false;
+    }
+    for (unsigned i = 0; i < r->nmatch; i++) {
+        if (10u + r->mpos[i] >= len || b[10 + r->mpos[i]] != r->mval[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool reply_specific(const NgageIsiReply *r)
+{
+    return r->sub >= 0 || r->nmatch;
 }
 
 static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const NgageIsiReply *r)
@@ -384,8 +439,31 @@ static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const 
     if (c == &isa_chan && r->sobj >= 0) {
         m->b[7] = r->sobj;
     }
+    if (c == &isa_chan && r->robj >= 0) {
+        m->b[6] = r->robj;
+    }
     for (unsigned i = 0; i < r->nrq10; i++) {
         m->b[10 + r->rq10[i]] = reqlen > 10 ? req[10] : 0;
+    }
+    if (r->rtc_at && !r->echo) {
+        struct tm tm;
+        uint8_t *t = m->b + 10 + r->rtc_at - 1;
+        unsigned year;
+        time_t utc;
+
+        /* base=localtime gives local fields with tm_gmtoff set; base=utc or a date gives UTC fields, gmtoff 0 */
+        qemu_get_timedate(&tm, 0);
+        utc = -tm.tm_gmtoff;
+        utc += mktimegm(&tm);
+        gmtime_r(&utc, &tm);
+        year = tm.tm_year + 1900;
+        t[0] = year >> 8;
+        t[1] = year & 0xff;
+        t[2] = tm.tm_mon + 1;
+        t[3] = tm.tm_mday;
+        t[4] = tm.tm_hour;
+        t[5] = tm.tm_min;
+        t[6] = tm.tm_sec;
     }
     m->len = 10 + dlen;
     while (*q) {
@@ -409,13 +487,11 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
             if (replies[i].more) {
                 continue;                       /* reply+ lines only follow a reply */
             }
-            if (replies[i].res == b[3] && replies[i].req == b[9] && replies[i].sub < 0 &&
-                !(r && r->sub >= 0)) {
-                r = &replies[i];
+            if (!reply_matches(&replies[i], b, len)) {
+                continue;
             }
-            if (replies[i].res == b[3] && replies[i].req == b[9] && replies[i].sub >= 0 &&
-                len > 10 && replies[i].sub == b[10]) {
-                r = &replies[i];                /* a subtype match wins */
+            if (reply_specific(&replies[i]) || !(r && reply_specific(r))) {
+                r = &replies[i];                /* a subtype / data-byte match wins over a generic line */
             }
         }
         qemu_log_mask(LOG_UNIMP, "ngage-isi: unit %u send res %02x msg %02x tid %02x obj %02x: "
@@ -425,8 +501,7 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
             enqueue(c, b, len, r);
             /* reply+ RES REQ RESP ...: further frames for the same request, in table order */
             for (unsigned i = 0; i < nreplies; i++) {
-                if (replies[i].more && replies[i].res == b[3] && replies[i].req == b[9] &&
-                    (replies[i].sub < 0 || (len > 10 && replies[i].sub == b[10]))) {
+                if (replies[i].more && reply_matches(&replies[i], b, len)) {
                     enqueue(c, b, len, &replies[i]);
                 }
             }
@@ -438,7 +513,7 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
                     /* as if the subscriber had asked: the reply swaps devices and objects */
                     uint8_t hdr[10] = { b[0], b[1], b[2], inds[i].res, 0, 0, b[6], inds[i].obj, 0, 0 };
                     NgageIsiReply ir = { .res = inds[i].res, .resp = inds[i].msg, .len = inds[i].len,
-                                         .media = -1, .sobj = -1 };
+                                         .media = inds[i].media, .sobj = -1, .robj = -1 };
 
                     memcpy(ir.data, inds[i].data, inds[i].len);
                     enqueue(c, hdr, sizeof(hdr), &ir);
