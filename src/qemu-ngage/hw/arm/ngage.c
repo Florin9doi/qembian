@@ -2550,7 +2550,14 @@ static const NgageModel ngage_nhl2 = {
     /* bootstrap 0x2A8C checks {start, end, MD5} entries at ROM 0x7FD0 (PPM) / 0x7FE8 (MCU,
      * 0x50009000-0x50EF9FFF, stored digest wrong as on the N-Gage) and halts at 0x2A84 [V] */
     .md5_entries = { 0x7fd0, 0x7fe8 },
-    .uem_rtc = true,                    /* rtc.dll and cbus.dll are the 6600's code (relocated) [V] */
+    /*
+     * no uem_rtc yet, although rtc.dll and cbus.dll are the 6600's code (relocated) [V]: with a valid clock the boot
+     * skips the start-up time query, and EmonServer then starts before SelfTestServer has taken its stop (the ISI
+     * table's PN_EPOC_TEST indication, H-ngage-selftest-stop), while BTTestServer still holds btldd's only channel:
+     * no "EMON Server: BT connection initialized", "Emon server panic 4" on the home screen (3 of 3 runs, bisected
+     * to the PR #3 RTC commit; the boot check's emon_bt_lost regression). Open: hand the stop to SelfTestServer
+     * before EmonServer starts.
+     */
     .camera = NGAGE_CAM_NHL2,
     .irda = true,
     .slide = true,
