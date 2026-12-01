@@ -181,8 +181,12 @@ class SirFiqGroupShared(unittest.TestCase):
 
     def test_group_registers_modelled_with_irda(self):
         c = src('ngage.c')
-        self.assertIn('return ngage_nos_real || ngage_sir_line;', c)
-        for frag in ('ngage_fiq_group_modelled() && ((addr & ~3u) == 0x0c150008',
-                     'ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {\n        w =',
-                     'ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status'):
-            self.assertIn(frag, c)
+        self.assertIn('return ngage_nos_real || (g == 1 && ngage_sir_line);', c)
+        rd = c.split('static uint64_t ngage_unknown_read', 1)[1].split('\n}\n', 1)[0]
+        wr = c.split('static void ngage_unknown_write', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('ngage_fiq_group_modelled(((addr & ~3u) - 0x0c150008) / 4)', rd)
+        self.assertIn("(addr & ~3u) == 0x0c1500b8 && ngage_fiq_group_modelled(1)", rd)
+        # without nos=real group 0 (the low half of 0x0C1500B8) stays the catch-all's, as it was
+        self.assertIn('ngage_fiq_group_modelled(0) ? (ngage_fiq_st[0] | ngage_fiq_lv[0]) | st1 : (w & 0xffffu) | st1', rd)
+        self.assertIn('(g >= 2 || ngage_fiq_group_modelled(g))', wr)
+        self.assertIn("(addr & ~3u) == 0x0c1500b8 && ngage_fiq_group_modelled(1)) {   /* FIQ group status", wr)

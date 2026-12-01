@@ -386,10 +386,13 @@ static NgageSir ngage_sir;
 static qemu_irq ngage_sir_line;                     /* set when the model has an IrDA port */
 static uint16_t ngage_fiq_sir;                      /* the SIR's status bits, ngage_sir_status() */
 
-/* the FIQ group's enables and status are modelled (nos=real, or the IrDA port as one of its sources) */
-static bool ngage_fiq_group_modelled(void)
+/*
+ * FIQ group g's enables and status are modelled: both groups with nos=real; group 1 alone on a stand-in board with
+ * the IrDA port (the registers the SIR model covered; group 0 stays with the catch-all there, as before)
+ */
+static bool ngage_fiq_group_modelled(int g)
 {
-    return ngage_nos_real || ngage_sir_line;
+    return ngage_nos_real || (g == 1 && ngage_sir_line);
 }
 static QEMUTimer *ngage_fbus_tx_timer;
 static uint32_t ngage_fbus_tx_words;
@@ -502,12 +505,16 @@ static uint64_t ngage_unknown_read(void *opaque, hwaddr addr, unsigned size)
         unsigned g = ((addr & ~3u) - 0x0c150008) / 4;   /* clear half: the mask; set half: the enables */
         w = (ngage_nos_real ? (uint16_t)~ngage_ctsi_en[g] : ngage_ctsi_en[g]) | (uint32_t)ngage_ctsi_en[g] << 16;
     }
-    if (ngage_fiq_group_modelled() && ((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c)) {
+    if (((addr & ~3u) == 0x0c150008 || (addr & ~3u) == 0x0c15000c) &&
+        ngage_fiq_group_modelled(((addr & ~3u) - 0x0c150008) / 4)) {
         unsigned g = ((addr & ~3u) - 0x0c150008) / 4;
-        w = (uint16_t)~ngage_ctsi_en[g] | (uint32_t)ngage_ctsi_en[g] << 16;
+        /* nos=real: the clear half reads the mask (H-nos-ctsi-en); the SIR driver's view: both halves the enables */
+        w = (ngage_nos_real ? (uint16_t)~ngage_ctsi_en[g] : ngage_ctsi_en[g]) | (uint32_t)ngage_ctsi_en[g] << 16;
     }
-    if (ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {
-        w = (ngage_fiq_st[0] | ngage_fiq_lv[0]) | (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1] | ngage_fiq_sir) << 16;
+    if ((addr & ~3u) == 0x0c1500b8 && ngage_fiq_group_modelled(1)) {
+        uint32_t st1 = (uint32_t)(ngage_fiq_st[1] | ngage_fiq_lv[1] | ngage_fiq_sir) << 16;
+
+        w = ngage_fiq_group_modelled(0) ? (ngage_fiq_st[0] | ngage_fiq_lv[0]) | st1 : (w & 0xffffu) | st1;
     }
     if ((addr & ~3u) == NGAGE_FIQ_CAUSES) {
         /*
@@ -571,7 +578,7 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
         int g;
         bool set;
 
-        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_fiq_group_modelled())) {
+        if (size == 2 && ngage_ctsi_en_reg(addr, &g, &set) && (g >= 2 || ngage_fiq_group_modelled(g))) {
             ngage_ctsi_en[g] = set ? ngage_ctsi_en[g] | val : ngage_ctsi_en[g] & ~val;
             if (g == 1 && ngage_sir_line) {
                 ngage_sir_write(&ngage_sir, set ? SIR_CTSI_ENABLE : SIR_CTSI_DISABLE, (uint16_t)val);
@@ -584,10 +591,10 @@ static void ngage_unknown_write(void *opaque, hwaddr addr, uint64_t val, unsigne
             }
         }
     }
-    if (ngage_fiq_group_modelled() && (addr & ~3u) == 0x0c1500b8) {   /* FIQ group status: write 1 to clear */
+    if ((addr & ~3u) == 0x0c1500b8 && ngage_fiq_group_modelled(1)) {   /* FIQ group status: write 1 to clear */
         uint32_t clr = ((uint32_t)val << sh) & mask;
 
-        ngage_fiq_st[0] &= ~clr;
+        ngage_fiq_st[0] &= ~clr;        /* group 0 unmodelled (no nos=real): nothing set, the catch-all keeps it */
         ngage_fiq_st[1] &= ~(clr >> 16);
         if (ngage_sir_line && (clr >> 16)) {
             ngage_sir_write(&ngage_sir, SIR_CTSI_STATUS, (uint16_t)(clr >> 16));    /* updates ngage_fiq_sir */
