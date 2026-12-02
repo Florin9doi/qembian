@@ -64,7 +64,7 @@ static TInt Tracing()
 
 static TInt Fallocate(TInt aFd, TInt aMode, TUint32 aOff, TUint32 aLen)
 	{
-	return hsys(352 /* fallocate */, aFd, aMode, aOff, 0, aLen, 0);
+	return hfallocate(aFd, aMode, aOff, aLen);
 	}
 
 static TBool WindowInit()
@@ -346,7 +346,10 @@ TInt LocalChunkCreate(DWin32Chunk* aChunk)
 		delete pages;
 		if (spare)
 			DeleteSpace(spare);
-		Kern::Printf("HOSTED: local chunk %O of max %x bytes: its process has no room for it", aChunk, aChunk->iMaxSize);
+		if (!s)		// NewSpace failed: the process's memory file (bug 2026-12-02: open files exhausted, the message said "no room")
+			Kern::Printf("HOSTED: local chunk %O of max %x bytes: its process has no local memory file", aChunk, aChunk->iMaxSize);
+		else
+			Kern::Printf("HOSTED: local chunk %O of max %x bytes: its process has no room for it", aChunk, aChunk->iMaxSize);
 		return KErrNoMemory;
 		}
 	s->iUnits->Alloc(u, units);
@@ -386,10 +389,13 @@ static void Displace(DWin32Chunk* aChunk, TInt aRel, TInt aCount)
 	}
 
 // map pages [aFirst, aFirst + aCount) of the window (committed pages of aChunk) at their addresses; kernel locked
+void HostedGuestMemChanged(TLinAddr aBase, TUint aSize);	// guest/guest.cpp
+
 static void MapRun(DWin32Chunk* aChunk, TInt aFirst, TInt aCount)
 	{
 	TLinAddr a = KLocalWindowLo + (aFirst << 12);
-	TAny* m = hmmap((TAny*)a, aCount << 12, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, aChunk->iLocalSpace->iFd,
+	HostedGuestMemChanged(a, aCount << 12);		// another process's pages may have been here: translations go
+	TAny* m = hmmap((TAny*)a, aCount << 12, KUserDataProt, MAP_SHARED | MAP_FIXED, aChunk->iLocalSpace->iFd,
 	                a - KLocalWindowLo);
 	__NK_ASSERT_ALWAYS((TLinAddr)m == a);
 	++HostedLocalMaps;
@@ -425,6 +431,7 @@ static void UnmapOwned(DWin32Chunk* aChunk, TInt aFirst, TInt aCount)
 			PageOwner[q] = NULL;
 			--UnitMapped[q++ >> (KUnitShift - 12)];
 			}
+		HostedGuestMemChanged(KLocalWindowLo + (p << 12), (q - p) << 12);
 		hmmap((TAny*)(KLocalWindowLo + (p << 12)), (q - p) << 12, PROT_NONE,
 		      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 		p = q;
@@ -524,7 +531,7 @@ TInt LocalCommit(DWin32Chunk* aChunk, TInt aOffset, TInt aSize)
 		TUint8 fill[256];
 		memset(fill, aChunk->iClearByte, sizeof(fill));
 		for (TInt done = 0; done < aSize; done += sizeof(fill))
-			hsys(181 /* pwrite64 */, s->iFd, fill, sizeof(fill), 0, a - KLocalWindowLo + done, 0);
+			hpwrite(s->iFd, fill, sizeof(fill), a - KLocalWindowLo + done);
 		}
 	return KErrNone;
 	}
@@ -667,11 +674,20 @@ TInt LocalCopy(DThread* aThread, TLinAddr aAddr, TAny* aBuf, TInt aLength, TBool
 			r = KErrNone;
 			break;
 			}
-		TInt n = hsys(aWrite ? 181 /* pwrite64 */ : 180 /* pread64 */, s->iFd, aBuf, aLength, 0, aAddr - KLocalWindowLo, 0);
+		TInt n = aWrite ? hpwrite(s->iFd, aBuf, aLength, aAddr - KLocalWindowLo) : hpread(s->iFd, aBuf, aLength, aAddr - KLocalWindowLo);
 		r = n == aLength ? KErrNone : KErrBadDescriptor;
 		++HostedLocalCopies;
 		break;
 		}
 	NKern::Unlock();
 	return r;
+	}
+
+// a page of the local window is mapped for the current process (its committed page is there): the guest may read, write
+// and execute it (guest/guest.h xg_k_query_page, mquery.cpp)
+TBool HostedLocalPageMapped(TLinAddr aAddr)
+	{
+	if (aAddr < KLocalWindowLo || aAddr >= KLocalWindowHi)
+		return EFalse;
+	return PageOwner[(aAddr - KLocalWindowLo) >> 12] != NULL;
 	}

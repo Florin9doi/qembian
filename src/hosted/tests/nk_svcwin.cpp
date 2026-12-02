@@ -1,3 +1,4 @@
+// htest-arch: arm (exec calls from ARM svc stubs)
 // nk_svcwin: exec calls from svc instructions OUTSIDE the ROM's stub block. Regression for bug 2026-11-12:
 // Belle FP2's EUSER (the 808) has inline svcs elsewhere in its code (CServer2::RunL's ServerReceive, svc
 // 0x24); the seccomp trap covered only the stub block, so they reached Linux as system calls and the file

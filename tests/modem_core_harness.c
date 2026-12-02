@@ -15,6 +15,12 @@
  * "+RES,RES" says the current channel object serves those resources (TX_SERVE).
  * "@H,N" opens channel object handle H on ISC channel N and makes it the current one (requests and "S" after it);
  * with "harness.showch=1" in CONFIG every delivered frame starts with "hH " (the handle it went to).
+ * Phone services: the vibra hook prints "VIBRA on|off MAG MS RES ID OP" (hex RES ID OP); "P,CAP,CHARGER,STATUS"
+ * (decimal, -1 = unknown) gives the host's power supply values and calls sybmodem_power_changed, "P-" takes them
+ * away (no host values: the table's stand). "R=TEXT" gives the host's modemstate file text (';' for new lines, e.g.
+ * "R=sim=pin;pin=4321") and calls sybmodem_radio_changed, "R-" takes it away; the radio_request hook prints
+ * "RADIO airplane N" when CONFIG has "harness.radio=1". "harness.inds=1" in CONFIG: each request is followed by the indications TX_SEND sends after
+ * it (modem_profile_inds, sim_inds).
  *
  * Original work for qembian.
  */
@@ -50,6 +56,35 @@ static uint32_t h_pending(void *c, int s, uint64_t t) { return 0; }
 static uint32_t h_ring_size(void *c, int s) { return 0; }
 static void h_beep(void *c, uint32_t hz, uint32_t ms, uint32_t g) {}
 static int64_t h_wall(void *c) { return wall; }
+static void h_vibra(void *c, const SybModemVibra *v)
+{
+    printf("VIBRA %s %u %u %02X %02X %02X\n", v->on ? "on" : "off", v->magnitude, v->ms, v->res, v->id, v->op);
+}
+static bool power_set;
+static SybModemPower power;
+static bool h_power_supply(void *c, SybModemPower *out)
+{
+    if (power_set) {
+        *out = power;
+    }
+    return power_set;
+}
+static bool radio_set;
+static SybModemRadio radio;
+static bool h_radio_state(void *c, SybModemRadio *out)
+{
+    if (radio_set) {
+        *out = radio;
+    }
+    return radio_set;
+}
+static bool radio_print;               /* "harness.radio=1": print the radio_request hook's calls */
+static void h_radio_request(void *c, int airplane)
+{
+    if (radio_print) {
+        printf("RADIO airplane %d\n", airplane);
+    }
+}
 static void h_link(void *c, const uint8_t *m, size_t n)
 {
     printf("LINK");
@@ -79,6 +114,10 @@ int main(int argc, char **argv)
     static SyborgModemState s;
     static SybModemHost host = { h_irq, h_mod, h_del, h_err, h_power, h_net_present, h_net_send, h_net_flush,
                                  h_ring_written, h_pending, h_ring_size, h_beep, h_wall };
+    host.vibra = h_vibra;
+    host.power_supply = h_power_supply;
+    host.radio_state = h_radio_state;
+    host.radio_request = h_radio_request;
     if (argc < 4) {
         fprintf(stderr, "usage: %s CONFIG TABLE WALLSECONDS REQ...\n", argv[0]);
         return 2;
@@ -113,6 +152,8 @@ int main(int argc, char **argv)
     s.chan_key[0][7] = ch;              /* channel 7 open (as TX_OPEN records it) */
     modem_chan(&s, ch)->link_key = ch;
     bool showch = strstr(argv[1], "harness.showch=1") != NULL;
+    bool inds = strstr(argv[1], "harness.inds=1") != NULL;     /* TX_SEND's follow-up indications too */
+    radio_print = strstr(argv[1], "harness.radio=1") != NULL;
     for (int a = 4; a < argc; a++) {
         uint8_t m[4096] = { 0 };
         if (argv[a][0] == '@') {        /* open another channel object, as TX_OPEN does */
@@ -137,6 +178,19 @@ int main(int argc, char **argv)
             tp->tx_len = n;
             modem_tx(&s, 0, TX_SERVE);
             continue;
+        }
+        if (argv[a][0] == 'P') {        /* the host's power supply */
+            power_set = argv[a][1] == ',';
+            if (power_set && sscanf(argv[a] + 2, "%d,%d,%d", &power.capacity, &power.charger, &power.status) != 3) {
+                return 2;
+            }
+            sybmodem_power_changed(&s);
+            goto drain;
+        }
+        if (argv[a][0] == 'R' && (argv[a][1] == '=' || argv[a][1] == '-')) {   /* the host's modemstate file text */
+            radio_set = argv[a][1] == '=' && sybmodem_radio_parse(argv[a] + 2, strlen(argv[a] + 2), &radio);
+            sybmodem_radio_changed(&s);
+            goto drain;
         }
         if (argv[a][0] == '<' && argv[a][1] == '<') {    /* link mode: a whole message from a file */
             static uint8_t big[MODEM_LINK_MAX + 1];
@@ -192,6 +246,10 @@ int main(int argc, char **argv)
             modem_link_send(&s, ch, m, len);
         } else {
             modem_request(&s, ch, m, len);
+            if (inds) {                 /* as TX_SEND: the indications that follow a reply */
+                modem_profile_inds(&s, ch, m[3] << 8 | m[9]);
+                sim_inds(&s, ch, m[3] << 8 | m[9]);
+            }
         }
 drain:;
         ModemPort *p = &s.port[0];

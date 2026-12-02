@@ -168,6 +168,13 @@ reset generate: Symbian's Restart.exe asks for one) is a power cycle: `power.off
 own. The phone window shows **Switched off** instead of the last picture; its Power key (or Reset) switches the
 phone on. `sydb stop` still ends the session.
 
+## Host bridge daemon
+
+A session of a device whose profile has the `hostbridge` stand-in (the 808) also runs `tools/hostbridge/hostbridged.py`
+(fake handlers) on `<session>/hostbridge.sock`, log `<session>/hostbridge.log`; QEMU's syborg-hostbridge connects to it
+(`-global syborg-hostbridge.socket=...`). `sydb hostbridge [status|start|stop|restart]`; `SYDB_HOSTBRIDGE=0` at start:
+no daemon (channels answer KErrNotReady). docs/hosted-eka2/host-bridge.md.
+
 ## Real modem firmware: `--modem real` (N95)
 
 `sydb start --modem real` / `sydb phone NAME --modem real` (or once: `tools/instance.py set NAME settings.modem
@@ -282,7 +289,11 @@ ran is the instance `n95-gui` (ROM variant `audio-exp`, which plays the startup 
 adds the sydb agent to its C:). `sydb phone` starts a session if none is running, with sound on the
 host speakers (`--audio host`: `$AUDIO` or pipewire). `sydb start` keeps sound in
 `<session>/audio.wav` unless the instance's `settings.audio` or `--audio` says otherwise. GLES runs on the host
-GPU by default (`--gl soft` for the software rasteriser, H-gles-host).
+GPU by default (`--gl soft` for the software rasteriser, H-gles-host). `--gl soft` is only for the S60 3rd/5th
+phones (N95 and its kind), whose ROMs render in software anyway. It is **not supported** on GPU-first ROMs
+(Symbian^3, Anna, Belle: N8, 701, 808, ...): `--gl soft` turns syborg-gl off, they get no GPU, and e.g. the 808
+boot-loops (akncapserver killed -1, reset every ~13 s, seen 2026-12-01). Use the default `--gl host` there.
+Software rendering for those ROMs is a possible later item (docs/roadmap.md "Small open items").
 
 ## TUI
 

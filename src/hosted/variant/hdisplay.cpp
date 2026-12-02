@@ -203,7 +203,7 @@ TInt HostedDisplayStart(const char* aPath)
 	TInt fd = hsys(SYS_openat, -100, aPath, 2 /* O_RDWR */, 0);
 	if (fd < 0)
 		return KErrNotFound;
-	TInt size = hsys(19 /* lseek */, fd, 0, 2);
+	TInt size = (TInt)hlseek(fd, 0, 2 /* SEEK_END */);
 	if (size <= 0)
 		size = 0x100000;
 	TAny* m = hmmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

@@ -2,6 +2,7 @@
 // QEMU device (src/qemu-syborg/hw/arm/syborg_modem_core.c); this drives it through the board's I/O bus
 // as the ISC stand-ins (iscpeer.inl) do: reply table parsing, request -> reply framing, unknown requests,
 // bad channels, no interrupt for frames of the guest's own send, RX pop, channel close, SMS input checks.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 
 extern TInt HostedBoardInit(const char* aBoardConfig, const char* aRofsImage);
@@ -12,7 +13,7 @@ extern TUint32 HostedIoRead(TUint32 aAddr);
 extern void HostedIoWrite(TUint32 aAddr, TUint32 aValue);
 extern TBool HostedIrqRaised(TInt aIrq);
 
-static const TUint32 KBase = 0xC6000000u + 0x19 * 0x1000;		// port 0
+static const TUint32 KBase = HOSTED_IO_BASE + 0x19 * 0x1000;		// port 0
 enum { KTxChannel = 0x04, KTxLen = 0x08, KTxGo = 0x0C, KRxCount = 0x10, KRxChannel = 0x14, KRxLen = 0x18,
 	KRxKind = 0x1C, KRxPop = 0x20, KIntEnable = 0x24, KTxBuf = 0x1000, KRxBuf = 0x1800 };
 
@@ -62,7 +63,7 @@ static TInt Frame(TUint8* aOut, TUint32& aKind, TUint32& aChannel)
 int main(int, char**)
 	{
 	// a reply table with the cases the parser must take: comments, blank and CRLF lines, short lines
-	// (ignored), lengths over 64 (capped)
+	// (ignored), a length byte of FF (kept: MODEM_REPLY_MAX)
 	const char* path = "/tmp/kn_modem.tab";
 	const char* table =
 		"# test table\n"
@@ -107,7 +108,7 @@ int main(int, char**)
 	req[3] = 0x7C; req[9] = 0x01;
 	Send(ch, 1, req, sizeof req);
 	n = Frame(m, kind, rch);
-	HCHECK(n == 10 + 64, "a table length over 64 is capped at 64 (%d)", n);
+	HCHECK(n == 10 + 255, "a table length of FF is kept (MODEM_REPLY_MAX 255 since 1B 2E's 138 bytes) (%d)", n);
 
 	req[3] = 0x7E; req[9] = 0x09;	// not in the table
 	Send(ch, 1, req, sizeof req);
@@ -138,7 +139,7 @@ int main(int, char**)
 	htest_note("IMEI reply (%d): %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x", n, m[8], m[9],
 	           m[10], m[11], m[12], m[13], m[14], m[15], m[16], m[17], m[18], m[19], m[20], m[21]);
 	HCHECK(n == 32 && m[9] == 0x01 && m[10] == 0x00 && m[11] == 0x01 && m[12] == 0x41 && m[13] == 0x14 && m[14] == 0x00 &&
-	       m[15] == 0x0f && !memcmp(m + 16, "490154203237518", 15), "IMEI reply: sub-block 41, 15 digits from the config");
+	       m[15] == 0x10 && !memcmp(m + 16, "490154203237518", 15), "IMEI reply: sub-block 41, 15 digits from the config");
 	HCHECK(Rd(0x100) == 0, "an unknown register reads 0");
 	HCHECK(HostedModemSms("123") && strstr(HostedModemSms("123"), "odd"), "SMS: odd hex refused");
 	HCHECK(HostedModemSms("zz") && strstr(HostedModemSms("zz"), "not hex"), "SMS: non-hex refused");

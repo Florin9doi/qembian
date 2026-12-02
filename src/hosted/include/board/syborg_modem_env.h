@@ -4,7 +4,7 @@
 #define SYBORG_MODEM_ENV_H
 #include <stdint.h>
 #include <stdbool.h>
-#include <stddef.h>
+#include "hrt.h"            /* size_t as the hosted runtime has it (rt/<cpu>/hrt_cpu.h: unsigned int, also on ILP32) */
 #include <stdarg.h>
 #ifdef __cplusplus
 extern "C" {

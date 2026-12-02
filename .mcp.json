@@ -6,12 +6,6 @@
         "tools/sydb/sydb.py",
         "mcp"
       ]
-    },
-    "registry": {
-      "command": "python3",
-      "args": [
-        "tools/registry_mcp.py"
-      ]
     }
   }
 }

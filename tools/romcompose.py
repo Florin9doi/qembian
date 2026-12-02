@@ -172,6 +172,9 @@ def main():
     ap.add_argument('--flash-mb', type=int, default=128, help='size of the board flash window <rom>.rofs must fit (board.flash.size_mb)')
     ap.add_argument('--patches', metavar='FILE', action='append', default=[],
                     help='code patch list: "ADDR ORIGHEX NEWHEX  # why" per line; original bytes are verified')
+    ap.add_argument('--omit', metavar='ROMPATH', action='append', default=[],
+                    help='leave a firmware file out of the ROM directory (its bytes stay, unreachable), e.g. '
+                         'Sys/Bin/radioadaptationserver.exe (H-fmradio-none); a path the ROM lacks is an error')
     ap.add_argument('--blob', metavar='ADDR=FILE', action='append', default=[],
                     help='raw code placed at ADDR in the gap between our listed files and the N95 user side')
     a = ap.parse_args()
@@ -215,6 +218,7 @@ def main():
         # image's DLL reference table (and some export directories) just past the extent the
         # directory lists, and the kernel follows those pointers
         out += od[n95end - B:]
+    placed = []
     for spec in a.blob:
         at, path = spec.split('=', 1)
         at = int(at, 0)
@@ -222,6 +226,10 @@ def main():
         if at < oend or at + len(blob) > ustart:
             raise SystemExit('blob %s (0x%08x+0x%x) outside the free gap 0x%08x..0x%08x'
                              % (path, at, len(blob), oend, ustart))
+        for pat, pend, ppath in placed:
+            if at < pend and pat < at + len(blob):
+                raise SystemExit('blob %s (0x%08x+0x%x) overlaps %s (0x%08x..0x%08x)' % (path, at, len(blob), ppath, pat, pend))
+        placed.append((at, at + len(blob), path))
         out[at - B:at - B + len(blob)] = blob
         print('blob %s: 0x%x bytes at 0x%08x (gap 0x%08x..0x%08x)' % (path, len(blob), at, oend, ustart))
 
@@ -246,6 +254,10 @@ def main():
         old = entries.get(rp.lower())
         entries[rp.lower()] = (old[0] if old else rp, at, len(data), old[3] if old else 0x01)
         print('override %s <- %s (%d bytes @0x%08x)%s' % (rp, local, len(data), at, '' if old else ' [new]'))
+    for rp in a.omit:
+        if entries.pop(rp.lower(), None) is None:
+            raise SystemExit('--omit %s: no such file in the ROM directory' % rp)
+        print('omit %s (left out of the ROM directory)' % rp)
     tree = build_tree(entries.values())
     dir_at = (B + len(out) + 0xFFF) & ~0xFFF
     out += b'\0' * (dir_at - B - len(out))

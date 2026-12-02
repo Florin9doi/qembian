@@ -1,0 +1,11 @@
+; surfaceupdateclient.dll (808, uid3 0x10282ff1): RSurfaceUpdateSession, the calls our plug-in makes
+; (inc/hbsurfaceupdate.h); the others ABSENT.
+EXPORTS
+	_ZN21RSurfaceUpdateSession12SubmitUpdateEiRK10TSurfaceIdiPK7TRegion @ 1 NONAME
+	surfaceupdateclient_unused_2 @ 2 NONAME ABSENT
+	surfaceupdateclient_unused_3 @ 3 NONAME ABSENT
+	surfaceupdateclient_unused_4 @ 4 NONAME ABSENT
+	surfaceupdateclient_unused_5 @ 5 NONAME ABSENT
+	_ZN21RSurfaceUpdateSession5CloseEv @ 6 NONAME
+	_ZN21RSurfaceUpdateSession7ConnectEi @ 7 NONAME
+	_ZN21RSurfaceUpdateSessionC1Ev @ 8 NONAME

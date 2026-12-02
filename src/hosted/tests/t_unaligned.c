@@ -1,3 +1,4 @@
+// htest-arch: arm (ARM loads and stores)
 // t_unaligned: unaligned memory accesses as the phones' user code may issue them, on an ARMv8 AArch32
 // core under arm64 Linux (SCTLR.A = 0 at EL0, CONFIG_COMPAT_ALIGNMENT_FIXUPS).
 // ARMv5 (N73) had *rotated* unaligned LDR; ARMv6 with U=1 (N95's ARM1136 under EKA2) and ARMv7+ do true

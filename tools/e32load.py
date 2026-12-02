@@ -232,6 +232,9 @@ def main():
     ap.add_argument('--base', type=lambda s: int(s, 0))
     ap.add_argument('--rom', default=_dev_path('core_flat'))
     ap.add_argument('--rom-json', default=_dev_path('core_json'))
+    ap.add_argument('--fn-starts', help='write the code addresses that relocated pointers name (vtable slots, '
+                    'callbacks) and that hold an ARM instruction, as a JSON list: tools/recovered/prep.py makes '
+                    'functions of them (Ghidra misses code reached only through data)')
     ap.add_argument('--sdk-lib', default=None,
                     help='import libraries for ordinal names (default: $S60_SDK_LIB, else the device profile sdk_lib)')
     a = ap.parse_args()
@@ -251,6 +254,21 @@ def main():
         v = struct.unpack_from('<I', data, off)[0]
         is_data = typ == 0x2000 or (typ == 0x3000 and not (h['codebase'] <= v < h['codebase'] + cs))
         struct.pack_into('<I', data, off, (v + (0 if is_data else cdelta)) & 0xffffffff)
+    if a.fn_starts:
+        # every relocated word (code or data section) that points into the code section names an address the
+        # module takes: a function (vtable slot, callback, table entry) or read-only data (strings, vtables, RTTI
+        # live in .text too). Keep 4-aligned targets whose word is an ARM instruction with condition AL (top nibble
+        # 0xE): strings, UTF-16 and pointer tables essentially never look like that.
+        # pairs [where the pointer sits, target]: a pointer inside a function body is an inline switch table (its
+        # targets are case labels, not functions); prep.py checks that against Ghidra's functions
+        starts = {}
+        for sec, roff, sbase in ((code, h['codereloff'], base), (data, h['datareloff'], dbase)):
+            for off, typ in relocs(img, roff):
+                v = struct.unpack_from('<I', sec, off)[0]
+                t = v - base
+                if 0 <= t < cs - 3 and not t & 3 and struct.unpack_from('<I', code, t)[0] >> 28 == 0xE:
+                    starts.setdefault(v, []).append(sbase + off)
+        json.dump(sorted([srcs, v] for v, srcs in starts.items()), open(a.fn_starts, 'w'))
 
     # core ROM exports for import resolution
     rom = open(a.rom, 'rb').read() if os.path.exists(a.rom) else None
@@ -297,13 +315,18 @@ def main():
                     syms.append((nmx, base + coff, 4, 1))
                 syms.append(('$d', base + coff, 0, 0))
             p += 8 + 4 * n
-    # exports
+    # exports: named from the module's own import library when the SDK has one (avkon.dll -> avkon.dso), so Ghidra
+    # shows CAknEnv::LoadAknLayoutL instead of export_N (2026-11-29, slice recovery needs named roots)
     if h['expdircount']:
         eoff = h['expdiroff'] - h['codeoff']
+        own = os.path.splitext(os.path.basename(a.image).lower())[0] + '.dso'
+        own_names = dso_ordinals.load(os.path.join(a.sdk_lib, sdk[own])) if own in sdk else {}
         for k in range(h['expdircount']):
             v = struct.unpack_from('<I', code, eoff + 4 * k)[0]
             if v:
-                syms.append(('export_%d' % (k + 1), v, 0, 2))
+                nm_ = own_names.get(k + 1)
+                nm_ = nm_[0] if isinstance(nm_, tuple) else nm_       # dso_ordinals: ordinal -> (name, is_data)
+                syms.append((nm_ or 'export_%d' % (k + 1), v, 0, 2))
                 syms.append(('$t' if v & 1 else '$a', v & ~1, 0, 0))
     ep = base + h['entry']
     syms.append(('_E32Startup', ep, 0, 2)); syms.append(('$a', ep, 0, 0))

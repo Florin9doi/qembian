@@ -78,6 +78,20 @@ struct SyborgModemDev {
     int ape_fd;
     FILE *ape_log;
     char *core_config;              /* config + the ape.* keys */
+    /* phone services' fakes (QOM "battery" / "vibra"): the host's power supply as a test sets it, the last vibra */
+    bool power_set;
+    SybModemPower power;
+    SybModemVibra vibra_last;
+    uint32_t vibra_n;
+    /* the host's SIM/radio (H-modemstate): the modemstate file (property "modemstate", a sydb session's
+       <session>/modemstate, written by sydb modemstate / the hostbridge modemstate service), polled every 500 ms;
+       the phone's radio requests go to FILE.phone */
+    char *modemstate;
+    QEMUTimer *ms_timer;
+    char ms_text[256];
+    int ms_len;                     /* -1: no file (no host state) */
+    bool ms_set;
+    SybModemRadio ms;
 };
 
 #define APE_FLASH_SIZE (256 * 1024 * 1024)
@@ -225,6 +239,74 @@ static int64_t host_wall_seconds(void *ctx)
     return g_get_real_time() / G_USEC_PER_SEC;
 }
 
+/* phone services #2: the vibra fake. The core logs each command into the guest's serial log ("ISCPEER: vibra on
+   ..."); QOM "vibra" reads the last one back (sydb vibra) */
+static void host_vibra(void *ctx, const SybModemVibra *v)
+{
+    SyborgModemDev *d = ctx;
+    d->vibra_last = *v;
+    d->vibra_n++;
+}
+
+/* phone services #3: the power supply fake (QOM "battery", sydb battery); unset = the reply table's values */
+static bool host_power_supply(void *ctx, SybModemPower *out)
+{
+    SyborgModemDev *d = ctx;
+    if (d->power_set) {
+        *out = d->power;
+    }
+    return d->power_set;
+}
+
+/* the host's SIM/radio state (H-modemstate, docs/hostbridge/modemstate.md): none without a modemstate file */
+static bool host_radio_state(void *ctx, SybModemRadio *out)
+{
+    SyborgModemDev *d = ctx;
+    if (d->ms_set) {
+        *out = d->ms;
+    }
+    return d->ms_set;
+}
+
+/* the phone went offline / online: FILE.phone = "airplane=N" for the modemstate service (fake: applied to the
+   state file; real: ModemManager) */
+static void host_radio_request(void *ctx, int airplane)
+{
+    SyborgModemDev *d = ctx;
+    if (!d->modemstate) {
+        return;
+    }
+    g_autofree char *path = g_strdup_printf("%s.phone", d->modemstate);
+    g_autofree char *text = g_strdup_printf("airplane=%d\n", airplane);
+    if (!g_file_set_contents(path, text, -1, NULL)) {
+        error_report("syborg-modem: cannot write %s", path);
+    }
+}
+
+/* read the modemstate file; on a change the core tells the phone (sybmodem_radio_changed) */
+static void modem_state_poll(void *opaque)
+{
+    SyborgModemDev *d = opaque;
+    char buf[sizeof(d->ms_text)];
+    int n = -1;
+    FILE *f = fopen(d->modemstate, "r");
+    if (f) {
+        n = fread(buf, 1, sizeof(buf), f);
+        fclose(f);
+    }
+    if (n != d->ms_len || (n > 0 && memcmp(buf, d->ms_text, n))) {
+        d->ms_len = n;
+        if (n > 0) {
+            memcpy(d->ms_text, buf, n);
+        }
+        d->ms_set = n > 0 && sybmodem_radio_parse(buf, n, &d->ms);
+        if (d->core.host) {
+            sybmodem_radio_changed(&d->core);
+        }
+    }
+    timer_mod(d->ms_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 500);
+}
+
 /* ---- link mode: u16 LE length + PhoNet message, both ways */
 static void host_link_send(void *ctx, const uint8_t *msg, size_t len)
 {
@@ -293,6 +375,10 @@ static const SybModemHost modem_host = {
     .wall_seconds = host_wall_seconds,
     .link_send = host_link_send,
     .ape_flash = host_ape_flash,
+    .vibra = host_vibra,
+    .power_supply = host_power_supply,
+    .radio_state = host_radio_state,
+    .radio_request = host_radio_request,
 };
 
 /* ---- packet data from the host network */
@@ -375,6 +461,11 @@ static void modem_realize(DeviceState *dev, Error **errp)
     }
     s->power_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, sybmodem_power_fire, s);
     s->sms_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, sybmodem_sms_fire, s);
+    d->ms_len = -1;
+    if (d->modemstate && *d->modemstate) {     /* read now: the phone's first requests see the host's state */
+        d->ms_timer = timer_new_ms(QEMU_CLOCK_REALTIME, modem_state_poll, d);
+        modem_state_poll(d);
+    }
     if (d->conf.peers.ncs[0]) {     /* packet data needs a backend: -nic user,model=syborg-modem */
         qemu_macaddr_default_if_unset(&d->conf.macaddr);
         d->nic = qemu_new_nic(&data_net_info, &d->conf, object_get_typename(OBJECT(dev)), dev->id,
@@ -536,6 +627,7 @@ static const Property syborg_modem_properties[] = {
     DEFINE_PROP_STRING("aperkh", SyborgModemDev, aperkh),
     DEFINE_PROP_STRING("apepapub", SyborgModemDev, apepapub),
     DEFINE_PROP_UINT32("apefault", SyborgModemDev, apefault, 0),
+    DEFINE_PROP_STRING("modemstate", SyborgModemDev, modemstate),
     DEFINE_NIC_PROPERTIES(SyborgModemDev, conf),
 };
 
@@ -548,6 +640,64 @@ static void modem_set_sms(Object *obj, const char *value, Error **errp)
     }
 }
 
+/* QOM property "battery": "CAPACITY,CHARGER[,STATUS]" (capacity 0..100 or -1, charger 1/0/-1, status charging,
+   discharging, notcharging, full or unknown; default charging with the charger, discharging without) = the host's
+   power supply for the EM replies and indications; "" = none (the reply table's 7 bars, no charger: H-em) */
+static void modem_set_battery(Object *obj, const char *value, Error **errp)
+{
+    SyborgModemDev *d = SYBORG_MODEM(obj);
+    static const char *const names[] = { "unknown", "charging", "discharging", "notcharging", "full" };
+    SybModemPower p = { -1, -1, SYB_BAT_UNKNOWN };
+    char st[16] = "";
+    if (!value || !*value) {
+        d->power_set = false;
+        return;
+    }
+    int n = sscanf(value, "%d,%d,%15s", &p.capacity, &p.charger, st);
+    if (n < 2 || p.capacity < -1 || p.capacity > 100 || p.charger < -1 || p.charger > 1) {
+        error_setg(errp, "syborg-modem: battery: CAPACITY(0..100|-1),CHARGER(1|0|-1)[,STATUS]: %s", value);
+        return;
+    }
+    p.status = p.charger == 1 ? SYB_BAT_CHARGING : SYB_BAT_DISCHARGING;
+    if (n == 3) {
+        unsigned i;
+        for (i = 0; i < ARRAY_SIZE(names) && strcmp(st, names[i]); i++) {
+        }
+        if (i == ARRAY_SIZE(names)) {
+            error_setg(errp, "syborg-modem: battery: status %s (unknown, charging, discharging, notcharging, full)", st);
+            return;
+        }
+        p.status = i;
+    }
+    d->power = p;
+    d->power_set = true;
+    if (d->core.host) {
+        sybmodem_power_changed(&d->core);
+    }
+}
+
+static char *modem_get_battery(Object *obj, Error **errp)
+{
+    SyborgModemDev *d = SYBORG_MODEM(obj);
+    if (!d->power_set) {
+        return g_strdup("");
+    }
+    return g_strdup_printf("%d,%d,%d bars=%u charger=%u charging=%u", d->power.capacity, d->power.charger,
+                           d->power.status, d->core.em_told[3][1], d->core.em_told[2][0], d->core.em_told[0][0]);
+}
+
+/* QOM property "vibra" (read): "COUNT on|off MAGNITUDE MS 1c ID OP" for the last vibra command, "0" before one */
+static char *modem_get_vibra(Object *obj, Error **errp)
+{
+    SyborgModemDev *d = SYBORG_MODEM(obj);
+    const SybModemVibra *v = &d->vibra_last;
+    if (!d->vibra_n) {
+        return g_strdup("0");
+    }
+    return g_strdup_printf("%u %s %u %u %02x %02x %02x", d->vibra_n, v->on ? "on" : "off", v->magnitude, v->ms,
+                           v->res, v->id, v->op);
+}
+
 static void syborg_modem_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -557,6 +707,10 @@ static void syborg_modem_class_init(ObjectClass *oc, const void *data)
     device_class_set_props(dc, syborg_modem_properties);
     object_class_property_add_str(oc, "sms", NULL, modem_set_sms);
     object_class_property_set_description(oc, "sms", "deliver an incoming SMS: SMS-DELIVER TPDU in hex");
+    object_class_property_add_str(oc, "battery", modem_get_battery, modem_set_battery);
+    object_class_property_set_description(oc, "battery", "host power supply: CAPACITY,CHARGER[,STATUS] or empty");
+    object_class_property_add_str(oc, "vibra", modem_get_vibra, NULL);
+    object_class_property_set_description(oc, "vibra", "the last vibra command: COUNT on|off MAGNITUDE MS 1c ID OP");
 }
 
 static const TypeInfo syborg_modem_info = {

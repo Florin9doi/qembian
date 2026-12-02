@@ -71,7 +71,7 @@ designs: `future.md`). Every shortcut, hardcoded value and guess: `docs/hacks.md
 | `glserver/` | the host GL server: QEMU's `syborg_gl.c` unchanged against a small QEMU shim, on the host GPU; channel protocol in `include/board/syborg_glchan.h` (v3: deferred writes, prefetch, write log) | original (GPL, built with syborg_gl.c) |
 | `include/` | thin header overrides (`#include_next`): exec tables, `syborg.h` register access through the bus, `mmboot.h` | original |
 | `init/` | the test VM's PID 1: mounts the 9p shares, runs tests, prints `HTEST` lines | original |
-| `linux/hosted.config` | the test VM kernel's whole config: `allnoconfig` + 52 explicit options, each with its reason (COMPAT and 32-bit time calls, SWP/CP15 emulation, seccomp, memfd, futex, PL031 RTC, PCI/virtio, 9p); checked at build | original |
+| `linux/hosted.config` | the test VM kernel's whole config: `allnoconfig` + 53 explicit options, each with its reason (COMPAT and 32-bit time calls, SWP/CP15 emulation, seccomp, memfd, futex, PL031 RTC, PCI/virtio, 9p, AF_UNIX for the host bridge); checked at build | original |
 | `tests/` | `t_*` runtime, `nk_*` nanokernel, `kn_*` kernel/board/phone tests | original |
 
 Unchanged EPL sources compiled in: `nkern/*.cpp`, the 32 generic `kernel/*.cpp`, `klib`, `common`, EXSTART,

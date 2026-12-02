@@ -1,3 +1,4 @@
+// htest-arch: arm (runs the phone ROM's ARM code)
 // nk_aeabi: the phone ROM's own 64-bit arithmetic helpers (RVCT runtime drtaeabi.dll: __aeabi_uldivmod,
 // __aeabi_ldivmod, __aeabi_llsl, __aeabi_lmul; addresses from htest --env AEABI=uldivmod,ldivmod,llsl,lmul) run
 // natively on the host CPU and checked against plain C. Written while chasing the 808's SQL server, whose

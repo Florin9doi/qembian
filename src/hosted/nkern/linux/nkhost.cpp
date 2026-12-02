@@ -143,6 +143,13 @@ extern "C" void* __dso_handle = 0;
 
 extern NTimerQ TheTimerQ;
 
+// user data's protection (kernel/linux/memmodel.h KUserDataProt; read here by the fault handler's execute grant)
+#ifdef HOSTED_DATA_NOEXEC
+TInt HostedUserDataProt = PROT_READ | PROT_WRITE;				// execute granted per page
+#else
+TInt HostedUserDataProt = PROT_READ | PROT_WRITE | PROT_EXEC;
+#endif
+
 // ---- the system timer: an 'interrupt' thread ticking NTimerQ every aPeriodUs ----
 static TInt TimerPeriodUs;
 static volatile TInt TimerStop;
@@ -225,20 +232,19 @@ __attribute__((weak)) TInt KCrazySchedulerEnabled()
 	}
 
 extern "C" {
-// the call chain from the frame pointers (everything is built with -fno-omit-frame-pointer; ARM-state
-// clang frames: [fp] = caller's fp, [fp + 4] = return address); symbolise with llvm-addr2line
+// the call chain from the frame pointers (everything is built with -fno-omit-frame-pointer; the frame record's
+// layout is the CPU's: LxCpuFrameNext); symbolise with llvm-addr2line
 void HostedBacktrace()
 	{
-	TUint32* fp = (TUint32*)__builtin_frame_address(0);
+	TLinAddr fp = (TLinAddr)__builtin_frame_address(0);
 	hprintf("  backtrace:");
-	for (TInt i = 0; i < 24 && fp && ((TUint32)fp & 3) == 0; ++i)
+	for (TInt i = 0; i < 24 && fp && (fp & 3) == 0; ++i)
 		{
-		TUint32 ret = fp[1];
-		TUint32* next = (TUint32*)fp[0];
+		TLinAddr ret, prev = fp;
+		TBool more = LxCpuFrameNext(fp, ret);
 		hprintf(" %08x", ret);
-		if (next <= fp || (TUint32)next - (TUint32)fp > 0x100000)
+		if (!more || fp - prev > 0x100000)
 			break;
-		fp = next;
 		}
 	hprintf("\n");
 	}

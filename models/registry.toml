@@ -187,6 +187,14 @@ model = "nokia-e72-rm530"
 status = "profile-draft"  # boots to the first-boot wizard / agent (2026-11-11); not tried further
 
 [[types]]
+code = "RM-612"
+name = "C6-00"
+platform = "s60-5.0"
+soc = "rapido [I]"
+model = "nokia-c6-00-rm612"
+status = "supported"                         # 42.0.004: home screen, Menu, agent (2026-11-29)
+
+[[types]]
 code = "RM-632"
 name = "E5-00"
 platform = "s60-3.2"

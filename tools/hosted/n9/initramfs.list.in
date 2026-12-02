@@ -1,0 +1,15 @@
+dir /dev 755 0 0
+nod /dev/console 600 0 0 c 5 1
+nod /dev/tty0 600 0 0 c 4 0
+dir /proc 755 0 0
+dir /sys 755 0 0
+dir /tmp 1777 0 0
+dir /bin 755 0 0
+dir /sbin 755 0 0
+dir /lib 755 0 0
+dir /lib/modules 755 0 0
+file /bin/busybox @BUSYBOX@ 755 0 0
+file /init @DIR@/init 755 0 0
+file /probe.sh @DIR@/probe.sh 755 0 0
+file /bin/n9-load @DIR@/n9-load 755 0 0
+file /charge.sh @DIR@/charge.sh 755 0 0

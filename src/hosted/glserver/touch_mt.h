@@ -78,7 +78,7 @@ static void mt_report(void)
     if (!pw || !sw) {
         return;                                 /* nothing presented yet */
     }
-    SyglPlace p = sygl_place(pw, ph, sw, sh, 1);
+    SyglPlace p = sygl_place(pw, ph, sw, sh, syborg_gl_kms_fit ? 2 : 1);
     for (int s = 0; s < MT_SLOTS; s++) {
         if (!Mt[s].changed) {
             continue;
@@ -90,7 +90,8 @@ static void mt_report(void)
         if (Mt[s].id < 0) {
             continue;
         }
-        int px = sygl_axis(Mt[s].x, MtAx.minimum, MtAx.maximum, pw), py = sygl_axis(Mt[s].y, MtAy.minimum, MtAy.maximum, ph);
+        int px, py;
+        sygl_touch_panel(TouchXf, Mt[s].x, MtAx.minimum, MtAx.maximum, Mt[s].y, MtAy.minimum, MtAy.maximum, pw, ph, &px, &py);
         int gx, gy, in = sygl_touch(p, sw, sh, px, py, &gx, &gy);
         int palm = Mt[s].tool == MT_TOOL_PALM;
         if (Mt[s].mode == MT_NONE) {            /* a new contact: where it starts decides what it is */

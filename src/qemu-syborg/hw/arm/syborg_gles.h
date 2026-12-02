@@ -1324,7 +1324,7 @@ static int gles_call(SyborgGlState *s, int api, const uint32_t *w, size_t words)
         gl_inl.k = k ? k : -1;          /* -1: none carried, still no guest reads (they would be stale) */
         nw = na;
     }
-    size_t mark = gl_tmp_mark(s);       /* the call's inputs and outputs live until it returns */
+    uint64_t mark = gl_tmp_mark(s);     /* the call's inputs and outputs live until it returns */
     int r = api == 1 ? gl1_call_1(s, c, fn, w + 2, nw) : gl2_call_1(s, c, fn, w + 2, nw);
     gl_inl.on = false;
     gl_inl.k = 0;

@@ -1,0 +1,9 @@
+EXPORTS
+	_Z19CreateLogicalDevicev @ 1 NONAME
+	_ZN6HbKern4OpenERK6TDesC8R13MHbKernClientRm @ 2 NONAME
+	_ZN6HbKern7RequestEmmPKhmPm @ 3 NONAME
+	_ZN6HbKern6CancelEmm @ 4 NONAME
+	_ZN6HbKern5CloseEm @ 5 NONAME
+	_ZN6HbKern4LockEv @ 6 NONAME
+	_ZN6HbKern6UnlockEv @ 7 NONAME
+	_ZN6HbKern5StateEv @ 8 NONAME

@@ -1,0 +1,11 @@
+// OTGDI.LDD stand-in (see otgdi.cpp): USB On-The-Go driver interface, nothing on the connector
+#include "../../variant.mmh"
+#include <kernel/kern_ext.mmh>
+target			VariantTarget(otgdi,ldd)
+linkas			otgdi.ldd
+targettype		ldd
+sourcepath		.
+source			otgdi.cpp
+noexportlibrary
+vendorid		0x70000001
+capability		all

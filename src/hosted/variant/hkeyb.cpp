@@ -3,6 +3,7 @@
 // the FIFO holds codes and the interrupt is enabled. Codes are pushed by the host side (HostedKeybPush: the
 // phone window's key ring, hdisplay.cpp). A code is what QEMU's device delivers: bit 31 = released, bit 30 =
 // already a Symbian scan code in bits 0..7 (qembian keyboard patch), else a PC set-1 code. Original work.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 
 extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*, TUint32),
@@ -10,7 +11,7 @@ extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*,
 extern void HostedRaiseIrq(TInt aIrq);
 extern void HostedLowerIrq(TInt aIrq);
 
-static const TUint32 KKeybIo = 0xC6000000u + 0x03 * 0x1000;		// KHwBaseKmiKeyboard
+static const TUint32 KKeybIo = HOSTED_IO_BASE + 0x03 * 0x1000;		// KHwBaseKmiKeyboard
 static const TInt KKeybIrq = 2;										// EIntKeyboard
 static const TUint32 KKeybId = 0xc51d0002u;							// SYBORG_ID_KEYBOARD
 enum { RId = 0, RData = 1, RCount = 2, RIntEnable = 3 };

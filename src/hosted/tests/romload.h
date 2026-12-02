@@ -9,7 +9,8 @@ struct SRomArgs
 	TUint32 iBase, iSize, iExpDir, iStubLo, iStubHi;
 	TUint32 iPersonality;		// registry id of the exec personality (0 = native numbering)
 	char iRofs[128];			// the composed ROFS flash image (board flash window), or empty
-	char iBoardConfig[512];		// the device's syborg-platform.config string
+	char iBoardConfig[1024];	// the device's syborg-platform.config string (hboard.cpp keeps up to 0x3ff chars). Bug
+								// 2026-12-01: 512 cut the 808's 537 chars, its d_display.rows=640 was lost (320 rows)
 	char iPath[128];
 	char iNvmem[128];			// C: drive image (seed), or empty
 	char iNvmem2[128];			// E: drive image (seed), or empty
@@ -40,7 +41,10 @@ static TBool RomReadArgs(SRomArgs& a)
 	{
 	char buf[2048];
 	memset(&a, 0, sizeof(a));
-	TInt fd = hsys(SYS_openat, -100, "/t/nk_rom.args", 0, 0);
+	// ROM_ARGS=PATH: another arguments file (the Android app: no root, so no /t /rom /seed links; its file names the app's
+	// own paths). Default: the test VM's / run.sh's /t/nk_rom.args
+	const char* args = hgetenv("ROM_ARGS");
+	TInt fd = hsys(SYS_openat, -100, args && *args ? args : "/t/nk_rom.args", 0, 0);
 	if (fd < 0)
 		return EFalse;
 	TInt n = hsys(SYS_read, fd, buf, sizeof(buf) - 1);
@@ -91,7 +95,7 @@ static TBool RomReadArgs(SRomArgs& a)
 		else if (kl == 11 && !memcmp(k, "boardconfig", 11))
 			{
 			TInt i = 0;
-			while (*p && *p != '\n' && i < 510) a.iBoardConfig[i++] = *p++;
+			while (*p && *p != '\n' && i < (TInt)sizeof(a.iBoardConfig) - 1) a.iBoardConfig[i++] = *p++;
 			a.iBoardConfig[i] = 0;
 			}
 		while (*p && *p != '\n') ++p;

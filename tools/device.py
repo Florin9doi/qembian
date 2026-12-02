@@ -576,12 +576,39 @@ def standins_bldinf(prof):
             'PRJ_PLATFORMS', 'ARMV5', '', 'PRJ_MMPFILES'] + mmps
 
 
-def standins_oby(prof):
+def rom_omit(prof, variant=None):
+    """the hack tags a ROM (default or variant) leaves out: [rom] omit_patches, plus the variant's omit_patches, minus
+    its restore_patches"""
+    omit = set(get(prof, 'rom.omit_patches', []))
+    var = get(prof, 'rom.variants.%s' % variant) if variant else None
+    if variant and var is None:
+        raise DeviceError('%s has no ROM variant %r' % (prof['_id'], variant))
+    if var:
+        omit = (omit | set(var.get('omit_patches', []))) - set(var.get('restore_patches', []))
+    return omit
+
+
+def standins_of(prof, variant=None):
+    """the stand-ins in a ROM: a stand-in with `hack = "H-..."` is left out where that hack is omitted (variant-gated
+    kernel-side drivers, e.g. H-wlan-hostbridge)"""
+    omit = rom_omit(prof, variant)
+    return [s for s in prof.get('standins', []) if s.get('hack') not in omit]
+
+
+def kernel_side_name(prof, variant=None):
+    """kernel-side.img, or kernel-side-<variant>.img when the variant's stand-in set differs from the default ROM's"""
+    if variant and [s['name'] for s in standins_of(prof, variant)] != [s['name'] for s in standins_of(prof)]:
+        return 'kernel-side-%s.img' % variant
+    return 'kernel-side.img'
+
+
+def standins_oby(prof, variant=None):
     """one "obykind file ext" line per stand-in: ldd/pdd are device[], extensions extension[] .pdd; file = the
     built base name (`file`, default `name`: two stand-ins may share one, e.g. accelerometer.ldd + .pdd), and the
-    ROM base name `rom_name` when the phone loads it under another name (default: the built name)"""
+    ROM base name `rom_name` when the phone loads it under another name (default: the built name). Hack-gated
+    stand-ins only in the ROMs that keep their hack (standins_of)"""
     out = []
-    for s in prof.get('standins', []):
+    for s in standins_of(prof, variant):
         k = s['kind']
         line = {'ldd': 'device %s ldd', 'pdd': 'device %s pdd', 'extension': 'extension %s pdd',
                 'kext': 'extension %s dll', 'kext-ldd': 'extension %s ldd'}[k] % s.get('file', s['name'])
@@ -744,6 +771,58 @@ def write_kabi_mmh(prof, kernel):
     return abi
 
 
+def recovered_entries(prof, var=None, omit=()):
+    """[[rom.recovered]] of the profile + the ROM variant's `recovered` list ({module, at, hack, src}), minus those
+    whose hack is omitted; one module twice is an error"""
+    out = [r for r in list(get(prof, 'rom.recovered', [])) + list((var or {}).get('recovered', []))
+           if r.get('hack') not in omit]
+    seen = set()
+    for r in out:
+        if 'module' not in r or 'at' not in r:
+            raise DeviceError('%s: a recovered entry needs module and at: %r' % (prof['_id'], r))
+        if r['module'].lower() in seen:
+            raise DeviceError('%s: recovered module %s listed twice' % (prof['_id'], r['module']))
+        seen.add(r['module'].lower())
+    return out
+
+
+def recovered_module_dir(r):
+    """a recovered entry's source folder: `src` with a slash is a path from the repository root (our own modules
+    swapped in the same way, e.g. src/adaptation/hbpowerstate), else src/recovered/<src or module stem>"""
+    src = r.get('src') or os.path.splitext(r['module'])[0].lower()
+    return os.path.join(ROOT, src) if '/' in src else os.path.join(ROOT, 'src', 'recovered', src)
+
+
+def recovered_stale(mdir, blob, addr_file, at):
+    """True when the blob is missing, was built for another address, or is older than a file of its module folder"""
+    if not (os.path.exists(blob) and os.path.exists(addr_file)):
+        return True
+    if int(open(addr_file).read().strip(), 0) != int(str(at), 0):
+        return True
+    t = os.path.getmtime(blob)
+    for d, _dn, fn in os.walk(mdir):
+        for f in fn:
+            if f.endswith(('.cpp', '.h', '.def', '.toml')) and os.path.getmtime(os.path.join(d, f)) > t:
+                return True
+    return False
+
+
+def recovered_autobuild(prof, r, variant, blob, addr_file):
+    """(re)build a module of a [[rom.recovered]] entry whose `autobuild` is true (one the default ROM needs) when
+    its blob is missing or stale; other entries keep the explicit tools/recovered/build.py step"""
+    if not r.get('autobuild'):
+        return
+    mdir = recovered_module_dir(r)
+    if not recovered_stale(mdir, blob, addr_file, r['at']):
+        return
+    cmd = ['python3', '-I', os.path.join(ROOT, 'tools', 'recovered', 'build.py'), os.path.basename(mdir),
+           '--device', prof['_id'], '--module-dir', mdir, '--at', str(r['at'])]
+    print('recovered %s: building %s' % (r['module'], os.path.relpath(mdir, ROOT)))
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode:
+        raise DeviceError('recovered %s: build failed:\n%s%s' % (r['module'], p.stdout[-2000:], p.stderr[-2000:]))
+
+
 def build(prof, variant=None, kernel=False, standins=True, out=None, trace=None, force=False):
     """the ROM pipeline of scripts/hybrid-boot.sh, every argument from the profile"""
     ps = paths(prof)
@@ -769,19 +848,19 @@ def build(prof, variant=None, kernel=False, standins=True, out=None, trace=None,
     write_kabi_mmh(prof, kernel)			# the personality's kernel driver ABI for this baseport's build
     if kernel:
         _run(['scripts/build-syborg.sh', get(prof, 'kernel.variant', 'udeb')], os.path.join(logs, 'device-syborg-build.txt'))
-    if standins:
-        _run(['scripts/build-standins.sh', get(prof, 'kernel.variant', 'udeb'), prof['_id']],
-             os.path.join(logs, 'device-standins-build.txt'))
     var = get(prof, 'rom.variants.%s' % variant) if variant else None
     if variant and var is None:
         raise DeviceError('%s has no ROM variant %r' % (prof['_id'], variant))
+    kside = kernel_side_name(prof, variant)
+    if standins:
+        # a variant with its own stand-in set gets its own kernel-side image (kernel-side-<variant>.img)
+        _run(['scripts/build-standins.sh', get(prof, 'kernel.variant', 'udeb'), prof['_id']]
+             + ([variant] if kside != 'kernel-side.img' else []),
+             os.path.join(logs, 'device-standins-build.txt'))
     img = out or os.path.join(ps['dir'], var.get('image', 'hybrid-%s.img' % variant) if var else 'hybrid.img')
     # code patches omitted by hack tag ("[H-...]" in the line): the default ROM's [rom] omit_patches, plus a variant's
     # own; a variant brings one back with restore_patches
-    omit = set(get(prof, 'rom.omit_patches', []))
-    if var:
-        omit = (omit | set(var.get('omit_patches', []))) - set(var.get('restore_patches', []))
-    omit = sorted(omit)
+    omit = sorted(rom_omit(prof, variant))
     pfiles = []
     sys.path.insert(0, os.path.join(ROOT, 'tools', 'fw'))
     import patches as patchmod		# tools/fw/patches.py: MODULE+OFFSET lines -> this firmware's addresses
@@ -797,7 +876,7 @@ def build(prof, variant=None, kernel=False, standins=True, out=None, trace=None,
         pfiles.append(dst)
     vr = get(prof, 'kernel.variant', 'udeb')
     cmd = ['python3', '-I', 'tools/romcompose.py',
-           '--ours', os.path.join(ps['dir'], 'kernel-side.img'),
+           '--ours', os.path.join(ps['dir'], kside),
            '--n95', ps['core_flat'], '-o', img, '--manifest', ps['manifest'],
            '--trace', trace or hex(get(prof, 'kernel.trace_mask', 0x80000000))]
     cmd += ['--flash-mb', str(get(prof, 'board.flash.size_mb', 128))]
@@ -805,10 +884,15 @@ def build(prof, variant=None, kernel=False, standins=True, out=None, trace=None,
         cmd += ['--exec-personality', pers]		# personalities/registry.toml number in the ROM header
     for f in get(prof, 'rom.files', []):
         cmd += ['--file', '%s=%s' % (f['rom'], device_file(prof, f['local']))]
-    for rp, gen in rom_file_edits(prof, ps):
+    # [[rom.omit_files]] (path, hack): a firmware file left out of the core ROM directory (H-fmradio-none: the FM radio
+    # server, no radio here); an omitted hack keeps the file
+    for f in get(prof, 'rom.omit_files', []):
+        if f.get('hack') not in omit:
+            cmd += ['--omit', f['path']]
+    for rp, gen in rom_file_edits(prof, ps, omit):
         cmd += ['--file', '%s=%s' % (rp, gen)]
     rofs = [r for r in ps['rofs'] if os.path.exists(r)]
-    rofs = rofs_patched(prof, ps, rofs)
+    rofs = rofs_patched(prof, ps, rofs, omit, variant)
     for r in rofs:
         cmd += ['--rofs', r]
     # a composite over several ROFS images, each on its own local drive (9.3: ROFS1/2/3 on 9/10/11)
@@ -820,6 +904,30 @@ def build(prof, variant=None, kernel=False, standins=True, out=None, trace=None,
         cmd += ['--rofs-drives', ','.join(str(x) for x in zdrives)]
     for pf in pfiles:
         cmd += ['--patches', pf]
+    # [[rom.blobs]]: code built into the device's build dir (at, built, hack), placed in the ROM's free gap by
+    # romcompose; a blob whose hack is omitted (as code patch lines are) is left out
+    for b in get(prof, 'rom.blobs', []):
+        if b.get('hack') in omit:
+            continue
+        src = os.path.join(ps['dir'], b['built'])
+        if not os.path.exists(src):
+            raise DeviceError('rom blob %s is missing (build it first)' % src)
+        cmd += ['--blob', '%s=%s' % (b['at'], src)]
+    # [[rom.recovered]] (and a variant's `recovered`): a recovered firmware module (src/recovered/<m>, built by
+    # tools/recovered/build.py into <dir>/recovered/<stem>/): its code as a blob + the redirect of the original's
+    # export directory and of every XIP import thunk to it (docs/recovered.md)
+    for r in recovered_entries(prof, var, omit):
+        rd = os.path.join(ps['dir'], 'recovered', os.path.splitext(r['module'])[0].lower())
+        rb, rp, ra = (os.path.join(rd, n) for n in (os.path.splitext(r['module'])[0].lower() + '.bin', 'redirect.txt', 'blob.addr'))
+        recovered_autobuild(prof, r, variant, rb, ra)
+        if not all(os.path.exists(p) for p in (rb, rp, ra)):
+            raise DeviceError('recovered %s is not built (%s): run tools/recovered/build.py %s --device %s%s'
+                              % (r['module'], rd, r.get('src', os.path.splitext(r['module'])[0].lower()), prof['_id'],
+                                 ' --variant ' + variant if variant else ''))
+        if int(open(ra).read().strip(), 0) != int(str(r['at']), 0):
+            raise DeviceError('recovered %s was built for 0x%x, the profile places it at %s: rebuild it'
+                              % (r['module'], int(open(ra).read().strip(), 0), r['at']))
+        cmd += ['--blob', '%s=%s' % (r['at'], rb), '--patches', rp]
     blob = os.path.join(ps['dir'], 'sygl', 'sygl.bin')			# src/sygl/build.sh --device ID
     if get(prof, 'gl.impl') == 'sygl' and os.path.exists(blob) and os.environ.get('SYGL', '1') == '1':
         addr = open(os.path.join(ps['dir'], 'sygl', 'sygl.addr')).read().strip()
@@ -948,11 +1056,12 @@ def qemu_args(prof, rom=None):
     return a
 
 
-def rom_file_edits(prof, ps):
+def rom_file_edits(prof, ps, omit=()):
     """[[rom.file_edits]]: a text file of the firmware's core ROM with one line inserted (path, after =
     the existing line it follows, insert, hack), written to build/roms/<id>/<fw>/gen/ from the firmware's
-    own copy (no firmware text in the repository) and composed as a --file override."""
-    edits = get(prof, 'rom.file_edits', [])
+    own copy (no firmware text in the repository) and composed as a --file override. An edit whose hack the
+    ROM omits (rom_omit: [rom] / a variant's omit_patches) is left out."""
+    edits = [e for e in get(prof, 'rom.file_edits', []) if e.get('hack') not in omit]
     if not edits:
         return []
     sys.path.insert(0, os.path.join(ROOT, 'tools', 'fw'))
@@ -994,7 +1103,69 @@ def rofs_patch_bytes(text, enc):
     return text.encode(enc)
 
 
-def rofs_patched(prof, ps, rofs):
+def rofs_replace_entries(prof, ps, rofs):
+    """[[rom.rofs_replace]] with each built_tree entry expanded into one entry per file (see rofs_patched)"""
+    out, trees = [], []
+    for r in get(prof, 'rom.rofs_replace', []):
+        (trees if 'built_tree' in r else out).append(r)
+    if not trees:
+        return out
+    sys.path.insert(0, os.path.join(ROOT, 'tools'))
+    import rofs as rofsmod
+    where = {}                          # lower-case ROFS path -> [(image number, path as stored)]
+    for n, img in enumerate(rofs, 1):
+        data = open(img, 'rb').read()
+        base, ents = rofsmod.files(data)
+        for off, size, path in ents:
+            if 0 <= off - base < len(data):
+                where.setdefault(path.lower(), []).append((n, path))
+    for r in trees:
+        top = os.path.join(ps['dir'], r['built_tree'])
+        if not os.path.isdir(top):
+            raise DeviceError('rofs replace: %s is missing (build it first)' % top)
+        for d, _, files in sorted(os.walk(top)):
+            for f in sorted(files):
+                rel = os.path.relpath(os.path.join(d, f), top).replace(os.sep, '/')
+                if rel.lower() not in where:
+                    raise DeviceError('rofs replace %s/%s: no such file in ROFS' % (r['built_tree'], rel))
+                for n, path in where[rel.lower()]:
+                    out.append(dict({k: v for k, v in r.items() if k != 'built_tree'}, image=n, path=path,
+                                    built='%s/%s' % (r['built_tree'], rel)))
+    return out
+
+
+def rofs_add_entries(prof, omit=()):
+    """[[rom.rofs_add]] entries whose hack is not omitted, each built first when missing or stale: files added to a
+    ROFS image (image, path, repo = the file under the repository root, make = the script that builds it, hack).
+    A file added under a core-ROM name shadows the XIP original (the composite Z: looks in ROFS images first)."""
+    out = []
+    for r in get(prof, 'rom.rofs_add', []):
+        if r.get('hack') in omit:
+            continue
+        src = os.path.join(ROOT, r['repo'])
+        mk = r.get('make')
+        if mk:
+            mdir = os.path.dirname(os.path.join(ROOT, mk))
+            stale = not os.path.exists(src) or any(
+                os.path.getmtime(os.path.join(d, f)) > os.path.getmtime(src)
+                for d, _dn, fn in os.walk(mdir) for f in fn)
+            if stale:
+                print('rofs add %s: building (%s)' % (r['path'], mk))
+                p = subprocess.run([os.path.join(ROOT, mk)], capture_output=True, text=True)
+                if p.returncode:
+                    raise DeviceError('rofs add %s: %s failed:\n%s%s' % (r['path'], mk, p.stdout[-2000:], p.stderr[-2000:]))
+        if not os.path.exists(src):
+            raise DeviceError('rofs add %s: %s is missing' % (r['path'], r['repo']))
+        out.append(dict(r, src=src))
+    return out
+
+
+def rofs_kept(entries, omit):
+    """the ROFS edits (patches, replacements, additions) of a ROM: those whose hack tag the ROM does not omit"""
+    return [e for e in entries if e.get('hack') not in omit]
+
+
+def rofs_patched(prof, ps, rofs, omit=(), variant=None):
     """ROFS edits on a copy in build/roms/<id>/<fw>/gen/ (the firmware's own images stay as extracted):
     [[rom.rofs_patches]]: same-length edits of files inside a ROFS image. Each entry: image (1-based),
     path, old, new, encoding (default utf-16le, as CenRep .txt files; "hex": code bytes in an uncompressed ROFS
@@ -1003,16 +1174,22 @@ def rofs_patched(prof, ps, rofs):
     [[rom.rofs_replace]]: a whole file replaced by one of ours (any size): image, path, built (path
     under build/roms/<id>/<fw>/), standin (one of our stand-in binaries by file name, as built for this
     device's kernel) or local (a profile file: firmware overlay, else model directory), hack. The new bytes are appended to
-    the image; the directory entry gets their offset, size and UIDs, the header the new image size."""
-    patches = get(prof, 'rom.rofs_patches', [])
-    repl = get(prof, 'rom.rofs_replace', [])
-    if not patches and not repl:
+    the image; the directory entry gets their offset, size and UIDs, the header the new image size.
+    An entry with built_tree (a folder under the build dir) and no image/path replaces every ROFS file whose path,
+    ignoring case, is a file's path under that folder (in each image that has it; a file no image has is an error)."""
+    # every kind honours the ROM's omitted hacks. Bug 2026-12-02 (ROM variant n9): rofs_patches and rofs_replace were
+    # applied whatever the variant omitted, so the n9 ROM kept the default's H-808-pixel-id files
+    # (tests/device_py_test.py test_rofs_edits_honour_variant_omit)
+    patches = rofs_kept(get(prof, 'rom.rofs_patches', []), omit)
+    repl = rofs_kept(rofs_replace_entries(prof, ps, rofs), omit)
+    adds = rofs_add_entries(prof, omit)
+    if not patches and not repl and not adds:
         return rofs
     sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import rofs as rofsmod
     out = list(rofs)
     redirect = []                   # (path, old address, size, new address, uids) of replaced ROFS1 files
-    for n in sorted({p['image'] for p in patches} | {r['image'] for r in repl}):
+    for n in sorted({p['image'] for p in patches} | {r['image'] for r in repl} | {a['image'] for a in adds}):
         data = bytearray(open(rofs[n - 1], 'rb').read())
         base, ents = rofsmod.files(bytes(data))
         if base and any(r['image'] == n for r in repl):	# same-length edits work there; appending does not
@@ -1054,7 +1231,18 @@ def rofs_patched(prof, ps, rofs):
             struct.pack_into('<I', data, 36, len(data))                    # TRofsHeader::iImageSize
             print('rofs%d %s <- %s (%d bytes @0x%x)  [%s]' % (n, r['path'], os.path.relpath(src, ROOT), len(new), at, r.get('hack', '')))
             redirect.append((r['path'], old_addr, len(new), at, new[0:16] if new[16:20] == b'EPOC' else None))
-        dst = os.path.join(ps['dir'], 'gen', 'rofs%d-patched.img' % n)
+        mine = {a['path']: open(a['src'], 'rb').read() for a in adds if a['image'] == n}
+        if mine:
+            if base:
+                raise DeviceError('ROFS image %d is a ROFx extension: rofs_add is not supported there' % n)
+            try:
+                data = bytearray(rofsmod.add_files(bytes(data), mine))
+            except ValueError as e:
+                raise DeviceError('rofs add (image %d): %s' % (n, e))
+            for a in adds:
+                if a['image'] == n:
+                    print('rofs%d + %s <- %s  [%s]' % (n, a['path'], a['repo'], a.get('hack', '')))
+        dst = os.path.join(ps['dir'], 'gen', 'rofs%d-patched%s.img' % (n, '-' + variant if variant else ''))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         open(dst, 'wb').write(data)
         out[n - 1] = dst
@@ -1128,6 +1316,9 @@ def board_config(prof):
         kv.append('modem.sms=%s' % m['sms_protocol'])
     if simst:
         kv.append('modem.simst=%s' % ','.join('%02x:%02x' % (int(k, 0), v) for k, v in sorted(simst.items())))
+    pp = m.get('product_profile', {})			# PN_INFO PP read (1B 29 -> 2A) values per PP id; others 0
+    if pp:
+        kv.append('modem.pp=%s' % ','.join('%04x:%04x' % (int(k, 0), v) for k, v in sorted(pp.items(), key=lambda x: int(x[0], 0))))
     for st in prof.get('standins', []):			# the protocol variant each stand-in runs (stand-in reads
         for key, val in st.get('config', {}).items():	# "<name>.<key>" from the board config)
             kv.append('%s.%s=%s' % (st['name'], key, val))
@@ -1255,6 +1446,38 @@ def add_drive_files(prof, letter, image, missing_only=False):
     return added
 
 
+def seed_reset(prof, letter, image):
+    """remove the profile's [[board.seed_resets]] for this drive letter from a FAT drive image (mtools): state a
+    phone persisted on that drive during our first boot that must not carry over into copies of the seed, so the
+    firmware's default applies again (docs/devices.md "Seed resets"; 808: clockserver's automatic-time switch, bug
+    clock-not-opened-on-pixel). A file that is not there is fine. Returns the paths removed."""
+    removed = []
+    for f in get(prof, 'board.seed_resets', []):
+        if f.get('letter', 'C').upper() != letter.upper():
+            continue
+        path = '::/' + f['path'].replace('\\', '/').strip('/')
+        if not shutil.which('mdel'):
+            raise DeviceError('mdel (mtools) is needed to remove %s from drive %s:' % (f['path'], letter))
+        if subprocess.run(['mdir', '-b', '-i', image, path], capture_output=True).returncode:
+            continue
+        r = subprocess.run(['mdel', '-i', image, path], capture_output=True, text=True)
+        if r.returncode:
+            raise DeviceError('mdel %s:%s: %s' % (letter, f['path'], r.stderr.strip()))
+        removed.append(path[3:])
+    return removed
+
+
+def seed_reset_dir(prof, seed_dir):
+    """seed_reset on every drive image of a seed directory (images named as the profile's [[board.drives]] image);
+    returns {image name: [paths removed]}"""
+    done = {}
+    for d in get(prof, 'board.drives', []):
+        img = os.path.join(seed_dir, d.get('image') or '')
+        if d.get('image') and os.path.isfile(img):
+            done[d['image']] = seed_reset(prof, d['letter'], img)
+    return done
+
+
 def drive_image(prof, kind, out, uda=None):
     """create a new drive image for the drive of this kind (nvmem = C:, nvmem2 = E:, ...): a copy of
     its UDA image when one is declared and the layer is on, else a blank file of the profile's size.
@@ -1371,6 +1594,8 @@ def main(argv=None):
     p = sub.add_parser('drive-image', help='create a new drive image (UDA copy or blank)')
     p.add_argument('dev', nargs='?'); p.add_argument('--kind', required=True, help='nvmem (C:), nvmem2 (E:)')
     p.add_argument('--out', required=True); p.add_argument('--no-uda', action='store_true')
+    p = sub.add_parser('seed-reset', help="remove the profile's [[board.seed_resets]] from a seed directory's drives")
+    p.add_argument('dev', nargs='?'); p.add_argument('--dir', required=True, help='the seed directory (build/seeds/ID)')
     p = sub.add_parser('identify'); p.add_argument('where', nargs='?', help='firmware dir (default: the device build dir)')
     p = sub.add_parser('gen'); p.add_argument('what', choices=['keymap-header', 'key-aliases', 'qemu-keymap', 'standins-bldinf', 'standins-oby'])
     p.add_argument('dev', nargs='?')
@@ -1469,6 +1694,10 @@ def main(argv=None):
         if a.cmd == 'drive-image':
             print(drive_image(prof, a.kind, a.out, False if a.no_uda else None))
             return 0
+        if a.cmd == 'seed-reset':
+            for img, paths in seed_reset_dir(prof, a.dir).items():
+                print('%s: %s' % (img, ', '.join(paths) if paths else 'nothing to remove'))
+            return 0
         if a.cmd == 'build':
             img = build(prof, a.variant, a.kernel, not a.no_standins, a.out, a.trace, a.force)
             print(open(os.path.join(ROOT, 'build', 'logs', 'device-compose.txt')).read().strip().splitlines()[-1])
@@ -1481,7 +1710,7 @@ def main(argv=None):
             print('\n'.join(standins_bldinf(prof)))
             return 0
         if a.cmd == 'gen' and a.what == 'standins-oby':
-            print('\n'.join(standins_oby(prof)))
+            print('\n'.join(standins_oby(prof, os.environ.get('SYBORG_ROM_VARIANT') or None)))
             return 0
         if a.cmd == 'gen' and a.what == 'key-aliases':
             print(json.dumps(key_aliases(prof), indent=1))

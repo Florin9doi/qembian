@@ -707,8 +707,14 @@ class Phone(QtWidgets.QWidget):
     def turn(self, on):
         """Turn view: the picture 90 degrees anticlockwise; with an accelerometer the phone is told it was
         turned (top to the left: gravity reaction +x), as when the real phone is turned"""
+        v = ('-1000,0,0' if self.turn_dir == 'cw' else '1000,0,0') if on else '0,1000,0'
+        try:                                # our accssy over the host bridge (H-sensors-hostbridge): sensors.json
+            sys.path.insert(0, os.path.join(S.ROOT, 'tools', 'hostbridge', 'services'))
+            import sensors
+            sensors.write_fake_accel(self.sdir, [int(x) for x in v.split(',')])
+        except Exception:
+            pass
         if self.has_accel:
-            v = ('-1000,0,0' if self.turn_dir == 'cw' else '1000,0,0') if on else '0,1000,0'
             threading.Thread(target=lambda: self.c.call({'op': 'qmp', 'cmd': 'qom-set', 'args': {
                 'path': '/machine/sensor', 'property': 'accel', 'value': v}}, 5), daemon=True).start()
         self.screen.turned = bool(on)

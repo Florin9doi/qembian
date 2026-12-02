@@ -93,6 +93,210 @@ def files(d):
     return base, walk(d, tree_off, base=base)
 
 
+# ------------------------------------------------------------------ adding files (a new directory region)
+#
+# The directory of a ROFS image (rofsbuild r_rofs.cpp / r_build.cpp; read by f32 srofs dircache.cpp): the header's
+# iDirTreeOffset/iDirTreeSize name the region of directory blocks, iDirFileEntriesOffset/iDirFileEntriesSize the
+# region of file blocks. A directory block: TRofsDir {u16 iStructSize, u8 pad, u8 iFirstEntryOffset (12), u32
+# iFileBlockAddress, u32 iFileBlockSize}, then its sub-directory entries (TRofsEntry, each padded to 4 bytes);
+# iStructSize ends there; after it u16 dir count, u16 file count, then u16 offsets in words, the sub-directories'
+# (from the directory block) sorted by name, then the files' (from the file block) sorted by name: the file server
+# finds names by binary search over these, folding A-Z to a-z. A file block: the files' TRofsEntry records.
+# TRofsEntry: u16 iStructSize, 16 bytes UIDs, u8 iNameOffset, u8 iAtt, u32 iFileSize, u32 iFileAddress, u8
+# iAttExtra, u8 iNameLength, UTF-16 name; a sub-directory's iFileAddress/iFileSize are its block's address and
+# iStructSize.
+# add_files() keeps every file's data where it is, appends the new files' data, and writes a new directory region
+# (tree + file blocks, the same layout) after it; the header points at the new region, the old one stays unused.
+
+ENTRY_HDR = 30          # bytes before the name (KRofsEntryHeaderSize)
+DIR_HDR = 12            # KRofsDirHeaderSize
+
+
+def _fold(name):
+    return ''.join(chr(ord(c) + 32) if 'A' <= c <= 'Z' else c for c in name)
+
+
+def _parse_entry(d, p):
+    es = struct.unpack_from('<H', d, p)[0]
+    uids = d[p + 2:p + 18]
+    noff, att, fs, fa, attx, nl = struct.unpack_from('<BBIIBB', d, p + 18)
+    return es, {'uids': uids, 'att': att, 'size': fs, 'addr': fa, 'attx': attx,
+                'name': d[p + noff:p + noff + 2 * nl].decode('utf-16le')}
+
+
+def parse_tree(d):
+    """the directory of a ROFS image as nested dicts {'entry', 'dirs': [...], 'files': [...]}"""
+    if d[:4] != b'ROFS':
+        raise ValueError('not a ROFS image (ROFx extensions are not supported here)')
+
+    def walk(off, entry):
+        size, pad, first, fblock, fsize = struct.unpack_from('<HBBII', d, off)
+        node = {'entry': entry, 'dirs': [], 'files': []}
+        p = off + first
+        while p < off + size:
+            es, e = _parse_entry(d, p)
+            if es == 0:
+                break
+            node['dirs'].append(walk(e['addr'], e))
+            p += es
+        p, end = fblock, fblock + fsize
+        while fsize and p < end:
+            es, e = _parse_entry(d, p)
+            if es == 0:
+                break
+            node['files'].append(e)
+            p += es
+        return node
+    return walk(struct.unpack_from('<I', d, 8)[0], None)
+
+
+def _entry_bytes(e, fill):
+    name = e['name'].encode('utf-16le')
+    n = ENTRY_HDR + len(name)
+    n += (4 - n) & 3
+    b = bytearray(fill * n)
+    uids = (bytes(e['uids']) + fill * 16)[:16]
+    struct.pack_into('<H', b, 0, n)
+    b[2:18] = uids
+    struct.pack_into('<BBIIBB', b, 18, ENTRY_HDR, e['att'], e['size'], e['addr'], e['attx'], len(e['name']))
+    b[ENTRY_HDR:ENTRY_HDR + len(name)] = name
+    return bytes(b)
+
+
+def serialize_tree(root, at, fill=b'\xff'):
+    """(bytes, tree size, files size) of a directory region placed at image offset `at`"""
+    dirs = []
+
+    def order(node):            # depth first, as rofsbuild places them
+        dirs.append(node)
+        for c in node['dirs']:
+            order(c)
+    order(root)
+    def span(start, entries):   # rofsbuild: pad to a word before each entry, the last one counted unpadded
+        n = start
+        for e in entries:
+            n += (4 - n) & 3
+            n += ENTRY_HDR + 2 * len(e['name'])
+        return n
+    for n in dirs:              # sizes
+        n['_raw'] = span(DIR_HDR, [c['entry'] for c in n['dirs']])
+        offs = 4 + 2 * (len(n['dirs']) + len(n['files']))
+        blk = n['_raw'] + offs + offs % 4
+        n['_blk'] = blk + ((4 - blk) & 3)
+        n['_fblk'] = span(0, n['files'])
+    pos = at
+    for n in dirs:
+        n['_pos'] = pos
+        pos += n['_blk']
+    tree = pos - at
+    for n in dirs:
+        n['_fpos'] = pos if n['files'] else 0
+        pos += n['_fblk'] + ((4 - n['_fblk']) & 3)
+    files = pos - at - tree
+    out = bytearray(fill * (pos - at))
+    for n in dirs:
+        o = n['_pos'] - at
+        struct.pack_into('<HBBII', out, o, n['_raw'], fill[0], DIR_HDR, n['_fpos'], n['_fblk'])
+        p, dir_offs = o + DIR_HDR, []
+        for c in n['dirs']:
+            e = _entry_bytes(dict(c['entry'], addr=c['_pos'], size=c['_raw']), fill)
+            dir_offs.append((_fold(c['entry']['name']), (p - o) >> 2))
+            out[p:p + len(e)] = e
+            p += len(e)
+        fp, file_offs = n['_fpos'] - at, []
+        for f in n['files']:
+            e = _entry_bytes(f, fill)
+            file_offs.append((_fold(f['name']), (fp - (n['_fpos'] - at)) >> 2))
+            out[fp:fp + len(e)] = e
+            fp += len(e)
+        arr = [len(n['dirs']), len(n['files'])] + [w for _, w in sorted(dir_offs)] + [w for _, w in sorted(file_offs)]
+        if max(arr, default=0) > 0xffff:
+            raise ValueError('directory too large for 16-bit offsets')
+        struct.pack_into('<%dH' % len(arr), out, o + n['_raw'], *arr)
+    for n in dirs:
+        for k in ('_raw', '_blk', '_fblk', '_pos', '_fpos'):
+            n.pop(k, None)
+    return bytes(out), tree, files
+
+
+def add_files(data, new_files):
+    """a copy of ROFS image `data` with `new_files` ({path: bytes}) added; a path that exists is an error.
+    Directories are created as needed; new entries take iAtt/iAttExtra from the image's first file entry."""
+    d = bytearray(data)
+    root = parse_tree(bytes(d))
+    proto = None
+
+    def first_file(n):
+        if n['files']:
+            return n['files'][0]
+        for c in n['dirs']:
+            f = first_file(c)
+            if f:
+                return f
+    proto = first_file(root) or {'att': 0x01, 'attx': 0xff}
+    dproto = (root['dirs'][0]['entry'] if root['dirs'] else {'att': 0x10, 'attx': 0xff, 'uids': b'\xff' * 16})
+    for path, body in sorted(new_files.items()):
+        parts = path.strip('/').split('/')
+        node = root
+        for part in parts[:-1]:
+            hit = [c for c in node['dirs'] if _fold(c['entry']['name']) == _fold(part)]
+            if hit:
+                node = hit[0]
+            else:
+                c = {'entry': {'uids': dproto['uids'], 'att': dproto['att'], 'attx': dproto['attx'], 'size': 0,
+                               'addr': 0, 'name': part}, 'dirs': [], 'files': []}
+                node['dirs'].append(c)
+                node = c
+        leaf = parts[-1]
+        if any(_fold(f['name']) == _fold(leaf) for f in node['files']):
+            raise ValueError('%s is already in the image (replace it instead)' % path)
+        at = (len(d) + 3) & ~3
+        d += b'\0' * (at - len(d)) + body
+        node['files'].append({'uids': bytes(body[:16]), 'att': proto['att'], 'attx': proto['attx'],
+                              'size': len(body), 'addr': at, 'name': leaf})
+    at = (len(d) + 3) & ~3
+    region, tree, files = serialize_tree(root, at)
+    d += b'\0' * (at - len(d)) + region
+    struct.pack_into('<IIII', d, 8, at, tree, at + tree, files)
+    struct.pack_into('<I', d, 36, len(d))
+    if len(d) > struct.unpack_from('<I', d, 44)[0]:
+        raise ValueError('the image grows past its iMaxImageSize')
+    return bytes(d)
+
+
+def lookup(d, path):
+    """(size, address) of a file found the file server's way (binary search over the sorted offsets), or None"""
+    off = struct.unpack_from('<I', d, 8)[0]
+    parts = path.strip('/').split('/')
+
+    def bsearch(n, getter, name):
+        lo, hi = 0, n - 1
+        while lo <= hi:
+            mid = (lo + hi) >> 1
+            p = getter(mid)
+            _, e = _parse_entry(d, p)
+            a, b = _fold(name), _fold(e['name'])
+            if a == b:
+                return e
+            if (a > b) - (a < b) < 0:
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        return None
+    for i, part in enumerate(parts):
+        size, pad, first, fblock, fsize = struct.unpack_from('<HBBII', d, off)
+        ndir, nfile = struct.unpack_from('<HH', d, off + size)
+        arr = off + size + 4
+        if i < len(parts) - 1:
+            e = bsearch(ndir, lambda k: off + 4 * struct.unpack_from('<H', d, arr + 2 * k)[0], part)
+            if not e:
+                return None
+            off = e['addr']
+        else:
+            e = bsearch(nfile, lambda k: fblock + 4 * struct.unpack_from('<H', d, arr + 2 * (ndir + k))[0], part)
+            return (e['size'], e['addr']) if e else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('img')

@@ -341,10 +341,8 @@ Results (screenshots/q-r30-strip.png, q-r15-strip.png, against the stock 808 in 
   rounded frames and gradients come out sharp at panel resolution (Qt draws vector content through the transform),
   bitmaps are upscaled; landscape (640x360 logical over 1920x1080) and taps (mapped through the view) work.
 - The components (toolbar, info banner, busy indicator) are 808-sized inside the scaled view, not scaled twice.
-- The virtual keyboard keeps H-808-res-vkb: under the transform its Avkon pen-input window (sized by C++ from the
-  QML `keyboardHeight`, logical now) shrank to nothing, so its process (peninputserver, SID 0x10281855, read with
-  `RProcess::SecureId()`) is skipped. Making it transform-aware needs its C++ height path (peninputqmllayout.dll);
-  that would also give its key labels and 9-slice relief the 3x look.
+- The virtual keyboard was first left out (its process skipped, its heights scaled by number) because it went
+  invisible under the transform; the cause and the fix are in the next section.
 - Not covered: Gallery (glx.exe) builds its view through the app booster with an OpenGL viewport and never takes
   these paths (its grid is unchanged); views in `SizeViewToRootObject` mode; Camera dies with KERN-EXEC 3 on the
   stock 808 too (no camera here).
@@ -361,15 +359,55 @@ Bugs met on the way (each has a regression test in tests/res808_layoutscale_test
 4. home screen KERN-EXEC 3 (widget experiment below): the trampoline went into an export that no ROM module
    imports, but another export at the same address (a C1/C2 constructor alias) is imported.
 
-Home-screen widgets (Xuikon), tried and left off (`WIDGET_PX = False` in gen.py, H-808-res-widgetpx):
+Home-screen widgets (Xuikon), tried at the code level and dropped (H-808-res-widgetpx; superseded by H-808-res-xnlayout below):
 - font sizes only (export 219, the function every widget font goes through): text larger than its 1x px boxes
   (shortcut labels clipped, clock digits gone);
 - every px value (the px/number case of Xuikon's vertical and horizontal unit conversions, 0x126a8 / 0x127e0,
-  `__aeabi_d2iz` -> x K): text right (clock digits as on the stock 808), but the widget slots grew x K twice
+  `__aeabi_d2iz` -> x K; code removed since): text right (clock digits as on the stock 808), but the widget slots grew x K twice
   (one oversized clock box): the home screen passes some sizes it took from Avkon's (scaled) layout as px. A fix
   would separate those (find where the home screen writes px into the widget DOM). 'u' units already follow Avkon's
   layout, cm/mm/in/pt/pc the twips (the real panel size).
 
+### Keyboard and home-screen widgets at native density: done (2026-11-29) [verified in QEMU, res30 and res15]
+
+Keyboard (H-808-res-vkb, now under the transform; the peninputserver skip and the height numbers are gone):
+- Its QML root is a full-screen canvas (`InputCanvas`, 360x640 logical; the keypad slides in at the bottom). Why
+  it was invisible: inputlib.dll export 597 sets the keyboard window's shape (`RWindowBase::SetShape`) from the
+  `sceneBoundingRect` of every visible item, i.e. logical px, so the window showed a 1/K slice where the 3x keyboard
+  is not drawn (the view itself was 1080x1920 and its root 360x640, read with gdb at the resize hook). Fix: the
+  call that appends each rect to the shape list (export 597 +0xd16) goes to qmlscale.s `shape`, which multiplies
+  the QRectF by K (`__aeabi_fmul`) when the view is a transformed QDeclarativeView (same test as the resize hook).
+- `keyboardHeight` (KeypadContainer `logicalVkbHeight`, "used for application layout size calculation") is read by
+  qmltouchinput's C++ (vkbHeightChanged slot) and published in P&S KPSUidAknFep 0x100056de key 5; apps shrink their
+  area by it, so it must be native: x K in the QML.
+- `touchInputSettings.screenDimensions()` (landscapeMode, preview panes) is already logical (640x360 / 360x640 at
+  res30, logged with a temporary console.log); dividing it by K made the landscape keyboard the portrait one
+  (regression test).
+- Result (k-12/k-13 vs the stock k-14/k-15): identical layout in portrait and landscape, key labels, relief and
+  candidate bar at panel resolution, taps type the right letters, the editor shrinks above the keyboard.
+
+Widgets (H-808-res-xnlayout): the compiled Xuikon layouts carry only the widgets' own numbers. Format: string table
+(u16 count; u16 length + TCardinality + bytes), then property records `<u16 name> 03 <u32 count> <u8 CSS primitive
+type> <value>`; px is CSS_PX (5) with an IEEE double, % (2) and numbers (1) relative, 'u' (0x1c) Avkon units. gen.py
+scales the single px values of length properties (width/height/left/top/padding/margin/border/font-size...),
+11623 values in 118 files (every widget, 9 languages), writes them into the build dir at their ROFS paths, and one
+`[[rom.rofs_replace]] built_tree` entry (new in device.py) puts them over ROFS1/2. The home screen reads them from Z:
+(the seed's C: only names Z: paths), so no fresh phone is needed. Result (w-01/w-06 vs the stock w-09): flip clock,
+date, shortcut labels and the calendar widget as on the stock 808; the calendar header's date fades out a few px
+earlier than on stock.
+
+Page dots (H-808-res-hsdots): not in any layout file. Found by breaking on ws32's `CWindowGc::BitBltMasked` only for
+targets in the dots' band (y 1650..1745) during a rotation: the blit came from aknskins.dll, called from
+xn3layoutengine.dll +0x2a4e1, `AknsDrawUtils::DrawFrame` in CXnBackgroundManager's draw with the rect at +0x9c and a
+skin item chosen by page count and current page (+0x94). That rect is set in its size-change handler (+0x2a584) from
+hard-coded px: x = width/2 - 70, y = (rect bottom - the toolbar's Avkon layout height) - 15, size 140 x 15. The
+instructions there cannot hold 420 (Thumb imm8), so the sequence at +0x2a61a calls qmlscale.s `xndots` (through a
+trampoline in unused export 140, the slot the removed widgetpx experiment used) which stores the rect x K. Result
+(w-13/w-15/w-16): the dots at the stock 808's size and place in portrait and landscape, at 3x and 1.5x.
+
+The assembled scaler and helper are `[[rom.blobs]]` now (built into the build dir, romcompose `--blob`), not hex
+lines in the patch files.
+
 Where this leaves the "one scaling point per toolkit" plan: Avkon (+ Qt widgets) native, Qt Quick native for views
-of the usual kind, the keyboard by numbers, Xuikon widgets 1x text (fonts and boxes need the px separation above),
-legacy apps still need GPU upscaling.
+of the usual kind (the keyboard included), Xuikon widgets native through their layout data, legacy apps still need
+GPU upscaling.

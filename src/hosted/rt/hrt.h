@@ -5,48 +5,22 @@
 // getting in the way. docs/hosted-eka2/.
 #pragma once
 #include <stdint.h>
-#include <stddef.h>
 #include <stdarg.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// ---- Linux ARM EABI syscall numbers (arch/arm/tools/syscall.tbl) ----
-enum {
-	SYS_exit = 1, SYS_fork = 2, SYS_read = 3, SYS_write = 4, SYS_open = 5, SYS_close = 6,
-	SYS_getpid = 20, SYS_kill = 37, SYS_munmap = 91, SYS_clone = 120, SYS_mprotect = 125,
-	SYS_sched_yield = 158, SYS_nanosleep = 162, SYS_prctl = 172, SYS_rt_sigreturn = 173,
-	SYS_rt_sigaction = 174, SYS_rt_sigprocmask = 175, SYS_mmap2 = 192, SYS_gettid = 224,
-	SYS_futex = 240, SYS_exit_group = 248, SYS_tgkill = 268, SYS_waitid = 280,
-	SYS_openat = 322, SYS_wait4 = 114, SYS_clock_gettime = 263,
-	SYS_seccomp = 383, SYS_memfd_create = 385, SYS_process_vm_readv = 376,
-	SYS_ARM_cacheflush = 0x0f0002, SYS_ARM_set_tls = 0x0f0005, SYS_ARM_get_tls = 0x0f0006,
-};
+// per CPU (rt/arm, rt/a64: -I picks one): size_t, system call numbers and stub, Linux structure layouts
+#include "hrt_cpu.h"
 
-static inline long hsys6(long n, long a, long b, long c, long d, long e, long f) {
-	register long r0 __asm__("r0") = a;
-	register long r1 __asm__("r1") = b;
-	register long r2 __asm__("r2") = c;
-	register long r3 __asm__("r3") = d;
-	register long r4 __asm__("r4") = e;
-	register long r5 __asm__("r5") = f;
-	register long r7 __asm__("r7") = n;
-	__asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory");
-	return r0;
-}
-#define hsys(n, ...) hsys_n(n, ##__VA_ARGS__, 0, 0, 0, 0, 0, 0)
-#define hsys_n(n, a, b, c, d, e, f, ...) hsys6((n), (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 
 // ---- memory ----
 enum { PROT_NONE = 0, PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4,
        MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 0x10, MAP_ANONYMOUS = 0x20,
        MAP_NORESERVE = 0x4000, MAP_POPULATE = 0x8000, MAP_FIXED_NOREPLACE = 0x100000 };
 void *hmmap(void *addr, size_t len, int prot, int flags, int fd, uint32_t off);
-static inline int hmunmap(void *a, size_t n) { return hsys(SYS_munmap, a, n); }
 static inline int hmemfd(const char *name) { return hsys(SYS_memfd_create, name, 0); }
-static inline int hftruncate(int fd, uint32_t n) { return hsys(194 /* ftruncate64 */, fd, 0, n, 0); }
-#define HMAP_FAILED(p) ((uint32_t)(p) > 0xfffff000u)
 
 void *memcpy(void *d, const void *s, size_t n);
 void *memmove(void *d, const void *s, size_t n);
@@ -59,7 +33,6 @@ int strcmp(const char *a, const char *b);
 __attribute__((noreturn)) void hexit(int code);
 static inline int hgetpid(void) { return hsys(SYS_getpid); }
 static inline int hgettid(void) { return hsys(SYS_gettid); }
-static inline int hfork(void) { return hsys(SYS_fork); }
 int hwait(int pid);                                           // exit code, or 128+signal
 // a raw thread sharing the address space; fn runs on its own stack, returns -> thread exits.
 // *ctid is cleared and futex-woken when it exits (CLONE_CHILD_CLEARTID).
@@ -76,7 +49,7 @@ static inline int hfutex_wait(volatile int *a, int v) { return hsys(SYS_futex, a
 static inline int hfutex_wake(volatile int *a, int n) { return hsys(SYS_futex, a, FUTEX_WAKE, n); }
 // wait at most aUs microseconds (returns -110 ETIMEDOUT on timeout)
 static inline int hfutex_wait_us(volatile int *a, int v, uint32_t aUs) {
-	struct { int32_t s, ns; } ts = { (int32_t)(aUs / 1000000), (int32_t)(aUs % 1000000) * 1000 };
+	htimespec ts = { (int32_t)(aUs / 1000000), (int32_t)(aUs % 1000000) * 1000 };
 	return hsys(SYS_futex, a, FUTEX_WAIT, v, &ts);
 }
 
@@ -87,7 +60,7 @@ static inline int hfutex_wait_us(volatile int *a, int v, uint32_t aUs) {
 static inline int hpfutex_wait(volatile int *a, int v) { return hsys(SYS_futex, a, FUTEX_WAIT | FUTEX_PRIVATE, v, 0); }
 static inline int hpfutex_wake(volatile int *a, int n) { return hsys(SYS_futex, a, FUTEX_WAKE | FUTEX_PRIVATE, n); }
 static inline int hpfutex_wait_us(volatile int *a, int v, uint32_t aUs) {
-	struct { int32_t s, ns; } ts = { (int32_t)(aUs / 1000000), (int32_t)(aUs % 1000000) * 1000 };
+	htimespec ts = { (int32_t)(aUs / 1000000), (int32_t)(aUs % 1000000) * 1000 };
 	return hsys(SYS_futex, a, FUTEX_WAIT | FUTEX_PRIVATE, v, &ts);
 }
 
@@ -98,26 +71,6 @@ uint64_t hcounter(void);                                      // the generic tim
 uint32_t hcounter_freq(void);                                 // its frequency (CNTFRQ), 0 if unknown
 void hsleep_us(uint32_t us);
 
-// ---- signals (ARM compat ucontext layout, arch/arm/include/asm/ucontext.h) ----
-typedef struct {
-	uint32_t trap_no, error_code, oldmask;
-	uint32_t r[11];         // r0..r10
-	uint32_t fp, ip, sp, lr, pc, cpsr, fault_address;
-} hsigcontext;
-typedef struct {
-	uint32_t uc_flags, uc_link;
-	uint32_t ss_sp, ss_flags, ss_size;
-	hsigcontext mc;
-	uint32_t sigmask[32];   // sigset_t (128 bytes in the kernel's compat ucontext)
-} hucontext;
-typedef struct {
-	int si_signo, si_errno, si_code;
-	union {
-		struct { uint32_t addr; } fault;              // SIGSEGV/SIGILL/SIGBUS: si_addr
-		struct { uint32_t call_addr; int syscall; uint32_t arch; } sys;  // SIGSYS
-		uint32_t pad[29];
-	};
-} hsiginfo;
 enum { SIGILL = 4, SIGTRAP = 5, SIGABRT = 6, SIGBUS = 7, SIGKILL = 9, SIGUSR1 = 10, SIGSEGV = 11,
        SIGUSR2 = 12, SIGALRM = 14, SIGTERM = 15, SIGCHLD = 17, SIGSYS = 31 };
 typedef void (*hsighandler)(int, hsiginfo *, hucontext *);
@@ -125,9 +78,6 @@ int hsigaction(int sig, hsighandler h, uint32_t extra_flags);  // SA_SIGINFO|SA_
 enum { SA_NODEFER = 0x40000000, SA_ONSTACK = 0x08000000, SA_RESTART = 0x10000000 };
 int hsigunblock(int sig);
 
-// ---- seccomp: an svc instruction (ARM, 4 bytes) at an address in [lo, hi) raises SIGSYS instead of
-// making a Linux syscall (si_call_addr = the address after it); every other svc goes through ----
-int hseccomp_trap_range(uint32_t lo, uint32_t hi);
 
 // ---- environment (htest --env NAME=VALUE / --trace MASK) ----
 const char *hgetenv(const char *name);

@@ -158,7 +158,7 @@ Total: about 2-3 weeks. Phase 0 can run in parallel with phase 1's dependency bu
 - Host tools present: NDK 28.2.13676358 (r28c), platforms android-35/36, build-tools 35-36.1, platform-tools
   (adb 1.0.41), CMake 3.22.1 in ~/Android/Sdk. Still to check on the phone: `adb devices`, `adb shell getconf
   PAGE_SIZE`.
-- Phone: SM-S918B (S23 Ultra), Android 17, page size 4096 (checked over adb); serial R5CW226ADBF.
+- Phone: SM-S918B (S23 Ultra), Android 17, page size 4096 (checked over adb).
 - Black bars: the picture keeps its aspect ratio (letterbox); a different guest rendering resolution may
   come later.
 - Memory card: 1 GB in the bundle. Audio: off (the audiodev stays none until the owner asks).

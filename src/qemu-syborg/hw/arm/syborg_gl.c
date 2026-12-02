@@ -56,17 +56,177 @@
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 
+/* SYBORG_GL_STATS: GPU work per presented frame (Nokia N9 2026-12-02: ~250 ms of PowerVR SGX530 work per frame, measured
+   as the wait in eglMakeCurrent onto the window). Render-target changes cost most on a tile-based GPU: each one
+   stores the target's tiles and loads them back on return */
+static uint64_t gls_fb_changes, gls_clears, gls_draws, gls_copytex, gls_texup;
+static double gls_fan_px, gls_cover_px;   /* OpenVG fills: pixels the stencil fans and the covers touch */
+static GLint gls_fb_cur = -1;
+static void vg_pass_end(GLuint leaving);  /* below: an OpenVG surface's scratch stencil not stored (tile GPUs) */
+/* SYBORG_GL_STATS: the render passes by target size (a pass = the work between two target changes): passes, draws,
+   clears. gls_pass_w/h: the size of the target bound last (bind_surf, compose, the window) */
+static int gls_pass_w, gls_pass_h;
+static uint64_t gls_pass_draws0, gls_pass_clears0;
+static struct { int w, h; uint64_t passes, draws, clears, empty; } gls_pass[24];
+static void gls_pass_end(void)
+{
+    uint64_t d = gls_draws - gls_pass_draws0, c = gls_clears - gls_pass_clears0;
+    gls_pass_draws0 = gls_draws;
+    gls_pass_clears0 = gls_clears;
+    if (!d && !c) {
+        return;
+    }
+    for (int i = 0; i < 24; i++) {
+        if (!gls_pass[i].passes || (gls_pass[i].w == gls_pass_w && gls_pass[i].h == gls_pass_h)) {
+            gls_pass[i].w = gls_pass_w;
+            gls_pass[i].h = gls_pass_h;
+            gls_pass[i].passes++;
+            gls_pass[i].draws += d;
+            gls_pass[i].clears += c;
+            gls_pass[i].empty += !d;
+            return;
+        }
+    }
+}
+static int gls_flush_on_switch = -1;
+static inline void gls_bind_fb(GLenum t, GLuint f)
+{
+    if ((GLint)f != gls_fb_cur) {
+        gls_pass_end();
+    }
+    if ((GLint)f != gls_fb_cur && gls_fb_cur > 0) {
+        vg_pass_end((GLuint)gls_fb_cur);
+        if (gls_flush_on_switch < 0) {
+            gls_flush_on_switch = getenv("SYBORG_GL_FLUSH_ON_SWITCH") != NULL;
+        }
+        if (gls_flush_on_switch) {
+            epoxy_glFlush();            /* experiment: the render of the target left behind kicked now */
+        }
+    }
+    if ((GLint)f != gls_fb_cur) {
+        gls_fb_changes++;
+        gls_fb_cur = (GLint)f;
+    }
+    epoxy_glBindFramebuffer(t, f);
+}
+static inline void gls_clear(GLbitfield m) { gls_clears++; epoxy_glClear(m); }
+static inline void gls_draw_arrays(GLenum m, GLint f, GLsizei n) { gls_draws++; epoxy_glDrawArrays(m, f, n); }
+static inline void gls_copy_tex(GLenum t, GLint l, GLenum i, GLint x, GLint y, GLsizei w, GLsizei h, GLint b)
+{
+    gls_copytex++;
+    epoxy_glCopyTexImage2D(t, l, i, x, y, w, h, b);
+}
+static inline void gls_tex_sub(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty,
+                               const void *p)
+{
+    gls_texup++;
+    epoxy_glTexSubImage2D(t, l, x, y, w, h, f, ty, p);
+}
+static uint64_t gls_op_ns[64], gls_op_n[64];   /* SYBORG_GL_STATS: host time and count per command (op & 63) */
+static uint64_t gls_mc, gls_mc_ctx, gls_mc_ns;
+static int64_t gls_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ll + t.tv_nsec; }
+static inline EGLBoolean gls_make_current(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c)
+{
+    int64_t t = gls_now_ns();
+    gls_mc++;
+    gls_mc_ctx += epoxy_eglGetCurrentContext() != c;
+    EGLBoolean r = epoxy_eglMakeCurrent(d, dr, rd, c);
+    gls_mc_ns += gls_now_ns() - t;
+    return r;
+}
+#undef eglMakeCurrent
+#define eglMakeCurrent gls_make_current
+/* the device's streamed vertices (every draw uploads its own: glBufferData into s->vbo): each upload into a buffer of
+   a ring of its own. Re-specifying the one buffer the previous, still queued draw reads made PowerVR SGX530 (Nokia N9,
+   2026-12-02) wait for the GPU at every draw: ~30 ms per OpenVG fill. The guest's own GLES buffers are not touched.
+   SYBORG_GL_NO_VBO_RING=1: as before. */
+#define GLS_RING 128
+static GLuint gls_stream_vbo;           /* s->vbo, set at init */
+static GLuint gls_ring[GLS_RING];
+static int gls_ring_i, gls_ring_on = -1;
+static GLuint gls_ab;                   /* GL_ARRAY_BUFFER as bound through glBindBuffer */
+static inline int gls_ring_member(GLuint b)
+{
+    if (b == gls_stream_vbo) {
+        return 1;
+    }
+    for (int i = 0; i < GLS_RING; i++) {
+        if (gls_ring[i] == b) {
+            return b != 0;
+        }
+    }
+    return 0;
+}
+static inline void gls_bind_buffer(GLenum t, GLuint b)
+{
+    if (t == GL_ARRAY_BUFFER) {
+        gls_ab = b;
+    }
+    epoxy_glBindBuffer(t, b);
+}
+static inline void gls_buffer_data(GLenum t, GLsizeiptr n, const void *d, GLenum u)
+{
+    if (gls_ring_on < 0) {
+        gls_ring_on = !getenv("SYBORG_GL_NO_VBO_RING");
+    }
+    if (gls_ring_on && t == GL_ARRAY_BUFFER && u == GL_STREAM_DRAW && gls_stream_vbo && gls_ab && gls_ring_member(gls_ab)) {
+        GLuint *r = &gls_ring[gls_ring_i++ % GLS_RING];
+        if (!*r) {
+            epoxy_glGenBuffers(1, r);
+        }
+        gls_ab = *r;
+        epoxy_glBindBuffer(GL_ARRAY_BUFFER, *r);
+    }
+    epoxy_glBufferData(t, n, d, u);
+}
+#undef glBindBuffer
+#define glBindBuffer gls_bind_buffer
+#undef glBufferData
+#define glBufferData gls_buffer_data
+#undef glBindFramebuffer
+#define glBindFramebuffer gls_bind_fb
+#undef glClear
+#define glClear gls_clear
+#undef glDrawArrays
+#define glDrawArrays gls_draw_arrays
+#undef glCopyTexImage2D
+#define glCopyTexImage2D gls_copy_tex
+#undef glTexSubImage2D
+#define glTexSubImage2D gls_tex_sub
+
 /* present=kms (the hosted GL server on a phone's own panel, glserver --kms): the server gives the EGL display
    (GBM platform) and a window-capable config before the first GL use, and gets each presented buffer after
    eglSwapBuffers (it page-flips it onto the panel). Unset (QEMU, Android): surfaceless, as before. */
 EGLDisplay syborg_gl_ext_dpy;
 EGLConfig syborg_gl_ext_cfg;
 void (*syborg_gl_after_swap)(void);
+int syborg_gl_kms_fit;
+/* the hosted GL server: one thread does all GL, so the device's context stays current between kicks. QEMU releases it
+   after each kick for its main loop; PowerVR (Nokia N9, 2026-12-02) synced on every switch: 2 x ~10 ms per kick,
+   63.9 of 70 s of GL requests during the 808's boot */
+int syborg_gl_keep_current;
+/* glserver --compose-direct (Nokia N9, 2026-12-02): with the panel's window bound (--window-bound), a composition draws its
+   layers straight into the window, scaled to the panel placement, instead of into the screen texture and then copying
+   that onto the window: one full-screen pass a frame instead of two on a tile-based GPU (PowerVR SGX530: every pass
+   costs its whole target). A re-present runs the last composition again; a screenshot composes it into the screen
+   texture once (syborg_gl_compose_screen_texture). */
+int syborg_gl_compose_direct;
+/* glserver --present-swap (Nokia N9, 2026-12-02): an OpenVG present hands the surface's colour texture to the scan-out
+   image and takes the image's old texture as the surface's storage, instead of copying the whole surface (a full pass
+   per frame on the tile-based SGX). The surface's content then lives in the image: before anything draws into or reads
+   the surface it is copied back (surf_need), unless the next operation overwrites the whole surface (ALF's full canvas
+   copy, a full clear). Not for multisampled, adopted or OpenGL ES-attached surfaces. */
+int syborg_gl_present_swap;     /* glserver --fit: kms presents with the fractional fit (syborg_gl_present.h kms = 2) */
+/* the draw surface of a context that renders only into FBOs: EGL_NO_SURFACE (EGL_KHR_surfaceless_context, Mesa), or a
+   tiny window surface the server makes where the driver needs one (glserver --dummy-surface: PowerVR SGX's Mesa
+   crashed in glBindTexture on surfaceless contexts, Nokia N9 2026-12-02) */
+EGLSurface syborg_gl_nosurf = EGL_NO_SURFACE;     /* glserver --fit: kms presents with the fractional fit (syborg_gl_present.h kms = 2) */
 /* present=kms: called after the picture is drawn and before the swap (panel size, where the picture is, guest
    screen size): the server draws around it (its key strip) and keeps the geometry for touch input */
 void (*syborg_gl_overlay)(int pw, int ph, const SyglPlace *pl, int sw, int sh);
 
 OBJECT_DECLARE_SIMPLE_TYPE(SyborgGlState, SYBORG_GL)
+static SyborgGlState *GlsState;         /* the device (one), for helpers called without it (surf_need) */
 
 #define MAX_SURF 4096                   /* sanity caps: hash tables, these only stop runaways */
 #define MAX_TEX  65536
@@ -87,11 +247,43 @@ typedef struct {
     int samples;                        /* its sample count now (0: single-sampled) */
     uint64_t mem;                       /* GPU bytes counted for it (EGL_NOK_resource_profiling) */
     int adopted;                        /* its colour is an image texture's storage (SYGL_SURF_ADOPT) */
+    int ds_discarded;                   /* its depth/stencil was discarded at a pass end: clear before a fill */
+    int gl2;                            /* attached to an OpenGL ES context's framebuffer (gl2_surf_fbo): never swapped */
+    struct GlScanS *undef_scan;         /* present_swap: its colour went to this scan-out image at the last present; its
+                                           own storage is undefined until restored from there (surf_need) */
 } GlSurf;
+
+/* OpenVG surfaces' stencil is scratch between fills (each fill leaves it clear). On a tile-based GPU every render
+   pass stores its target's depth/stencil and the next one loads it back: ~1.8 MB each way for a 360x640 surface,
+   ~9 passes a frame on the Nokia N9's SGX530 (2026-12-02). When a pass leaves the surface of the last fill its
+   depth/stencil is discarded (EXT_discard_framebuffer) and the next fill clears the stencil first (no load either).
+   SYBORG_GL_NO_DISCARD=1: as before. */
+static GlSurf *VgPassSurf;              /* the surface the last fill drew into, while its pass is open */
+static int VgDiscard = -1;              /* the driver has EXT_discard_framebuffer and it is wanted */
+static void vg_pass_end(GLuint leaving)
+{
+    GlSurf *g = VgPassSurf;
+    if (!g || leaving != (g->msfbo ? g->msfbo : g->fbo)) {
+        return;
+    }
+    VgPassSurf = NULL;
+    if (VgDiscard < 0) {
+        VgDiscard = epoxy_has_gl_extension("GL_EXT_discard_framebuffer") && !getenv("SYBORG_GL_NO_DISCARD");
+    }
+    if (VgDiscard) {
+        static const GLenum att[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+        glDiscardFramebufferEXT(GL_FRAMEBUFFER, 2, att);    /* still bound: the caller rebinds next */
+        g->ds_discarded = 1;
+    }
+}
 typedef struct { uint64_t k; uint32_t owner, key, gen, w, h; GLuint tex; uint64_t mem; } GlTex;
 /* a GCE surface's image for composition: from an EGL window (host: GL rows bottom-up) or read from
    guest memory (rows top-down, guest pixel format) */
-typedef struct { uint32_t sid[4]; GLuint tex; uint32_t w, h, fmt; int host, used; uint32_t owner; } GlScan;
+typedef struct GlScanS { uint32_t sid[4]; GLuint tex; uint32_t w, h, fmt; int host, used; uint32_t owner;
+    GlSurf *undef_surf;                 /* present_swap: the surface whose content this image holds (surf_need) */
+} GlScan;
+static void surf_need(GlSurf *g, int full);
+struct SyborgGlState;
 #define SCAN_PER_OWNER 16                /* scan-out images one process may claim (review H1) */
 
 /* One execution of commands (phase 5): a kick's on the vCPU, a job's on the GL worker, a host batch's. The
@@ -213,6 +405,8 @@ struct SyborgGlState {
     uint64_t glerrors;              /* GL errors seen (logged the first few) */
     /* statistics (SYBORG_GL_STATS=1 prints them every 5 s; the `stats` property later) */
     uint64_t st_kicks, st_kick_ns, st_compose, st_compose_ns, st_read_ns, st_fills, st_dropped;
+    uint64_t st_present_ns, st_swap_ns, st_layers;   /* SYBORG_GL_STATS: compose's present, its swap; layers drawn */
+    uint64_t st_mc_in_ns, st_after_ns, st_mc_out_ns; /* present: MakeCurrent onto the window, after_swap, back */
     uint64_t st_vg2, st_egl;        /* OpenVG and EGL calls (phase 3: calls per kick) */
     uint64_t st_in_direct, st_in_copied;   /* GLES input bytes read in place / copied (phase 4) */
     struct { uint8_t *p; size_t cap, used; } tmp[8];  /* per-call scratch arena (gl_tmp), kept across kicks */
@@ -227,15 +421,26 @@ struct SyborgGlState {
     GLuint vgProg;                  /* OpenVG: solid paint (src/khr, vg-host.md) */
     GLint vgSize, vgColor, vgKind, vgMode, vgM0, vgM1, vgM2, vgImgSize, vgTex;
     GLint vgG, vgR, vgSpread, vgRamp, vgCT, vgCTs, vgCTb, vgBlend, vgDst;
+    /* the paint shader specialised per (kind 0..4, colour transform 0/1, shader blend 0..3), made on first use: the
+       generic one branches on uniforms and PowerVR SGX530 (Nokia N9, 2026-12-02) ran every branch for every pixel,
+       ~100 ms per fill; the stencil pass needs no paint at all (vgStencil) */
+    struct VgProgVar { GLuint prog; GLint loc[18]; } vgVar[5][2][4][3][5];   /* kind, ct, blend, affine, mode (vg_variant) */
+    GLint vgGen[18];                /* the generic program's locations */
+    GLuint vgStencil;
+    GLint vgStencilSize;
     GLuint rampTex;
     GLuint dstTex;                  /* the target's pixels for the blend modes GL cannot express (vg_fill) */
     uint8_t ramp[RAMP_N * 4];
     GLuint cpProg;                  /* composition */
-    GLint cpSize, cpTex, cpFmt, cpAlpha;
+    GLint cpSize, cpTex, cpFmt, cpAlpha, cpRGBOut;
+    struct { GLuint prog; GLint size, tex, alpha; } cpVar[7][2];   /* cp_use: per format and RGB out */
+    uint32_t *lastComp;             /* the last SYGL_COMPOSE's words (compose_direct: re-presents, screenshots) */
+    size_t lastCompN, lastCompCap;
     GLuint scrFbo, scrTex;
     uint32_t scrW, scrH;
     GlScan scan[MAX_SCAN];
     uint8_t *cpix;                  /* composition scratch */
+    uint8_t *upk;                   /* a layer's rows packed for one upload (GLES 2: no row length) */
     /* asynchronous frame read-back (GLES 3): compose reads into a PBO with a fence and returns;
        a timer on the main loop writes the frame into guest RAM when the GPU is done */
     GLuint pbo;
@@ -245,6 +450,7 @@ struct SyborgGlState {
     QEMUTimer *rb_timer;
     uint64_t st_async, st_async_wait;
     size_t cpixcap;
+    size_t upkcap;
     float *vgv;                     /* vertex scratch for fills */
     size_t vgvcap;
     GLint uSize, uTexOn, uHasRGB, uHasA, uEnv, uEnvColor, uAlphaFunc, uAlphaRef, uFog, uFogColor;
@@ -352,6 +558,152 @@ static GLuint compile(GLenum type, const char *src)
     return s;
 }
 
+/* the OpenVG paint program's sources (gl_init_now) and its uniforms, in the order of SyborgGlState's vg* fields */
+static const char *VgVs, *VgFs;
+static const char *const VgUniforms[18] = { "uSize", "uColor", "uKind", "uMode", "uM0", "uM1", "uM2", "uImgSize", "uTex",
+                                            "uG", "uR", "uSpread", "uRamp", "uCT", "uCTs", "uCTb", "uBlend", "uDst" };
+
+static void vg_locs(GLuint prog, GLint *loc)
+{
+    for (int i = 0; i < 18; i++) {
+        loc[i] = glGetUniformLocation(prog, VgUniforms[i]);   /* -1 for one a variant has as a constant: no-op */
+    }
+}
+
+/* the vg* uniform locations the fill code sets are the bound program's */
+static void vg_apply(SyborgGlState *s, const GLint *l)
+{
+    s->vgSize = l[0]; s->vgColor = l[1]; s->vgKind = l[2]; s->vgMode = l[3]; s->vgM0 = l[4]; s->vgM1 = l[5];
+    s->vgM2 = l[6]; s->vgImgSize = l[7]; s->vgTex = l[8]; s->vgG = l[9]; s->vgR = l[10]; s->vgSpread = l[11];
+    s->vgRamp = l[12]; s->vgCT = l[13]; s->vgCTs = l[14]; s->vgCTb = l[15]; s->vgBlend = l[16]; s->vgDst = l[17];
+}
+
+/* the paint program for this fill: kind (0 colour, 1 image, 2 pattern, 3 linear, 4 radial), colour transform, shader
+   blend, affine (0 no: the paint coordinate per pixel; 1 a varying; 2 a varying and the fill inside the image: no
+   bounds test) and mode (image mode, pattern tiling or gradient spread as a constant; 4: a uniform); made on first
+   use (SYBORG_GL_VG_GENERIC=1: the generic program, as before).
+   N9 2026-12-02 (tools/hosted/n9/fillprobe.c on the SGX530, a full 360x640 image pass): the image paint with the
+   coordinate per pixel, its bounds test with discard and a branch on the mode uniform ran at 8.5 Mpx/s (27 ms per
+   pass, ALF's canvas copy every frame); a varying read as it is without the branch at 155-186 Mpx/s. The branch on a
+   uniform alone made 155 -> 24. */
+static void vg_variant(SyborgGlState *s, int kind, int ct, int blend, int affine, int mode, int w, int h)
+{
+    static int generic = -1;
+    if (generic < 0) {
+        generic = getenv("SYBORG_GL_VG_GENERIC") != NULL;
+    }
+    static int nofast = -1;
+    if (nofast < 0) {
+        nofast = getenv("SYBORG_GL_VG_NO_FASTP") != NULL;   /* the paint coordinate per pixel, the mode a uniform */
+    }
+    if (nofast || kind == 0 || affine < 0 || affine > 2) {
+        affine = 0;
+    }
+    if (nofast || mode < 0 || mode > 3 || kind == 0) {
+        mode = 4;
+    }
+    if (generic || kind < 0 || kind > 4 || blend < 0 || blend > 3) {
+        glUseProgram(s->vgProg);
+        vg_apply(s, s->vgGen);
+    } else {
+        struct VgProgVar *v = &s->vgVar[kind][ct ? 1 : 0][blend][affine][mode];
+        if (!v->prog) {
+            char head[192];
+            int o = snprintf(head, sizeof(head), "#define KIND %d\n#define CT %d\n#define BLEND %d\n", kind, ct ? 1 : 0,
+                             blend);
+            if (affine) {
+                o += snprintf(head + o, sizeof(head) - o, "#define FASTP 1\n%s", affine == 2 ? "#define INSIDE 1\n" : "");
+            }
+            if (mode < 4) {
+                snprintf(head + o, sizeof(head) - o, kind >= 3 ? "#define SPREAD %d\n" : "#define MODE %d\n", mode);
+            }
+            const char *src[2] = { head, VgFs };
+            const char *vsrc[2] = { head, VgVs };
+            GLuint f = glCreateShader(GL_FRAGMENT_SHADER), vs = glCreateShader(GL_VERTEX_SHADER);
+            GLint ok = 0;
+            glShaderSource(vs, 2, vsrc, NULL);
+            glCompileShader(vs);
+            glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+            if (!ok) {
+                char log[1024];
+                glGetShaderInfoLog(vs, sizeof(log), NULL, log);
+                error_report("syborg-gl: OpenVG paint variant %d/%d/%d/%d/%d vertex: %s", kind, ct, blend, affine, mode, log);
+            }
+            glShaderSource(f, 2, src, NULL);
+            glCompileShader(f);
+            glGetShaderiv(f, GL_COMPILE_STATUS, &ok);
+            if (!ok) {
+                char log[1024];
+                glGetShaderInfoLog(f, sizeof(log), NULL, log);
+                error_report("syborg-gl: OpenVG paint variant %d/%d/%d/%d/%d: %s", kind, ct, blend, affine, mode, log);
+            }
+            v->prog = glCreateProgram();
+            glAttachShader(v->prog, vs);
+            glAttachShader(v->prog, f);
+            glBindAttribLocation(v->prog, 0, "aPos");
+            glLinkProgram(v->prog);
+            vg_locs(v->prog, v->loc);
+        }
+        glUseProgram(v->prog);
+        vg_apply(s, v->loc);
+    }
+    glUniform2f(s->vgSize, w, h);
+}
+
+/* the composition/copy program for a format (uFmt values) and RGB out (into a window), with size, texture unit 0 and
+   alpha 1 set; s->cpAlpha is then the bound program's. Per format: a branch on a uniform runs per pixel on the
+   PowerVR SGX530 (N9 2026-12-02, tools/hosted/n9/fillprobe.c: 155 -> 24 Mpx/s); SYBORG_GL_CP_GENERIC=1: one program
+   with the format as a uniform, as before. */
+static const char *CpVs, *CpFs;
+static void cp_use(SyborgGlState *s, int fmt, int rgbout, float w, float h)
+{
+    static int generic = -1;
+    if (generic < 0) {
+        generic = getenv("SYBORG_GL_CP_GENERIC") != NULL;
+    }
+    rgbout = rgbout ? 1 : 0;
+    if (generic || fmt < 0 || fmt > 6) {
+        glUseProgram(s->cpProg);
+        s->cpAlpha = glGetUniformLocation(s->cpProg, "uAlpha");
+        glUniform1i(s->cpFmt, fmt);
+        glUniform1i(s->cpRGBOut, rgbout);
+        glUniform2f(s->cpSize, w, h);
+        glUniform1i(s->cpTex, 0);
+        glUniform1f(s->cpAlpha, 1);
+        return;
+    }
+    typeof(s->cpVar[0][0]) *v = &s->cpVar[fmt][rgbout];
+    if (!v->prog) {
+        char head[64];
+        snprintf(head, sizeof(head), "#define FMT %d\n#define RGBOUT %d\n", fmt, rgbout);
+        const char *src[2] = { head, CpFs };
+        GLuint f = glCreateShader(GL_FRAGMENT_SHADER);
+        GLint ok = 0;
+        glShaderSource(f, 2, src, NULL);
+        glCompileShader(f);
+        glGetShaderiv(f, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetShaderInfoLog(f, sizeof(log), NULL, log);
+            error_report("syborg-gl: composition variant %d/%d: %s", fmt, rgbout, log);
+        }
+        v->prog = glCreateProgram();
+        glAttachShader(v->prog, compile(GL_VERTEX_SHADER, CpVs));
+        glAttachShader(v->prog, f);
+        glBindAttribLocation(v->prog, 0, "aPos");
+        glBindAttribLocation(v->prog, 1, "aUV");
+        glLinkProgram(v->prog);
+        v->size = glGetUniformLocation(v->prog, "uSize");
+        v->tex = glGetUniformLocation(v->prog, "uTex");
+        v->alpha = glGetUniformLocation(v->prog, "uAlpha");
+    }
+    glUseProgram(v->prog);
+    s->cpAlpha = v->alpha;
+    glUniform2f(v->size, w, h);
+    glUniform1i(v->tex, 0);
+    glUniform1f(v->alpha, 1);
+}
+
 static int gl_init_now(SyborgGlState *s);
 static int gl_job_init(SyborgGlState *s);
 
@@ -396,7 +748,8 @@ static int gl_init_now(SyborgGlState *s)
     }
 #endif
     eglBindAPI(EGL_OPENGL_ES_API);
-    for (int v = 3; v >= 2 && (s->ctx == EGL_NO_CONTEXT || !s->ctx); v--) {   /* GLES 3 if we can */
+    /* SYBORG_GL_ES2=1: GLES 2 even where 3 exists (the paths of GLES 2-only GPUs, e.g. the N9's SGX530, tested on a PC) */
+    for (int v = getenv("SYBORG_GL_ES2") ? 2 : 3; v >= 2 && (s->ctx == EGL_NO_CONTEXT || !s->ctx); v--) {
         const EGLint cattr[] = { EGL_RENDERABLE_TYPE, v == 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT,
 #ifdef __ANDROID__
                                  EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_RED_SIZE, 8,
@@ -418,7 +771,7 @@ static int gl_init_now(SyborgGlState *s)
         s->ctx = eglCreateContext(s->dpy, n ? cfg : EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, xattr);
         gl2_cfg = n ? cfg : EGL_NO_CONFIG_KHR;     /* OpenGL ES 2 contexts share with this one */
         s->cfg = gl2_cfg;
-        if (s->ctx != EGL_NO_CONTEXT && !eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx)) {
+        if (s->ctx != EGL_NO_CONTEXT && !eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx)) {
             eglDestroyContext(s->dpy, s->ctx);
             s->ctx = EGL_NO_CONTEXT;
         }
@@ -466,6 +819,7 @@ static int gl_init_now(SyborgGlState *s)
 #undef U
     glUniform1i(glGetUniformLocation(s->prog, "uTex"), 0);
     glGenBuffers(1, &s->vbo);
+    gls_stream_vbo = s->vbo;            /* its streamed uploads go round a ring (gls_buffer_data) */
     glBindBuffer(GL_ARRAY_BUFFER, s->vbo);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -474,28 +828,47 @@ static int gl_init_now(SyborgGlState *s)
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glEnable(GL_SCISSOR_TEST);
     {   /* OpenVG: positions in surface pixels (GL orientation), a premultiplied colour */
+        /* FASTP (an affine paint, vg_variant): the paint coordinate as a varying (image and pattern: already in texture
+           coordinates, so the fragment shader reads the texture with it as it is). aPos at a pixel centre is
+           gl_FragCoord.xy there (viewport = the surface), and an affine map interpolates exactly. */
         static const char *vvs = "attribute vec2 aPos; uniform vec2 uSize;\n"
-            "void main() { gl_Position = vec4(aPos / uSize * 2.0 - 1.0, 0.0, 1.0); }\n";
+            "#ifdef FASTP\nuniform vec3 uM0, uM1; uniform vec2 uImgSize; varying vec2 vP;\n#endif\n"
+            "void main() { gl_Position = vec4(aPos / uSize * 2.0 - 1.0, 0.0, 1.0);\n"
+            "#ifdef FASTP\n"
+            "  vec3 q = vec3(aPos, 1.0); vP = vec2(dot(uM0, q), dot(uM1, q));\n"
+            "#if KIND == 1 || KIND == 2\n  vP = vP / uImgSize;\n#endif\n"
+            "#endif\n"
+            "}\n";
         /* paint: 0 colour; 1 image draw (mode 0 normal, 1 multiply, 2 stencil); 2 pattern (mode =
            tiling 0 fill, 1 pad, 2 repeat, 3 reflect). uM0..2: surface (pixel centres) -> image */
         static const char *vfs = "precision highp float;\n"
-            "uniform vec4 uColor; uniform int uKind, uMode; uniform vec3 uM0, uM1, uM2;\n"
+            "#ifndef KIND\nuniform int uKind;\n#define KIND uKind\n#endif\n"
+            "#ifndef CT\nuniform int uCT;\n#define CT uCT\n#endif\n"
+            "#ifndef BLEND\nuniform int uBlend;\n#define BLEND uBlend\n#endif\n"
+            "#ifndef MODE\nuniform int uMode;\n#define MODE uMode\n#endif\n"
+            "#ifndef SPREAD\nuniform int uSpread;\n#define SPREAD uSpread\n#endif\n"
+            "#ifdef FASTP\nvarying vec2 vP;\n#endif\n"
+            "uniform vec4 uColor; uniform vec3 uM0, uM1, uM2;\n"
             "uniform vec2 uImgSize; uniform sampler2D uTex;\n"
-            "uniform vec4 uG; uniform float uR; uniform int uSpread; uniform sampler2D uRamp;\n"
-            "uniform int uCT; uniform vec4 uCTs, uCTb;\n"
-            "uniform int uBlend; uniform sampler2D uDst; uniform vec2 uSize;\n"
+            "uniform vec4 uG; uniform float uR; uniform sampler2D uRamp;\n"
+            "uniform vec4 uCTs, uCTb;\n"
+            "uniform sampler2D uDst; uniform vec2 uSize;\n"
             "vec4 ct(vec4 c) {\n"
-            "  if (uCT == 0) return c;\n"
+            "  if (CT == 0) return c;\n"
             "  vec4 u = c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0);\n"
             "  u = clamp(u * uCTs + uCTb, 0.0, 1.0); return vec4(u.rgb * u.a, u.a);\n"
             "}\n"
             "vec4 paint() {\n"
-            "  if (uKind == 0) { return uColor; }\n"
+            "  if (KIND == 0) { return uColor; }\n"
+            "#ifdef FASTP\n"
+            "  vec3 p = vec3(vP, 1.0);\n"
+            "#else\n"
             "  vec3 q = vec3(gl_FragCoord.xy, 1.0);\n"
             "  vec3 p = vec3(dot(uM0, q), dot(uM1, q), dot(uM2, q));\n"
-            "  if (uKind >= 3) {\n"                 /* gradients, as the RI's PixelPipe */
+            "#endif\n"
+            "  if (KIND >= 3) {\n"                 /* gradients, as the RI's PixelPipe */
             "    float g = 1.0;\n"
-            "    if (uKind == 3) {\n"               /* uG = p0, p1 */
+            "    if (KIND == 3) {\n"               /* uG = p0, p1 */
             "      vec2 u = uG.zw - uG.xy; float uu = dot(u, u);\n"
             "      if (uu > 0.0) g = dot(p.xy - uG.xy, u) / uu;\n"
             "    } else if (uR > 0.0) {\n"          /* uG = centre, focal point - centre (clamped) */
@@ -503,36 +876,49 @@ static int gl_init_now(SyborgGlState *s)
             "      float D = -1.0 / (dot(fp, fp) - uR * uR), cr = pp.x * fp.y - pp.y * fp.x;\n"
             "      g = (dot(fp, d) + sqrt(max(uR * uR * dot(d, d) - cr * cr, 0.0))) * D;\n"
             "    }\n"
-            "    if (uSpread == 0) g = clamp(g, 0.0, 1.0);\n"
-            "    else if (uSpread == 1) g = fract(g);\n"
+            "    if (SPREAD == 0) g = clamp(g, 0.0, 1.0);\n"
+            "    else if (SPREAD == 1) g = fract(g);\n"
             "    else { g = mod(g, 2.0); g = g < 1.0 ? g : 2.0 - g; }\n"
             "    return texture2D(uRamp, vec2((g * 1023.0 + 0.5) / 1024.0, 0.5));\n"
             "  }\n"
+            "#ifdef FASTP\n"
+            "  vec2 t = vP;\n"
+            "#else\n"
             "  vec2 t = p.xy / p.z / uImgSize;\n"
+            "#endif\n"
+            /* INSIDE: the fill's box maps inside the image (vg_variant): no bounds test, no discard */
+            "#ifdef INSIDE\n"
+            "  bool outside = false;\n"
+            "#else\n"
             "  bool outside = t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0;\n"
-            "  if (uKind == 1) {\n"
+            "#endif\n"
+            "  if (KIND == 1) {\n"
+            "#ifndef INSIDE\n"
             "    if (outside) discard;\n"
+            "#endif\n"
             "    vec4 c = texture2D(uTex, t);\n"
-            "    if (uMode == 1) c = c * uColor; else if (uMode == 2) c = uColor * c.a;\n"
+            "    if (MODE == 1) c = c * uColor; else if (MODE == 2) c = uColor * c.a;\n"
             "    return c;\n"
             "  }\n"
-            "  if (uMode == 0) { if (outside) { return uColor; } }\n"
-            "  else if (uMode == 1) t = clamp(t, 0.0, 1.0);\n"
-            "  else if (uMode == 2) t = fract(t);\n"
+            "  if (MODE == 0) { if (outside) { return uColor; } }\n"
+            "  else if (MODE == 1) t = clamp(t, 0.0, 1.0);\n"
+            "  else if (MODE == 2) t = fract(t);\n"
             "  else t = 1.0 - abs(mod(t, 2.0) - 1.0);\n"
             "  return texture2D(uTex, t);\n"
             "}\n"
             /* uBlend 1 multiply, 2 darken, 3 lighten: OpenVG's premultiplied formulas against a copy of the
                target (uDst), exact for a translucent target too; GL blending is off then */
             "vec4 blend(vec4 s) {\n"
-            "  if (uBlend == 0) return s;\n"
+            "  if (BLEND == 0) return s;\n"
             "  vec4 d = texture2D(uDst, gl_FragCoord.xy / uSize);\n"
             "  vec3 a = s.rgb + d.rgb * (1.0 - s.a), b = d.rgb + s.rgb * (1.0 - d.a);\n"
-            "  vec3 c = uBlend == 1 ? s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a) + s.rgb * d.rgb\n"
-            "         : uBlend == 2 ? min(a, b) : max(a, b);\n"
+            "  vec3 c = BLEND == 1 ? s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a) + s.rgb * d.rgb\n"
+            "         : BLEND == 2 ? min(a, b) : max(a, b);\n"
             "  return vec4(c, s.a + d.a * (1.0 - s.a));\n"
             "}\n"
             "void main() { gl_FragColor = blend(ct(paint())); }\n";
+        VgVs = vvs;
+        VgFs = vfs;
         GLuint v = compile(GL_VERTEX_SHADER, vvs), f = compile(GL_FRAGMENT_SHADER, vfs);
         s->vgProg = glCreateProgram();
         glAttachShader(s->vgProg, v);
@@ -557,6 +943,17 @@ static int gl_init_now(SyborgGlState *s)
         s->vgCTb = glGetUniformLocation(s->vgProg, "uCTb");
         s->vgBlend = glGetUniformLocation(s->vgProg, "uBlend");
         s->vgDst = glGetUniformLocation(s->vgProg, "uDst");
+        vg_locs(s->vgProg, s->vgGen);
+        {
+            static const char *sfs = "precision mediump float;\nvoid main() { gl_FragColor = vec4(0.0); }\n";
+            GLuint sv = compile(GL_VERTEX_SHADER, vvs), sf = compile(GL_FRAGMENT_SHADER, sfs);
+            s->vgStencil = glCreateProgram();
+            glAttachShader(s->vgStencil, sv);
+            glAttachShader(s->vgStencil, sf);
+            glBindAttribLocation(s->vgStencil, 0, "aPos");
+            glLinkProgram(s->vgStencil);
+            s->vgStencilSize = glGetUniformLocation(s->vgStencil, "uSize");
+        }
         glGenTextures(1, &s->dstTex);
         glBindTexture(GL_TEXTURE_2D, s->dstTex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -573,22 +970,25 @@ static int gl_init_now(SyborgGlState *s)
     }
     {   /* composition: a layer's texture onto the screen, premultiplied; the screen keeps the frame
            buffer's byte order (B, G, R, A: little-endian 0xAARRGGBB words) */
-        static const char *cvs = "attribute vec2 aPos; attribute vec2 aUV; uniform vec2 uSize; varying vec2 vUV;\n"
+        CpVs = "attribute vec2 aPos; attribute vec2 aUV; uniform vec2 uSize; varying vec2 vUV;\n"
             "void main() { gl_Position = vec4(aPos / uSize * 2.0 - 1.0, 0.0, 1.0); vUV = aUV; }\n";
         /* uFmt: 0 XRGB, 1 ARGB, 2 ARGB PRE (guest words as bytes), 3 RGB 565, 4 host image (RGBA PRE),
            5 copy as is (surf_resample: a surface's pixels into its new sample buffers), 6 host image drawn
            opaque (a layer without source alpha: its alpha ignored) */
-        static const char *cfs = "precision mediump float;\n"
-            "uniform sampler2D uTex; uniform int uFmt; uniform float uAlpha; varying vec2 vUV;\n"
+        /* FMT, RGBOUT: constants in cp_use's variants, uniforms in the generic program */
+        CpFs = "precision mediump float;\n"
+            "#ifndef FMT\nuniform int uFmt;\n#define FMT uFmt\n#endif\n"
+            "#ifndef RGBOUT\nuniform int uRGBOut;\n#define RGBOUT uRGBOut\n#endif\n"
+            "uniform sampler2D uTex; uniform float uAlpha; varying vec2 vUV;\n"
             "void main() {\n"
             "  vec4 c = texture2D(uTex, vUV);\n"
-            "  if (uFmt <= 2) c = c.bgra;\n"
-            "  if (uFmt == 0 || uFmt == 3 || uFmt == 6) c.a = 1.0; else if (uFmt == 1) c.rgb *= c.a;\n"
-            "  gl_FragColor = uFmt == 5 ? c * uAlpha : (c * uAlpha).bgra;\n"
+            "  if (FMT <= 2) c = c.bgra;\n"
+            "  if (FMT == 0 || FMT == 3 || FMT == 6) c.a = 1.0; else if (FMT == 1) c.rgb *= c.a;\n"
+            "  gl_FragColor = FMT == 5 || RGBOUT == 1 ? c * uAlpha : (c * uAlpha).bgra;\n"   /* 1: into a window (RGB) */
             "}\n";
         s->cpProg = glCreateProgram();
-        glAttachShader(s->cpProg, compile(GL_VERTEX_SHADER, cvs));
-        glAttachShader(s->cpProg, compile(GL_FRAGMENT_SHADER, cfs));
+        glAttachShader(s->cpProg, compile(GL_VERTEX_SHADER, CpVs));
+        glAttachShader(s->cpProg, compile(GL_FRAGMENT_SHADER, CpFs));
         glBindAttribLocation(s->cpProg, 0, "aPos");
         glBindAttribLocation(s->cpProg, 1, "aUV");
         glLinkProgram(s->cpProg);
@@ -596,10 +996,12 @@ static int gl_init_now(SyborgGlState *s)
         s->cpTex = glGetUniformLocation(s->cpProg, "uTex");
         s->cpFmt = glGetUniformLocation(s->cpProg, "uFmt");
         s->cpAlpha = glGetUniformLocation(s->cpProg, "uAlpha");
+        s->cpRGBOut = glGetUniformLocation(s->cpProg, "uRGBOut");
     }
     info_report("syborg-gl: host GLES %d on %s (%s), OpenVG %dx MSAA", s->es3 ? 3 : 2,
                 (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION), s->samples);
     s->ready = 1;
+    GlsState = s;                       /* surf_need's copy-back program (present_swap) */
     /* not current between kicks: frame_timer may use it on the main loop */
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     return 1;
@@ -737,6 +1139,13 @@ int syborg_gl_mem_usage(uint32_t *owners, uint64_t *bytes, int max, uint64_t *us
 
 static void surf_free(SyborgGlState *s, GlSurf *g)
 {
+    if (VgPassSurf == g) {
+        VgPassSurf = NULL;
+    }
+    if (g->undef_scan) {                /* its content goes with it: the image keeps what it shows */
+        g->undef_scan->undef_surf = NULL;
+        g->undef_scan = NULL;
+    }
     mem_add(g->owner, -(int64_t)g->mem);
     budget_give(s, g->owner, BUDGET_SURF);
     surf_gl_free(g);
@@ -750,6 +1159,15 @@ static GlTex *find_tex(SyborgGlState *s, uint32_t key)
 }
 
 /* the owner's texture `key`, made (empty, no storage) if it does not exist */
+/* the bound texture sampleable at any size: GLES 2 without OES_texture_npot samples a non-power-of-two texture with
+   REPEAT wrapping (the default) as black. PowerVR SGX530 (Nokia N9, 2026-12-02): the 360x640 screen texture showed
+   black while Mesa and Adreno sampled it. Every texture the device makes gets CLAMP_TO_EDGE. */
+static void tex_clamp(void)
+{
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
 static GlTex *get_tex(SyborgGlState *s, uint32_t key)
 {
     GlTex *t = find_tex(s, key);
@@ -818,6 +1236,7 @@ static void resolve(GlSurf *g)
 /* the single-sampled pixels, for reading */
 static void bind_read(GlSurf *g)
 {
+    surf_need(g, 0);
     resolve(g);
     glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
     glViewport(0, 0, g->w, g->h);
@@ -841,6 +1260,10 @@ static void surf_make(SyborgGlState *s, uint32_t id, uint32_t w, uint32_t h, uin
         return;
     }
     if (g) {
+        if (g->undef_scan) {            /* new storage: the old content (in the image) is not wanted back */
+            g->undef_scan->undef_surf = NULL;
+            g->undef_scan = NULL;
+        }
         surf_gl_free(g);
         mem_add(g->owner, -(int64_t)g->mem);
         g->mem = 0;
@@ -869,6 +1292,7 @@ static void surf_make(SyborgGlState *s, uint32_t id, uint32_t w, uint32_t h, uin
     glGenTextures(1, &g->color);
     glBindTexture(GL_TEXTURE_2D, g->color);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    tex_clamp();
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glGenFramebuffers(1, &g->fbo);
@@ -904,12 +1328,16 @@ static void surf_make(SyborgGlState *s, uint32_t id, uint32_t w, uint32_t h, uin
        copy in and out): the image's texture storage becomes the colour buffer, the texture a new empty object */
     GlTex *adopt = (depth & SYGL_SURF_ADOPT) && (id & 1) ? find_tex(s, id & ~1u) : NULL;
     if (adopt && adopt->w == w && adopt->h == h && adopt->tex) {
-        glDeleteTextures(1, &g->color);
+        /* attach the adopted storage first, then delete the texture it replaces: deleting a texture still attached
+           to the bound framebuffer left PowerVR SGX's driver with a dangling attachment record, and a later
+           glBindTexture crashed in it (Nokia N9 2026-12-02; Mesa takes either order) */
+        GLuint old = g->color;
         g->color = adopt->tex;
         glGenTextures(1, &adopt->tex);
         adopt->gen = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->color, 0);
+        glDeleteTextures(1, &old);
         g->adopted = 1;
     } else {
         adopt = NULL;
@@ -991,6 +1419,7 @@ static void tex_upload(SyborgGlState *s, const uint32_t *a, size_t words)
         return;
     }
     glBindTexture(GL_TEXTURE_2D, t->tex);
+    tex_clamp();
     if (y0 == 0) {      /* a new image: (re)define it */
         t->gen = gen; t->w = w; t->h = h;
         mem_add(t->owner, (int64_t)w * h * 4 - (int64_t)t->mem);
@@ -1001,9 +1430,85 @@ static void tex_upload(SyborgGlState *s, const uint32_t *a, size_t words)
 }
 
 /* bind for drawing: a multisampled surface's samples (then unresolved) */
+/* present_swap: the surface's content back from the scan-out image that holds it (or, full: nothing to copy, the
+   caller overwrites the whole surface), then the link dropped */
+static int gls_next_full;               /* the next bind_surf overwrites the whole surface (vg_fill, vg_clear) */
+static uint64_t gls_swaps, gls_restores, gls_restores_skipped;
+static struct { void *at; uint64_t n; } gls_restore_from[8];   /* SYBORG_GL_STATS: who needed the content back */
+static uint32_t gls_cur_op, gls_cur_a3;  /* the command being run (and, for VG_FILL: kind | blend << 8; VG_CLEAR: rects) */
+static __attribute__((noinline)) void surf_need(GlSurf *g, int full)
+{
+    GlScan *c = g->undef_scan;
+    if (!c) {
+        return;
+    }
+    g->undef_scan = NULL;
+    c->undef_surf = NULL;
+    if (full) {
+        gls_restores_skipped++;
+        return;
+    }
+    SyborgGlState *s = GlsState;
+    gls_restores++;
+    {
+        void *at = (void *)(uintptr_t)(gls_cur_op << 24 | (gls_cur_a3 & 0xffffff));
+        for (int i = 0; i < 8; i++) {
+            if (!gls_restore_from[i].n || gls_restore_from[i].at == at) {
+                gls_restore_from[i].at = at;
+                gls_restore_from[i].n++;
+                break;
+            }
+        }
+    }
+    GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), bl = glIsEnabled(GL_BLEND), st = glIsEnabled(GL_STENCIL_TEST);
+    GLint prog = 0, a1 = 0, a2 = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetVertexAttribiv(1, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a1);
+    glGetVertexAttribiv(2, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a2);
+    glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+    glViewport(0, 0, g->w, g->h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(1, 1, 1, 1);
+    cp_use(s, 5, 0, g->w, g->h);        /* copy as is */
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, c->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    float w = g->w, h = g->h;
+    float q[24] = { 0, 0, 0, 0,  w, 0, 1, 0,  w, h, 1, 1,  0, 0, 0, 0,  w, h, 1, 1,  0, h, 0, 1 };
+    glBindBuffer(GL_ARRAY_BUFFER, s->vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(q), q, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, 0);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (!a1) glDisableVertexAttribArray(1);
+    if (a2) glEnableVertexAttribArray(2);
+    glUseProgram(prog);
+    if (sc) glEnable(GL_SCISSOR_TEST);
+    if (bl) glEnable(GL_BLEND);
+    if (st) glEnable(GL_STENCIL_TEST);
+}
+
+/* a scan-out image about to change or go: the surface whose content it holds gets it back first */
+static void scan_before_change(GlScan *c)
+{
+    if (c && c->undef_surf) {
+        surf_need(c->undef_surf, 0);
+    }
+}
+
 static void bind_surf(GlSurf *g)
 {
+    surf_need(g, gls_next_full);
+    gls_next_full = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, g->msfbo ? g->msfbo : g->fbo);
+    gls_pass_w = g->w;
+    gls_pass_h = g->h;
     if (g->msfbo) {
         g->dirty = 1;
     }
@@ -1089,16 +1594,19 @@ static void *gl_tmp(SyborgGlState *s, size_t n)
     }
 }
 
-static size_t gl_tmp_mark(SyborgGlState *s)
+/* chunk index in the high 24 bits, bytes used in the low 40: 64-bit on every host. Bug 2026-12-02: as size_t the
+   `<< 40` overflowed on a 32-bit host (the N9's ARM32 GL server), so every release went back to chunk 0
+   (tests/gl_tmp_mark_32bit_test.py) */
+static uint64_t gl_tmp_mark(SyborgGlState *s)
 {
-    return (size_t)s->tmpcur << 40 | (s->tmpcur < s->ntmp ? s->tmp[s->tmpcur].used : 0);
+    return (uint64_t)s->tmpcur << 40 | (s->tmpcur < s->ntmp ? s->tmp[s->tmpcur].used : 0);
 }
 
-static void gl_tmp_release(SyborgGlState *s, size_t mark)
+static void gl_tmp_release(SyborgGlState *s, uint64_t mark)
 {
     s->tmpcur = mark >> 40;
     if (s->tmpcur < s->ntmp) {
-        s->tmp[s->tmpcur].used = mark & (((size_t)1 << 40) - 1);
+        s->tmp[s->tmpcur].used = mark & (((uint64_t)1 << 40) - 1);
     }
 }
 
@@ -1423,6 +1931,7 @@ static void vg_use(SyborgGlState *s, GlSurf *g)
 {
     bind_surf(g);
     glUseProgram(s->vgProg);
+    vg_apply(s, s->vgGen);
     glUniform2f(s->vgSize, g->w, g->h);
     glUniform1i(s->vgKind, 0);
     glUniform1i(s->vgBlend, 0);
@@ -1451,6 +1960,7 @@ static void vg_restore(SyborgGlState *s)
 static void surf_resample(SyborgGlState *s, GlSurf *g)
 {
     int to = s->samples;
+    surf_need(g, 0);
     resolve(g);                         /* g->color holds the pixels */
     if (g->msfbo) {
         glDeleteFramebuffers(1, &g->msfbo);
@@ -1493,11 +2003,7 @@ static void surf_resample(SyborgGlState *s, GlSurf *g)
         /* the pixels into the samples: a textured quad, no blending */
         glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         glDisable(GL_BLEND);
-        glUseProgram(s->cpProg);
-        glUniform2f(s->cpSize, g->w, g->h);
-        glUniform1i(s->cpTex, 0);
-        glUniform1i(s->cpFmt, 5);
-        glUniform1f(s->cpAlpha, 1.0f);
+        cp_use(s, 5, 0, g->w, g->h);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, g->color);
         float q[24] = { 0, 0, 0, 0,  g->w, 0, 1, 0,  g->w, g->h, 1, 1,
@@ -1542,6 +2048,7 @@ static int vg_clear(SyborgGlState *s, const uint32_t *a, size_t n)
     if (!g) {
         return 0;
     }
+    gls_next_full = !nr;                /* a whole-surface clear needs nothing of the old content (present_swap) */
     bind_surf(g);
     glColorMask(1, 1, 1, 1);
     glClearColor(((a[1] >> 16) & 255) / 255.0f, ((a[1] >> 8) & 255) / 255.0f, (a[1] & 255) / 255.0f,
@@ -1598,6 +2105,46 @@ static void vg_ramp(SyborgGlState *s, int premul, uint32_t ns, const float *st)
     glActiveTexture(GL_TEXTURE0);
 }
 
+/* a fill's edges are one closed convex contour (chained, every turn the same way, one full turn in all): its fan from
+   the first point covers it exactly once, so it is drawn with the paint directly, without the stencil pass. On a
+   tile-based GPU (PowerVR SGX530, Nokia N9 2026-12-02) the stencil pass of a ~1500-edge rounded rectangle cost most of a
+   fill; UI shapes (rectangles, rounded rectangles, circles) are convex. SYBORG_GL_NO_CONVEX=1: always the stencil. */
+static int vg_convex(const float *e, uint32_t ne)
+{
+    static int off = -1;
+    if (off < 0) {
+        off = getenv("SYBORG_GL_NO_CONVEX") != NULL;
+    }
+    if (off || ne < 3) {
+        return 0;
+    }
+    int sign = 0;
+    double turn = 0;
+    for (uint32_t k = 0; k < ne; k++) {
+        const float *a = e + 4 * k, *b = e + 4 * ((k + 1) % ne);
+        if (fabsf(a[2] - b[0]) > 1e-3f || fabsf(a[3] - b[1]) > 1e-3f) {
+            return 0;                       /* not one chained, closed contour (several subpaths, or unordered) */
+        }
+        double ax = a[2] - a[0], ay = a[3] - a[1], bx = b[2] - b[0], by = b[3] - b[1];
+        double cr = ax * by - ay * bx, dt = ax * bx + ay * by;
+        if ((ax == 0 && ay == 0) || (bx == 0 && by == 0)) {
+            continue;                       /* a zero-length edge turns nothing */
+        }
+        if (fabs(cr) > 1e-9 * (fabs(ax) + fabs(ay)) * (fabs(bx) + fabs(by))) {
+            int sg = cr > 0 ? 1 : -1;
+            if (sign && sg != sign) {
+                return 0;                   /* turns both ways: not convex */
+            }
+            sign = sg;
+        } else if (dt < 0) {
+            return 0;                       /* turns back on itself */
+        }
+        turn += atan2(cr, dt);
+    }
+    return sign && fabs(fabs(turn) - 2 * M_PI) < 0.1;   /* exactly once round (a pentagram turns twice) */
+}
+
+
 static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
 {
     uint32_t rule = a[1], blend = a[2], kind = a[3], argb = a[4];
@@ -1630,17 +2177,40 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
         GlSurf *rt = (pb[4] & SYGL_VG_TEXTURE_ONLY) ? NULL : find_surf(s, pb[0] | 1);
         GlTex *tex = rt ? NULL : find_tex(s, pb[0]);
         if (rt) {
+            surf_need(rt, 0);
             resolve(rt);
         }
         texName = rt ? rt->color : tex ? tex->tex : 0;
         if (!texName) {
             return 0;                                /* not uploaded */
         }
+        if (getenv("SYBORG_GL_CHECK_TEX") && !glIsTexture(texName)) {   /* N9 (PowerVR) bring-up: names it cannot bind */
+            fprintf(stderr, "syborg-gl: vg_fill: texture %u is no texture here (%s key %x, adopted %d, gen %u)\n", texName,
+                    rt ? "render target" : "image", pb[0], rt ? rt->adopted : -1, tex ? tex->gen : 0);
+            return 0;
+        }
     }
     GlSurf *g = find_surf(s, a[0]);
     if (!g || !ne || !g->stencil) {
         return 0;
     }
+    {   /* SYBORG_GL_SKIP_FULLCOPY=1 (measurement only, N9 2026-12-02): drop image fills that overwrite a whole surface */
+        static int skipfc = -1;
+        if (skipfc < 0) {
+            skipfc = getenv("SYBORG_GL_SKIP_FULLCOPY") != NULL;
+        }
+        if (skipfc && kind == 1 && blend == 0x2000 && ne == 4) {
+            float x0 = e[0], y0 = e[1], x1 = e[0], y1 = e[1];
+            for (uint32_t k = 0; k < 4; k++) {
+                x0 = MIN(x0, MIN(e[4 * k], e[4 * k + 2])); x1 = MAX(x1, MAX(e[4 * k], e[4 * k + 2]));
+                y0 = MIN(y0, MIN(e[4 * k + 1], e[4 * k + 3])); y1 = MAX(y1, MAX(e[4 * k + 1], e[4 * k + 3]));
+            }
+            if (x0 <= 0 && y0 <= 0 && x1 >= g->w && y1 >= g->h) {
+                return 0;
+            }
+        }
+    }
+    int convex = vg_convex(e, ne);
     size_t need = (size_t)ne * 6 + 12;
     if (s->vgvcap < need) {
         size_t bytes = s->vgvcap * sizeof(float);
@@ -1653,12 +2223,32 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
     float px = e[0], py = e[1];                      /* the fan's pivot: any point works */
     float *v = s->vgv;
     for (uint32_t k = 0; k < ne; k++, e += 4) {
+        gls_fan_px += fabsf((e[0] - px) * (e[3] - py) - (e[2] - px) * (e[1] - py)) * 0.5f;
         v[0] = px; v[1] = py; v[2] = e[0]; v[3] = e[1]; v[4] = e[2]; v[5] = e[3];
         v += 6;
         minx = MIN(minx, MIN(e[0], e[2])); maxx = MAX(maxx, MAX(e[0], e[2]));
         miny = MIN(miny, MIN(e[1], e[3])); maxy = MAX(maxy, MAX(e[1], e[3]));
     }
     int bx0 = (int)floorf(minx), by0 = (int)floorf(miny), bx1 = (int)ceilf(maxx), by1 = (int)ceilf(maxy);
+    gls_cover_px += (double)(bx1 - bx0) * (by1 - by0);
+    /* SYBORG_GL_VG_VIEWPORT=1 (experiment, N9 2026-12-02): the viewport is the fill's box, not the surface, in case the
+       tile-based GPU bounds a pass's tile loads/stores by it; vertices are shifted to the box (fragment positions are
+       window coordinates: paints and scissors stay as they are). Not for shader blends (they normalise by surface). */
+    static int vpbox = -1;
+    if (vpbox < 0) {
+        vpbox = getenv("SYBORG_GL_VG_VIEWPORT") != NULL;
+    }
+    int box = vpbox && !vg_shader_blend(blend) && bx1 > bx0 && by1 > by0;
+    bx0 = MAX(bx0, 0); by0 = MAX(by0, 0); bx1 = MIN(bx1, (int)g->w); by1 = MIN(by1, (int)g->h);
+    if (box && (bx1 <= bx0 || by1 <= by0)) {
+        box = 0;
+    }
+    if (box) {
+        for (size_t k = 0; k < (size_t)ne * 3; k++) {
+            s->vgv[2 * k] -= bx0;
+            s->vgv[2 * k + 1] -= by0;
+        }
+    }
     /* multiply, darken, lighten: GL's fixed blending is exact only over an opaque target (DARKEN as GL_MIN made
        alf's popup backdrop black: its dimmed screen copy darkened into a transparent buffer gave min(c, 0) = 0,
        2026-11-18). The shader blends against a copy of the target instead. */
@@ -1670,9 +2260,29 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
         glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, g->w, g->h, 0);
         glActiveTexture(GL_TEXTURE0);
     }
+    int sc_all = !ns;                   /* no scissor, or a scissor rectangle that holds the whole surface */
+    for (uint32_t k = 0; k < ns && !sc_all; k++) {
+        sc_all = sc[4 * k] <= 0 && sc[4 * k + 1] <= 0 && sc[4 * k] + sc[4 * k + 2] >= (int)g->w &&
+                 sc[4 * k + 1] + sc[4 * k + 3] >= (int)g->h;
+    }
+    if (kind == 1 && blend == 0x2000 && sc_all && !ct && (pb[4] & 0xff) == 0 && ne == 4 && bx0 <= 0 && by0 <= 0 &&
+        bx1 >= (int)g->w && by1 >= (int)g->h) {
+        /* an image drawn over the whole surface with SRC (ALF's canvas into its window surface, with one scissor
+           rectangle the size of the surface, N9 replay 2026-12-02): its old content is not needed (present_swap) [inferred: a 4-edge contour whose box covers the surface is that rectangle] */
+        gls_next_full = 1;
+    }
     vg_use(s, g);
-    /* stencil pass */
+    if (g->ds_discarded) {              /* discarded at its last pass end (vg_pass_end): clear, nothing to load */
+        glDisable(GL_SCISSOR_TEST);
+        glStencilMask(0xff);
+        glClearStencil(0);
+        glClear(GL_STENCIL_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        g->ds_discarded = 0;
+    }
+    /* stencil pass (not for a convex contour: its fan is drawn with the paint below) */
     scissor(g, bx0, by0, bx1, by1);
+    if (!convex) {
     glColorMask(0, 0, 0, 0);
     glDisable(GL_BLEND);
     glEnable(GL_STENCIL_TEST);
@@ -1685,10 +2295,39 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
         glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
     }
     glDisable(GL_CULL_FACE);
+    glUseProgram(s->vgStencil);         /* the stencil pass writes no colour: no paint to compute */
+    if (box) {
+        glViewport(bx0, by0, bx1 - bx0, by1 - by0);
+        glUniform2f(s->vgStencilSize, bx1 - bx0, by1 - by0);
+    } else {
+        glUniform2f(s->vgStencilSize, g->w, g->h);
+    }
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)ne * 6 * sizeof(float), s->vgv, GL_STREAM_DRAW);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glDrawArrays(GL_TRIANGLES, 0, ne * 3);
+    }
     /* cover pass: where the stencil says inside (even-odd: odd count), resetting it */
+    int affine = 0, pmode = 4;
+    if (kind >= 1 && kind <= 4 && !box) {
+        const float *m = (const float *)(kind >= 3 ? pb : pb + 5);
+        affine = m[6] == 0 && m[7] == 0 && m[8] == 1;
+        pmode = kind >= 3 ? (int)pb[9] : (int)(pb[4] & 0xff);
+        if (affine && kind <= 2 && pb[1] && pb[2] && bx1 > bx0 && by1 > by0) {
+            /* the box's corner pixel centres in the image (t in 0..1 there is inside; the map is affine) */
+            int in = 1;
+            for (int k = 0; k < 4; k++) {
+                float x = (k & 1 ? bx1 - 0.5f : bx0 + 0.5f), y = (k & 2 ? by1 - 0.5f : by0 + 0.5f);
+                float tx = (m[0] * x + m[1] * y + m[2]) / pb[1], ty = (m[3] * x + m[4] * y + m[5]) / pb[2];
+                in &= tx >= 0 && ty >= 0 && tx <= 1 && ty <= 1;
+            }
+            affine += in;
+        }
+    }
+    vg_variant(s, kind, ct, sb, affine, pmode, g->w, g->h);
+    if (box) {
+        glViewport(bx0, by0, bx1 - bx0, by1 - by0);
+        glUniform2f(s->vgSize, bx1 - bx0, by1 - by0);
+    }
     glColorMask(1, 1, 1, 1);
     if (sb) {
         glDisable(GL_BLEND);
@@ -1727,6 +2366,14 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
         glUniform2f(s->vgImgSize, pb[1], pb[2]);
         glUniform1i(s->vgTex, 0);
         glActiveTexture(GL_TEXTURE0);
+        if (getenv("SYBORG_GL_CHECK_TEX")) {          /* N9 (PowerVR) bring-up: the state at each image fill */
+            GLint fb = 0, tb = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb);
+            fprintf(stderr, "syborg-gl: vg_fill bind tex %u (key %x) into surface %x fbo %u colour %u; bound fbo %d tex %d ctx %p err %x\n",
+                    texName, pb[0], a[0], g->fbo, g->color, fb, tb, (void *)eglGetCurrentContext(), glGetError());
+            fflush(stderr);
+        }
         glBindTexture(GL_TEXTURE_2D, texName);
         GLint f = s->filter == 1 ? GL_NEAREST : s->filter == 2 ? GL_LINEAR : pb[3] ? GL_LINEAR : GL_NEAREST;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
@@ -1740,24 +2387,45 @@ static int vg_fill(SyborgGlState *s, const uint32_t *a, size_t n)
         glUniform4f(s->vgCTs, f[0], f[1], f[2], f[3]);
         glUniform4f(s->vgCTb, f[4], f[5], f[6], f[7]);
     }
-    glStencilFunc(GL_NOTEQUAL, 0, rule == 0 ? 1 : 0xff);
-    glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
-    float q[12] = { bx0, by0, bx1, by0, bx1, by1, bx0, by0, bx1, by1, bx0, by1 };
-    glBufferData(GL_ARRAY_BUFFER, sizeof(q), q, GL_STREAM_DRAW);
+    GLsizei nv = 6;
+    if (convex) {                       /* the contour's own fan, no stencil */
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)ne * 6 * sizeof(float), s->vgv, GL_STREAM_DRAW);
+        nv = ne * 3;
+    } else {
+        glStencilFunc(GL_NOTEQUAL, 0, rule == 0 ? 1 : 0xff);
+        glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+        float ox = box ? bx0 : 0, oy = box ? by0 : 0;
+        float q[12] = { bx0 - ox, by0 - oy, bx1 - ox, by0 - oy, bx1 - ox, by1 - oy, bx0 - ox, by0 - oy, bx1 - ox, by1 - oy,
+                        bx0 - ox, by1 - oy };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(q), q, GL_STREAM_DRAW);
+    }
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
     if (!ns) {
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glDrawArrays(GL_TRIANGLES, 0, nv);
     } else {
         for (uint32_t k = 0; k < ns; k++, sc += 4) {     /* one cover per scissor rectangle */
             scissor(g, MAX(bx0, sc[0]), MAX(by0, sc[1]), MIN(bx1, sc[0] + sc[2]), MIN(by1, sc[1] + sc[3]));
-            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDrawArrays(GL_TRIANGLES, 0, nv);
         }
-        /* stencil left set outside the scissor rectangles: clear the box */
-        scissor(g, bx0, by0, bx1, by1);
-        glClearStencil(0);
-        glClear(GL_STENCIL_BUFFER_BIT);
+        if (!convex) {                  /* stencil left set outside the scissor rectangles: clear the box */
+            scissor(g, bx0, by0, bx1, by1);
+            glClearStencil(0);
+            glClear(GL_STENCIL_BUFFER_BIT);
+        }
+    }
+    if (kind >= 3) {         /* the ramp off texture unit 1 again: PowerVR SGX crashed in the next glBindTexture on unit 0
+                                while it stayed bound there (Nokia N9 2026-12-02) [inferred: the unit walk in the driver] */
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    if (box) {
+        glViewport(0, 0, g->w, g->h);
     }
     vg_restore(s);
+    VgPassSurf = g;                     /* its pass is open until another target is bound */
     s->draws++;
     return 0;
 }
@@ -1778,6 +2446,11 @@ static void vg_surf2tex(SyborgGlState *s, const uint32_t *a, size_t n)
         GLuint old = t->tex;
         t->tex = g->color;
         g->color = old;
+        /* a name from glGenTextures is no texture object until bound (GLES 2): attaching it failed with
+           GL_INVALID_OPERATION, the handed-back texture stayed attached and PowerVR crashed at its next bind
+           (Nokia N9 2026-12-02; tests/glserver_test.py "fresh texture key") */
+        glBindTexture(GL_TEXTURE_2D, old);
+        glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->color, 0);
         t->w = g->w; t->h = g->h;
@@ -1845,6 +2518,7 @@ static GlScan *find_scan(SyborgGlState *s, const uint32_t *sid, int make)
 
 static void scan_free(GlScan *c)
 {
+    scan_before_change(c);
     if (c && c->used) {
         glDeleteTextures(1, &c->tex);
         memset(c, 0, sizeof(*c));
@@ -2007,6 +2681,29 @@ static int vg_present(SyborgGlState *s, const uint32_t *a)
         }
         c->owner = gl_ex->owner;
     }
+    if (syborg_gl_present_swap && g->undef_scan == c) {
+        /* nothing drawn since the last present into this image: it already shows the surface (present_swap) */
+        vg_dump_maybe(s);
+        syvg_endpoint_updated(a + 1, -1, 0, 0, g->w, g->h);
+        return 0;
+    }
+    if (syborg_gl_present_swap && c->host && c->w == g->w && c->h == g->h && c->tex && !g->msfbo && !g->adopted &&
+        !g->gl2) {
+        surf_need(g, 0);                /* its content in its own storage (another image held it) */
+        scan_before_change(c);          /* another surface's content in this image goes back first */
+        GLuint t = c->tex;
+        c->tex = g->color;
+        g->color = t;
+        glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->color, 0);
+        g->undef_scan = c;
+        c->undef_surf = g;
+        gls_swaps++;
+        vg_dump_maybe(s);
+        syvg_endpoint_updated(a + 1, -1, 0, 0, g->w, g->h);
+        return 0;
+    }
+    scan_before_change(c);
     bind_read(g);
     glBindTexture(GL_TEXTURE_2D, c->tex);
     if (c->w != g->w || c->h != g->h || !c->host) {
@@ -2023,6 +2720,7 @@ static int vg_present(SyborgGlState *s, const uint32_t *a)
 /* a layer's image from guest memory (rows top-down, the guest's pixel format) */
 static int scan_upload(SyborgGlState *s, GlScan *c, const SyglLayer *l)
 {
+    scan_before_change(c);
     uint32_t bpp = l->fmt == 3 ? 2 : 4;
     if (!l->va || !l->w || !l->h || l->w > 4096 || l->h > 4096 || l->stride < l->w * bpp ||
         l->stride > 4096 * 4 * 4) {     /* S6: the stride's span too */
@@ -2062,12 +2760,31 @@ static int scan_upload(SyborgGlState *s, GlScan *c, const SyglLayer *l)
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     } else {
-        if (!same) {
-            glTexImage2D(GL_TEXTURE_2D, 0, fmt, l->w, l->h, 0, fmt, type, NULL);
+        /* GLES 2 (no UNPACK_ROW_LENGTH): one upload of tightly packed rows, repacked first when the stride has
+           padding. It was one glTexSubImage2D per row: PowerVR SGX530 (Nokia N9, 2026-12-02) took ~250 ms per
+           composition, 640 driver round trips for a 360x640 layer; tests/glserver_test.py "padded stride" */
+        size_t row = (size_t)l->w * bpp;
+        const uint8_t *src = px;
+        if (l->stride != row) {
+            if (GL_ROOM(s->upk, s->upkcap, row * l->h)) {
+                return -1;
+            }
+            for (uint32_t y = 0; y < l->h; y++) {
+                memcpy(s->upk + y * row, px + (size_t)y * l->stride, row);
+            }
+            src = s->upk;
         }
-        for (uint32_t y = 0; y < l->h; y++) {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, l->w, 1, fmt, type, px + (size_t)y * l->stride);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, bpp == 2 && (row & 3) ? 2 : 4);
+        static int orphan = -1;             /* SYBORG_GL_UPLOAD_ORPHAN=1: re-specify instead of updating in place (bisect) */
+        if (orphan < 0) {
+            orphan = getenv("SYBORG_GL_UPLOAD_ORPHAN") != NULL;
         }
+        if (same && !orphan) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, l->w, l->h, fmt, type, src);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, fmt, l->w, l->h, 0, fmt, type, src);
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
     c->w = l->w; c->h = l->h; c->fmt = l->fmt; c->host = 0;
     return 0;
@@ -2178,7 +2895,7 @@ static void frame_timer(void *opaque)
         gl_job_frame(s);
         return;
     }
-    eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+    eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
     frame_write_pending(s, false);
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
@@ -2220,7 +2937,7 @@ static int compose_async(SyborgGlState *s, uint32_t fb, uint32_t W, uint32_t H, 
 static void window_drop(SyborgGlState *s)
 {
     if (s->wsurf != EGL_NO_SURFACE && s->wsurf) {
-        eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+        eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
         eglDestroySurface(s->dpy, s->wsurf);
     }
     s->wsurf = EGL_NO_SURFACE;
@@ -2259,25 +2976,38 @@ static void window_take(SyborgGlState *s, void *w)
     if (syborg_gl_after_swap) {
         syborg_gl_after_swap();         /* present=kms: the first buffer sets the panel's mode */
     }
-    eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+    eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
     info_report("syborg-gl: presenting into the window");
 }
 
+static int compose_ex(SyborgGlState *s, const uint32_t *a, size_t n, int mode);
+static int compose_direct_on(SyborgGlState *s);
+
 static void present_window(SyborgGlState *s)
 {
+    if (compose_direct_on(s)) {         /* nothing kept to copy: the last composition again, into the window */
+        if (s->lastCompN) {
+            compose_ex(s, s->lastComp, s->lastCompN, 1);
+        }
+        return;
+    }
     EGLint ww = 0, wh = 0;
     if (s->wsurf == EGL_NO_SURFACE || !s->wsurf || !s->scrFbo) {
         return;
     }
+    int64_t tm = get_clock();
     eglMakeCurrent(s->dpy, s->wsurf, s->wsurf, s->ctx);
+    s->st_mc_in_ns += get_clock() - tm;
     eglQuerySurface(s->dpy, s->wsurf, EGL_WIDTH, &ww);
     eglQuerySurface(s->dpy, s->wsurf, EGL_HEIGHT, &wh);
     /* window: fit, aspect kept, centred; kms: the largest integer scale, at the top (syborg_gl_present.h) */
     bool kms = s->present && !strcmp(s->present, "kms");
-    SyglPlace pl = sygl_place(ww, wh, s->scrW, s->scrH, kms);
+    SyglPlace pl = sygl_place(ww, wh, s->scrW, s->scrH, kms ? (syborg_gl_kms_fit ? 2 : 1) : 0);
     int dw = pl.w, dh = pl.h, dx = pl.x, dy = wh - pl.y - pl.h;      /* GL viewport: bottom-up */
     GLint filt = pl.nearest ? GL_NEAREST : GL_LINEAR;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    gls_pass_w = ww;
+    gls_pass_h = 100000 + wh;           /* 100000 + h: the window */
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
     glColorMask(1, 1, 1, 1);
@@ -2288,11 +3018,7 @@ static void present_window(SyborgGlState *s)
        shader as a host image (uFmt 4), which swaps red and blue back (a plain blit would show them swapped);
        screen row 0 is the top and the window's origin is bottom left, so v runs downwards */
     glViewport(dx, dy, dw, dh);
-    glUseProgram(s->cpProg);
-    glUniform2f(s->cpSize, 1, 1);
-    glUniform1i(s->cpTex, 0);
-    glUniform1i(s->cpFmt, 4);
-    glUniform1f(s->cpAlpha, 1);
+    cp_use(s, 4, 0, 1, 1);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s->scrTex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
@@ -2312,21 +3038,91 @@ static void present_window(SyborgGlState *s)
         glViewport(0, 0, ww, wh);
         syborg_gl_overlay(ww, wh, &pl, s->scrW, s->scrH);
     }
+    int64_t tsw = get_clock();
     eglSwapBuffers(s->dpy, s->wsurf);
+    s->st_swap_ns += get_clock() - tsw;
+    int64_t ta = get_clock();
     if (syborg_gl_after_swap) {
         syborg_gl_after_swap();         /* present=kms: the buffer onto the panel (page flip) */
     }
-    eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+    int64_t tb = get_clock();
+    eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
+    s->st_after_ns += tb - ta;
+    s->st_mc_out_ns += get_clock() - tb;
     glEnable(GL_SCISSOR_TEST);
     s->st_presents++;
 }
 
+static SyborgGlState *gls_dev;          /* the device (stats printing from glserver --replay) */
+void syborg_gl_print_ops(void)
+{
+    fprintf(stderr, "syborg-gl: present_swap: %" PRIu64 " swaps, %" PRIu64 " restores, %" PRIu64 " restores not needed;",
+            gls_swaps, gls_restores, gls_restores_skipped);
+    for (int i = 0; i < 8 && gls_restore_from[i].n; i++) {
+        fprintf(stderr, " op %u (%06x):%" PRIu64, (unsigned)((uintptr_t)gls_restore_from[i].at >> 24),
+                (unsigned)((uintptr_t)gls_restore_from[i].at & 0xffffff), gls_restore_from[i].n);
+    }
+    fprintf(stderr, "\n");
+    fprintf(stderr, "syborg-gl: passes by target (w x h: passes draws clears clear-only; -h compose, 1000hh window):");
+    for (int i = 0; i < 24 && gls_pass[i].passes; i++) {
+        fprintf(stderr, " %dx%d:%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64, gls_pass[i].w, gls_pass[i].h, gls_pass[i].passes,
+                gls_pass[i].draws, gls_pass[i].clears, gls_pass[i].empty);
+    }
+    fprintf(stderr, "\n");
+    if (gls_dev) {
+        SyborgGlState *s = gls_dev;
+        fprintf(stderr, "syborg-gl: present %.1f ms (MakeCurrent in %.1f, swap %.1f, after-swap %.1f, MakeCurrent out %.1f)\n",
+                s->st_present_ns / 1e6, s->st_mc_in_ns / 1e6, s->st_swap_ns / 1e6, s->st_after_ns / 1e6,
+                s->st_mc_out_ns / 1e6);
+    }
+    fprintf(stderr, "syborg-gl: host ms by command (op:count:ms):");
+    for (int k = 0; k < 64; k++) {
+        if (gls_op_n[k]) {
+            fprintf(stderr, " %d:%" PRIu64 ":%.0f", k, gls_op_n[k], gls_op_ns[k] / 1e6);
+        }
+    }
+    fprintf(stderr, "\n");
+}         /* eglMakeCurrent calls, context changes, time in them */
+
+/* compose_ex mode 0: into the screen texture, then presented / read back (as before); 1: straight into the panel's
+   window (compose_direct); 2: into the screen texture only (a screenshot of the last composition) */
+static int compose_direct_on(SyborgGlState *s)
+{
+    return syborg_gl_compose_direct && s->present && !strcmp(s->present, "kms") && s->wsurf &&
+           syborg_gl_nosurf == s->wsurf;
+}
+
 static int compose(SyborgGlState *s, const uint32_t *a, size_t n)
 {
+    if (!GL_ROOM(s->lastComp, s->lastCompCap, n * 4)) {
+        memcpy(s->lastComp, a, n * 4);
+        s->lastCompN = n;
+    }
+    return compose_ex(s, a, n, compose_direct_on(s) ? 1 : 0);
+}
+
+/* the last composition into the screen texture (glserver's screenshot with compose_direct, where it is not kept) */
+void syborg_gl_compose_screen_texture(SyborgGlState *s)
+{
+    if (compose_direct_on(s) && s->lastCompN) {
+        compose_ex(s, s->lastComp, s->lastCompN, 2);
+    }
+}
+
+static int compose_ex(SyborgGlState *s, const uint32_t *a, size_t n, int mode)
+{
+    gls_dev = s;
     uint32_t fb = a[0], W = a[1], H = a[2], stride = a[3], nl = a[4] & 0xffff;
     uint32_t rot = (a[4] >> 24) & 3;    /* the screen's rotation: layers are in rotated coordinates */
     if (n < 5 + (size_t)nl * SYGL_LAYER_WORDS || !W || !H || W > 4096 || H > 4096 || stride < W * 4) {
         return -1;
+    }
+    EGLint ww = 0, wh = 0;
+    SyglPlace pl = { 0 };
+    if (mode == 1) {
+        eglQuerySurface(s->dpy, s->wsurf, EGL_WIDTH, &ww);
+        eglQuerySurface(s->dpy, s->wsurf, EGL_HEIGHT, &wh);
+        pl = sygl_place(ww, wh, W, H, syborg_gl_kms_fit ? 2 : 1);
     }
     if (s->scrW != W || s->scrH != H) {
         if (!s->scrFbo) {
@@ -2335,22 +3131,34 @@ static int compose(SyborgGlState *s, const uint32_t *a, size_t n)
         }
         glBindTexture(GL_TEXTURE_2D, s->scrTex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        tex_clamp();
         glBindFramebuffer(GL_FRAMEBUFFER, s->scrFbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->scrTex, 0);
         s->scrW = W; s->scrH = H;
     }
-    /* screen rows top-down: GL row y = screen row y */
-    glBindFramebuffer(GL_FRAMEBUFFER, s->scrFbo);
-    glViewport(0, 0, W, H);
-    glScissor(0, 0, W, H);
     glColorMask(1, 1, 1, 1);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_DEPTH_TEST);
     glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(s->cpProg);
-    glUniform2f(s->cpSize, W, H);
-    glUniform1i(s->cpTex, 0);
+    if (mode == 1) {                    /* the window: cleared whole, the screen drawn into the panel placement */
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        gls_pass_w = ww;
+        gls_pass_h = 100000 + wh;
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(0, 0, ww, wh);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glViewport(pl.x, wh - pl.y - pl.h, pl.w, pl.h);
+        glScissor(pl.x, wh - pl.y - pl.h, pl.w, pl.h);
+    } else {
+        /* screen rows top-down: GL row y = screen row y */
+        glBindFramebuffer(GL_FRAMEBUFFER, s->scrFbo);
+        gls_pass_w = W;
+        gls_pass_h = -(int)H;           /* negative: the composition target */
+        glViewport(0, 0, W, H);
+        glScissor(0, 0, W, H);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindBuffer(GL_ARRAY_BUFFER, s->vbo);
     glEnableVertexAttribArray(0);
@@ -2413,9 +3221,12 @@ static int compose(SyborgGlState *s, const uint32_t *a, size_t n)
         int scaled = (l->dx1 - l->dx0) != (int)(sx1 - sx0) || (l->dy1 - l->dy0) != (int)(sy1 - sy0);
         glBindTexture(GL_TEXTURE_2D, c->tex);
         GLint cf = s->filter == 1 ? GL_NEAREST : (scaled || s->filter == 2) ? GL_LINEAR : GL_NEAREST;
+        if (mode == 1 && !pl.nearest) {
+            cf = GL_LINEAR;             /* scaled to the panel (the present's filter) */
+        }
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, cf);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, cf);
-        glUniform1i(s->cpFmt, c->host ? (opaque ? 6 : 4) : (opaque && (c->fmt == 1 || c->fmt == 2) ? 0 : c->fmt));
+        cp_use(s, c->host ? (opaque ? 6 : 4) : (opaque && (c->fmt == 1 || c->fmt == 2) ? 0 : (int)c->fmt), mode == 1, W, H);
         glUniform1f(s->cpAlpha, MIN(l->alpha, 255u) / 255.0f);
         float x0 = l->dx0, y0 = l->dy0, x1 = l->dx1, y1 = l->dy1;
         /* the source's corners for the destination's TL, TR, BR, BL: turned anticlockwise by lrot */
@@ -2432,18 +3243,53 @@ static int compose(SyborgGlState *s, const uint32_t *a, size_t n)
             q[k] = rot == 1 ? W - ly : rot == 2 ? W - lx : ly;
             q[k + 1] = rot == 1 ? lx : rot == 2 ? H - ly : H - lx;
         }
+        for (int k = 0; k < 24 && mode == 1; k += 4) {  /* the window's rows bottom-up: screen row 0 at its top */
+            q[k + 1] = H - q[k + 1];
+        }
         glBufferData(GL_ARRAY_BUFFER, sizeof(q), q, GL_STREAM_DRAW);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, 0);
         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        static int skip = -1;               /* SYBORG_GL_COMPOSE_SKIP=1: no layer draws (N9 bisect, 2026-12-02) */
+        if (skip < 0) {
+            skip = getenv("SYBORG_GL_COMPOSE_SKIP") != NULL;
+        }
+        if (!skip) {
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
+        s->st_layers++;
     }
     glDisable(GL_BLEND);
     glEnableVertexAttribArray(2);
     glUseProgram(s->prog);
+    if (mode == 2) {
+        return 0;                       /* a screenshot's screen texture: nothing presented */
+    }
+    if (mode == 1) {                    /* the window: the server's overlay, then on the panel as present_window does */
+        int64_t tp = get_clock();
+        glViewport(0, 0, ww, wh);
+        if (syborg_gl_overlay) {
+            syborg_gl_overlay(ww, wh, &pl, W, H);
+        }
+        int64_t tsw = get_clock();
+        eglSwapBuffers(s->dpy, s->wsurf);
+        s->st_swap_ns += get_clock() - tsw;
+        int64_t ta = get_clock();
+        if (syborg_gl_after_swap) {
+            syborg_gl_after_swap();
+        }
+        s->st_after_ns += get_clock() - ta;
+        glEnable(GL_SCISSOR_TEST);
+        s->st_presents++;
+        s->st_present_ns += get_clock() - tp;
+        s->st_compose++;
+        return 0;
+    }
     /* the finished screen into the frame buffer */
     size_t bytes = (size_t)W * H * 4;
     if (s->present && (!strcmp(s->present, "window") || !strcmp(s->present, "kms"))) {
+        int64_t tp = get_clock();
         present_window(s);              /* Android, a phone's panel: on the screen, no read-back */
+        s->st_present_ns += get_clock() - tp;
         s->st_compose++;
         return 0;
     }
@@ -2479,7 +3325,7 @@ static uint32_t run(SyborgGlState *s)
         uint32_t f = gl_ex->last_fn & 0xffff, k = (gl_ex->last_fn >> 16) == SYGL_VG2 ? MIN(f, 127u) : 128 + MIN(f, 31u);
         s->st_end[k]++;
     }
-    if (s->ready > 0 && !s->worker_up) {    /* free for frame_timer on the main loop */
+    if (s->ready > 0 && !s->worker_up && !syborg_gl_keep_current) {   /* free for frame_timer on the main loop */
         eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     }
     int64_t now = get_clock();
@@ -2487,6 +3333,22 @@ static uint32_t run(SyborgGlState *s)
     s->st_kick_ns += now - t0;
     if (now - (int64_t)s->st_last_print > 5000000000LL && getenv("SYBORG_GL_STATS")) {
         s->st_last_print = now;
+        fprintf(stderr, "syborg-gl: compose's present %.1f ms (MakeCurrent in %.1f, swap %.1f, after-swap %.1f, MakeCurrent out "
+                "%.1f ms), layers %" PRIu64 "\n", s->st_present_ns / 1e6, s->st_mc_in_ns / 1e6, s->st_swap_ns / 1e6,
+                s->st_after_ns / 1e6, s->st_mc_out_ns / 1e6, s->st_layers);
+        fprintf(stderr, "syborg-gl: eglMakeCurrent %" PRIu64 " calls, %" PRIu64 " context changes, %.1f ms\n", gls_mc,
+                gls_mc_ctx, gls_mc_ns / 1e6);
+        fprintf(stderr, "syborg-gl: host ms by command (op:count:ms):");
+        for (int k = 0; k < 64; k++) {
+            if (gls_op_n[k]) {
+                fprintf(stderr, " %d:%" PRIu64 ":%.0f", k, gls_op_n[k], gls_op_ns[k] / 1e6);
+            }
+        }
+        fprintf(stderr, "\n");
+        fprintf(stderr, "syborg-gl: OpenVG fills touched %.1f Mpixels in stencil fans, %.1f Mpixels in covers\n",
+                gls_fan_px / 1e6, gls_cover_px / 1e6);
+        fprintf(stderr, "syborg-gl: GPU work: %" PRIu64 " render-target changes, %" PRIu64 " clears, %" PRIu64 " draws, %" PRIu64
+                " copies to textures, %" PRIu64 " texture uploads\n", gls_fb_changes, gls_clears, gls_draws, gls_copytex, gls_texup);
         fprintf(stderr, "syborg-gl: kicks %" PRIu64 " in %.1f ms, composes %" PRIu64 " in %.1f ms "
                 "(sync read-back %.1f ms, async %" PRIu64 ", of which waited %" PRIu64 "), fills %" PRIu64 "\n",
                 s->st_kicks, s->st_kick_ns / 1e6, s->st_compose, s->st_compose_ns / 1e6,
@@ -2639,6 +3501,19 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
         gl_capture_locked(s, gl_ex->cmd + i, words);
         const uint32_t *a = gl_ex->cmd + i + 2;
         size_t n = words - 2;
+        int64_t top = gls_now_ns();
+        gls_cur_op = op;
+        gls_cur_a3 = op == SYGL_VG_FILL && n > 3 ? (a[3] & 0xff) | (a[2] & 0xffff) << 8 :
+                     op == SYGL_VG_CLEAR && n > 2 ? a[2] : 0;
+        static int skip_op = -2;                /* SYBORG_GL_SKIP_OP=N (decimal): commands of that type are not run
+                                                   (bisecting a replay's cost by command type) */
+        if (skip_op == -2) {
+            skip_op = getenv("SYBORG_GL_SKIP_OP") ? atoi(getenv("SYBORG_GL_SKIP_OP")) : -1;
+        }
+        if ((int)op == skip_op) {
+            i += words;
+            continue;
+        }
         if (op != SYGL_VG2) {
             vg_settle(s);
         }
@@ -2794,6 +3669,29 @@ static uint32_t exec_range(SyborgGlState *s, size_t from, size_t total)
             }
             break;
         default: return i + 1;
+        }
+        static int finish_each = -1;            /* SYBORG_GL_FINISH_EACH=1: the GPU's time per command type too (diagnosis) */
+        if (finish_each < 0) {
+            finish_each = getenv("SYBORG_GL_FINISH_EACH") != NULL;
+        }
+        if (finish_each && eglGetCurrentContext() != EGL_NO_CONTEXT) {
+            glFinish();
+        }
+        gls_op_ns[op & 63] += gls_now_ns() - top;
+        gls_op_n[op & 63]++;
+        {   /* SYBORG_GL_CHECK_ERR: the command after which the current context has a GL error (N9 PowerVR bring-up,
+               2026-12-02: an image fill crashed in glBindTexture after an earlier GL_INVALID_OPERATION) */
+            static int chk = -1;
+            if (chk < 0) {
+                chk = getenv("SYBORG_GL_CHECK_ERR") != NULL;
+            }
+            GLenum ge;
+            if (chk && eglGetCurrentContext() != EGL_NO_CONTEXT && (ge = glGetError()) != GL_NO_ERROR) {
+                fprintf(stderr, "syborg-gl: GL error %x after op %x (%u words: %x %x %x %x) ctx %p\n", ge, op, words,
+                        n > 0 ? a[0] : 0, n > 1 ? a[1] : 0, n > 2 ? a[2] : 0, n > 3 ? a[3] : 0,
+                        (void *)eglGetCurrentContext());
+                fflush(stderr);
+            }
         }
         i += words;
     }
@@ -3137,7 +4035,9 @@ static uint32_t run_batch(SyborgGlState *s)
     if (s->worker_up) {
         return exec_split(s, gl_ex->len / 4);
     }
-    eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+    if (eglGetCurrentContext() != s->ctx || eglGetCurrentSurface(EGL_DRAW) != syborg_gl_nosurf) {
+        eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
+    }
     gl_msaa_check(s);
     return exec_cmds(s, gl_ex->len / 4);
 }
@@ -3476,7 +4376,7 @@ static void gl_reset_now(SyborgGlState *s)
         syvg_reset();
         GlExec ex = { 0 }, *prev = gl_ex;
         gl_ex = gl_ex ? gl_ex : &ex;    /* the main loop has none of its own */
-        eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+        eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
         gl2_owner_free(s, ~0u);
         gl2_main(s);
         g_hash_table_foreach_remove(s->surfs, reset_surf_drop, NULL);

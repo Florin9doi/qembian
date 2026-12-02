@@ -3,12 +3,11 @@
 // branch (__CPU_ARM / __CPU_X86 / Win32) that the hosted platform does not select.
 #ifndef __HOSTED_PREFIX_H__
 #define __HOSTED_PREFIX_H__
-// a deliberate crash: an undefined instruction (SIGILL with the faulting pc in the context)
-#define __crash() __asm__ volatile(".inst 0xe7ffdeff" ::: "memory")
-// a spin-wait hint (nk_cpu.h defines it per CPU branch)
+// per CPU (nkern/linux/<cpu>/lxcpu_prefix.h): __crash() (a deliberate undefined instruction) and EXC_TRAP_CTX_SZ
+// (the exception trap's saved registers; cpudefs.h defines it per CPU branch)
+#include <lxcpu_prefix.h>
+// a spin-wait hint (nk_cpu.h defines it per CPU branch); `yield` on ARM and arm64 alike
 #define __chill() __asm__ volatile("yield" ::: "memory")
-// exception trap context: ARM layout (r4-r11, sp, pc), cpudefs.h defines it per CPU branch
-#define EXC_TRAP_CTX_SZ 10
 #ifdef __cplusplus
 extern "C" {
 #endif

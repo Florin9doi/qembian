@@ -109,6 +109,35 @@ typedef struct ModemReply {
     uint8_t data[MODEM_REPLY_MAX];
 } ModemReply;
 
+/* Host hardware hooks (phone services, docs/hosted-eka2/phone-services.md rows #2 and #3). Plain data: QEMU fills
+ * them with fakes, the hosted board with Linux devices (src/hosted/variant/hhw.cpp). */
+
+/* a vibra command decoded from the phone's ISI (sybmodem_vibra_decode) */
+typedef struct SybModemVibra {
+    uint8_t res, id;                /* the ISI request it came from: 1C 9E haptics, 1C 67 SA vibra */
+    uint16_t op;                    /* 1C 9E: the haptics packet's opcode; 1C 67: the command byte */
+    bool on;                        /* start (or change) a vibration; false = stop */
+    uint32_t magnitude;             /* 0..10000 (VibeTonz scale; 1C 67 intensity 1..100 is scaled) */
+    uint32_t ms;                    /* duration; 0 = until a stop (or the host's own cap) */
+} SybModemVibra;
+
+/* battery and charger as the host's power supply reports them (sysfs power_supply on Linux) */
+enum { SYB_BAT_UNKNOWN = 0, SYB_BAT_CHARGING, SYB_BAT_DISCHARGING, SYB_BAT_NOT_CHARGING, SYB_BAT_FULL };
+typedef struct SybModemPower {
+    int capacity;                   /* 0..100 %, -1 = unknown (keep the table's bars) */
+    int charger;                    /* 1 connected, 0 not, -1 unknown (keep the table's charger state) */
+    int status;                     /* SYB_BAT_* (the battery's own charging status) */
+} SybModemPower;
+
+/* the SIM and radio as the host has them (host-bridge `modemstate` service: ModemManager on the Linux phone, a steppable
+   fake on the PC; docs/hostbridge/modemstate.md). -1 = the host does not say: the board config's virtual SIM stands */
+enum { SYB_SIM_ABSENT = 0, SYB_SIM_READY, SYB_SIM_PIN, SYB_SIM_PUK };
+typedef struct SybModemRadio {
+    int sim;                        /* SYB_SIM_*, -1 unknown */
+    int airplane;                   /* 1 radio off (offline), 0 on, -1 unknown */
+    char pin[9], puk[9];            /* the codes the fake card accepts ("" = 1234 / 12345678) */
+} SybModemRadio;
+
 /* what the core needs from its host */
 typedef struct SybModemHost {
     void (*set_irq)(void *ctx, int port, int level);
@@ -130,6 +159,15 @@ typedef struct SybModemHost {
     /* link mode, flash mode: the application side's flash as the PC programs it (sybmodem_ape_adl): kind 'E' erase
        [off, off + len), 'W' write data at off, 'N' a note for the journal (data = text); may be NULL */
     void (*ape_flash)(void *ctx, char kind, uint64_t off, const uint8_t *data, size_t len);
+    /* the phone asked for a vibration (or its end): may be NULL */
+    void (*vibra)(void *ctx, const SybModemVibra *v);
+    /* the host's battery/charger values; false (or NULL) = none: the reply table's values stand (hack H-em) */
+    bool (*power_supply)(void *ctx, SybModemPower *out);
+    /* the host's SIM / radio state (sybmodem_radio_parse of its modemstate file); false (or NULL) = none: the board
+       config's virtual SIM and the phone's own MTC requests stand (as before) */
+    bool (*radio_state)(void *ctx, SybModemRadio *out);
+    /* the phone asked for the radio off (1, MTC_STATE_REQ RF_INACTIVE: offline) or on (0, NORMAL); may be NULL */
+    void (*radio_request)(void *ctx, int airplane);
 } SybModemHost;
 
 typedef struct SyborgModemState {
@@ -184,6 +222,15 @@ typedef struct SyborgModemState {
     uint32_t ape_nparts;
     uint32_t ape_fail_at;           /* fault injection (board config "ape.fail_data"): refuse this DATA block (1 = the first) */
     bool ape_rkh_ok, ape_papub_ok;
+    /* phone services (not migrated): bytes [2], [3] of the EM sub-blocks 13 (charging status), 14, 15 (charger) and
+       16 (07, battery bars) the phone was last told, 0 = not yet; vibra commands seen */
+    uint8_t em_told[4][2];
+    uint32_t vibra_count;
+    /* host SIM/radio state (not migrated): the card state the phone was last told (-1 none yet: SYB_SIM_* else), PIN1
+       verified on the card since reset, PIN tries left, the phone asked for an MTC state (15 01) since reset */
+    int8_t sim_told;
+    bool pin_ok, mtc_asked;
+    uint8_t pin_tries;
 } SyborgModemState;
 
 /* set-up: host and config first, then the host creates the timers (late[i].timer with sybmodem_late_fire
@@ -208,6 +255,21 @@ void sybmodem_link_enable(SyborgModemState *s);
 void sybmodem_link_receive(SyborgModemState *s, const uint8_t *msg, size_t len);
 /* link mode: the open channel object a modem message for channel number obj, resource res, goes to (0 = none) */
 uint32_t sybmodem_link_route(SyborgModemState *s, uint8_t obj, uint8_t res);
+/* phone services. Vibra: a 1C 9E (haptics packet) or 1C 67 (SA vibra) request -> 1 and *v for a vibra command, 0 for
+   anything else (other opcodes, malformed). */
+int sybmodem_vibra_decode(const uint8_t *msg, uint32_t len, SybModemVibra *v);
+/* battery: capacity % -> the 808's EM bars (1..7, sub-block 16), the EM charger state (sub-block 15) */
+int sybmodem_battery_bars(int capacity);
+uint8_t sybmodem_battery_status(const SybModemPower *p);
+uint8_t sybmodem_charging_state(const SybModemPower *p);       /* sub-block 13 (HWRM charging status, 14 = no charger) */
+/* the host's power supply changed (or may have): re-read host->power_supply and send the EM indication 17 21 to the
+   channels that subscribed to it when bars or charger state differ from what the phone was last told */
+void sybmodem_power_changed(SyborgModemState *s);
+/* the host's modemstate file ("key=value" lines: sim = absent|present|ready|pin|puk, airplane = 0|1, pin, puk) -> *out;
+   false when it names neither sim nor airplane. sybmodem_radio_changed: re-read host->radio_state and tell the phone
+   (UICC card / PIN indications) what changed */
+bool sybmodem_radio_parse(const char *text, size_t len, SybModemRadio *out);
+void sybmodem_radio_changed(SyborgModemState *s);
 /* an incoming SMS (SMS-DELIVER TPDU in hex): NULL, or why it was refused */
 const char *sybmodem_sms(SyborgModemState *s, const char *hex);
 

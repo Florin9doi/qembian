@@ -59,14 +59,14 @@ static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static void gl2_main(SyborgGlState *s)
 {
     if (eglGetCurrentContext() != s->ctx) {
-        eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+        eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
     }
 }
 
 static void gl2_use(SyborgGlState *s, Gl2HostCtx *c)
 {
     if (eglGetCurrentContext() != c->hc) {
-        eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, c->hc);
+        eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, c->hc);
     }
 }
 
@@ -241,6 +241,10 @@ static void gl2_new(SyborgGlState *s, uint32_t id, uint32_t share, uint32_t api)
     c->names[GL2_N_FBO] = g_hash_table_new(g_direct_hash, g_direct_equal);
     c->sfbo = g_hash_table_new(g_direct_hash, g_direct_equal);
     g_hash_table_insert(gl2_ctxs, &c->k, c);
+    if (getenv("SYBORG_GL_STATS")) {
+        fprintf(stderr, "syborg-gl: OpenGL ES %s context %08x of owner %u (share %08x), %u contexts\n",
+                c->api == 1 ? "1.1" : "2", id, c->owner, share, g_hash_table_size(gl2_ctxs));
+    }
 }
 
 static void gl2_destroy(SyborgGlState *s, Gl2HostCtx *c)
@@ -298,6 +302,8 @@ static GLuint gl2_surf_fbo(SyborgGlState *s, Gl2HostCtx *c, uint32_t surf)
         return 0;
     }
     GLuint f = GPOINTER_TO_UINT(g_hash_table_lookup(c->sfbo, GUINT_TO_POINTER(surf)));
+    surf_need(g, 0);                    /* present_swap: never again for a surface a GLES context draws into */
+    g->gl2 = 1;
     if (f) {
         return f;
     }

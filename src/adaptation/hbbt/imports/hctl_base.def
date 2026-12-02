@@ -1,0 +1,29 @@
+; hctl_base.dll (808, uid3 0x102056ba): only the two ordinals our HCTL imports, as the original h4plushciv2_hctl.dll
+; does (src/recovered/_shared/inc/bt/hctl.h "CHCTLBase": ord15 constructor, ord17 destructor = ECom DestroyedImplementation).
+; The others are left ABSENT: we never call them.
+EXPORTS
+	hctl_base_unused_1 @ 1 NONAME ABSENT
+	hctl_base_unused_2 @ 2 NONAME ABSENT
+	hctl_base_unused_3 @ 3 NONAME ABSENT
+	hctl_base_unused_4 @ 4 NONAME ABSENT
+	hctl_base_unused_5 @ 5 NONAME ABSENT
+	hctl_base_unused_6 @ 6 NONAME ABSENT
+	hctl_base_unused_7 @ 7 NONAME ABSENT
+	hctl_base_unused_8 @ 8 NONAME ABSENT
+	hctl_base_unused_9 @ 9 NONAME ABSENT
+	hctl_base_unused_10 @ 10 NONAME ABSENT
+	hctl_base_unused_11 @ 11 NONAME ABSENT
+	hctl_base_unused_12 @ 12 NONAME ABSENT
+	hctl_base_unused_13 @ 13 NONAME ABSENT
+	hctl_base_unused_14 @ 14 NONAME ABSENT
+	_ZN9CHCTLBaseC2Ev @ 15 NONAME
+	hctl_base_unused_16 @ 16 NONAME ABSENT
+	_ZN9CHCTLBaseD2Ev @ 17 NONAME
+	hctl_base_unused_18 @ 18 NONAME ABSENT
+	hctl_base_unused_19 @ 19 NONAME ABSENT
+	hctl_base_unused_20 @ 20 NONAME ABSENT
+	hctl_base_unused_21 @ 21 NONAME ABSENT
+	hctl_base_unused_22 @ 22 NONAME ABSENT
+	hctl_base_unused_23 @ 23 NONAME ABSENT
+	hctl_base_unused_24 @ 24 NONAME ABSENT
+	hctl_base_unused_25 @ 25 NONAME ABSENT

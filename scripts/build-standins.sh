@@ -11,7 +11,8 @@
 # kernel-side files, e.g. the N73); romcompose.py checks every file against the firmware's user side.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VAR="${1:-udeb}"; DEVICE="${2:-${SYBORG_DEVICE:-}}"
+VAR="${1:-udeb}"; DEVICE="${2:-${SYBORG_DEVICE:-}}"; ROMVAR="${3:-}"   # ROMVAR: a ROM variant with its own stand-ins
+                                                                      # (hack-gated): kernel-side-<ROMVAR>.img
 if [ -z "${SYBORG_IN_CONTAINER:-}" ]; then
   # host side: the generated bld.inf / obey list (tools/device.py) for the container side (the fake
   # modem's reply table is QEMU's now: tools/device.py qemu-args writes it at every launch)
@@ -19,7 +20,7 @@ if [ -z "${SYBORG_IN_CONTAINER:-}" ]; then
   DEVDIR=$(python3 -I "$ROOT/tools/device.py" paths dir)
   GEN="$DEVDIR/gen"; mkdir -p "$GEN"
   python3 -I "$ROOT/tools/device.py" gen standins-bldinf > "$GEN/bld.inf"
-  python3 -I "$ROOT/tools/device.py" gen standins-oby > "$GEN/standins.oby.txt"
+  SYBORG_ROM_VARIANT="$ROMVAR" python3 -I "$ROOT/tools/device.py" gen standins-oby > "$GEN/standins.oby.txt"
   python3 -I "$ROOT/tools/device.py" get kernel.omit_baseport 2>/dev/null \
     | python3 -c 'import json, sys; [print(x) for x in json.load(sys.stdin)]' > "$GEN/omit.txt" 2>/dev/null || : > "$GEN/omit.txt"
   python3 -I "$ROOT/tools/device.py" get kernel.lcd.target > "$GEN/lcd.txt" 2>/dev/null || echo "" > "$GEN/lcd.txt"
@@ -30,7 +31,7 @@ if [ -z "${SYBORG_IN_CONTAINER:-}" ]; then
     PAD=$(stat -L -c %s "$CORE")	# core-flat.img is a link into build/firmware/ (docs/devices.md 7.2)
   fi
   rm -f "$GEN/pad.bin"; [ "$PAD" -gt 0 ] && truncate -s "$PAD" "$GEN/pad.bin"
-  CONTAINER_ARGS="${CONTAINER_ARGS:-} -e SYBORG_BASEPORT=${BP:-syborg} -e SYBORG_DEVDIR=/work/${DEVDIR#$ROOT/}" \
+  CONTAINER_ARGS="${CONTAINER_ARGS:-} -e SYBORG_BASEPORT=${BP:-syborg} -e SYBORG_DEVDIR=/work/${DEVDIR#$ROOT/} -e SYBORG_KSIDE=kernel-side${ROMVAR:+-$ROMVAR}.img" \
     exec "$ROOT/scripts/in-container.sh" /work/scripts/build-standins.sh "$VAR"
 fi
 source /work/scripts/env.sh
@@ -72,5 +73,6 @@ awk -v name="$NAME" -v lcd="$LCD" -v bp="$BP" -v pad="$PAD" -v omit="$OMIT" '
   /^device\[/ && !done { while ((getline l < "extra.oby") > 0) print l; done=1 }' "$OBY" > "$NAME.oby"
 rombuild "$NAME.oby" > "$NAME.rombuild.log" 2>&1 || { tail -20 "$NAME.rombuild.log"; exit 1; }
 ls -la "$OUT/$NAME.img"
-cp "$OUT/$NAME.img" "$DEVDIR/kernel-side.img"
-ls -la "$DEVDIR/kernel-side.img"
+KSIDE=${SYBORG_KSIDE:-kernel-side.img}
+cp "$OUT/$NAME.img" "$DEVDIR/$KSIDE"
+ls -la "$DEVDIR/$KSIDE"

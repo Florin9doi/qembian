@@ -247,6 +247,8 @@ class Session:
         self.log = open(os.path.join(sdir, 'serial.log'), 'w')
         self.log_lines = 0
         self.ipc_match = None          # IPC trace filter (substring of client or server name)
+        self.hb_proc = None            # hostbridged (tools/hostbridge) for the phone's syborg-hostbridge device
+        self.hb_sock = os.path.join(os.path.abspath(sdir), 'hostbridge.sock')
 
     def now(self):
         return round(time.time() - self.t0, 3)
@@ -308,6 +310,25 @@ class Session:
                 # a switch-off stops the machine instead of ending QEMU: the session's power state (_power_watch)
                 '-action', 'shutdown=pause',
                 '-qmp', 'unix:%s,server=on,wait=off' % os.path.join(sd, 'pwr.sock')] + self.modem_args + self.extra
+        if wants_hostbridge():         # the device connects (and reconnects) to the session's hostbridged
+            self.hb_start()
+            cmd += ['-global', 'syborg-hostbridge.socket=' + self.hb_sock]
+            # the hostbridge modemstate service's state file (sydb modemstate): the fake modem's SIM/radio; no file =
+            # the board config's SIM (H-modemstate)
+            cmd += ['-global', 'syborg-modem.modemstate=' + os.path.join(os.path.dirname(self.hb_sock), 'modemstate')]
+            # the hostbridge `wlan` service's data path in fake mode (docs/hostbridge/wlan.md): a slirp of its own on
+            # a QEMU hub with a dgram socket pair; the service binds wlan-frames.sock and sends to wlan-qemu.sock
+            sd_abs = os.path.abspath(sd)
+            for f in ('wlan-qemu.sock', 'wlan-frames.sock'):
+                try:
+                    os.unlink(os.path.join(sd_abs, f))
+                except FileNotFoundError:
+                    pass
+            cmd += ['-netdev', 'user,id=wlanslirp,net=10.0.3.0/24',
+                    '-netdev', 'dgram,id=wlandg,local.type=unix,local.path=%s,remote.type=unix,remote.path=%s'
+                    % (os.path.join(sd_abs, 'wlan-qemu.sock'), os.path.join(sd_abs, 'wlan-frames.sock')),
+                    '-netdev', 'hubport,id=wlanhp0,hubid=73,netdev=wlanslirp',
+                    '-netdev', 'hubport,id=wlanhp1,hubid=73,netdev=wlandg']
         try:                                   # session overrides of the GPU settings (sydb gl set --save)
             for k, v in sorted(json.load(open(os.path.join(sd, 'gl.json'))).items()):
                 cmd += ['-global', 'syborg-gl.%s=%s' % (k, v)]
@@ -329,6 +350,36 @@ class Session:
         self.agent = AgentLink(self, os.path.join(sd, 'agent.sock'))
         threading.Thread(target=self._power_watch, daemon=True).start()
         self.event('session.start', rom=self.rom, restored=self.restore)
+
+    # ---- the host bridge's daemon (docs/hosted-eka2/host-bridge.md): <session>/hostbridge.sock, hostbridge.log ----
+    def hb_start(self):
+        if self.hb_proc and self.hb_proc.poll() is None:
+            return
+        try:
+            os.unlink(self.hb_sock)
+        except FileNotFoundError:
+            pass
+        self.hb_proc = subprocess.Popen([sys.executable, HOSTBRIDGED, '--socket', self.hb_sock, '--mode', 'fake',
+                                         '--log', os.path.join(self.sdir, 'hostbridge.log')],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        cwd=ROOT, preexec_fn=_die_with_parent
+                                        if threading.current_thread() is threading.main_thread() else None)
+        for _ in range(50):                # it listens within a fraction of a second; the device retries anyway
+            if os.path.exists(self.hb_sock) or self.hb_proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.event('hostbridge.start', pid=self.hb_proc.pid)
+
+    def hb_stop(self):
+        p, self.hb_proc = self.hb_proc, None
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            self.event('hostbridge.stop')
 
     # ---- power: on, off (QEMU stopped in its shutdown state), on again ----
     def start_modem(self):
@@ -492,6 +543,7 @@ class Session:
             except subprocess.TimeoutExpired:
                 os.killpg(self.qemu.pid, signal.SIGKILL)
         self.stop_modem()
+        self.hb_stop()
         try:
             os.unlink(self.ram_path())
         except FileNotFoundError:
@@ -711,6 +763,20 @@ def handle(sess, req):
         if sub != 'status':
             raise AgentError("power: status or on (switch off with the phone's own Power key, held)")
         return {'power': sess.power}
+    if op == 'hostbridge':                # the session's hostbridged: status | start | stop | restart
+        sub = req.get('sub', 'status')
+        if sub in ('stop', 'restart'):
+            sess.hb_stop()
+        if sub in ('start', 'restart'):
+            sess.hb_start()
+        elif sub not in ('status', 'stop'):
+            raise AgentError('hostbridge: status, start, stop or restart')
+        try:
+            conn = sess.qmp('qom-get', path='/machine/hostbridge', property='connected')
+        except Exception:
+            conn = None
+        return {'daemon': bool(sess.hb_proc and sess.hb_proc.poll() is None), 'socket': sess.hb_sock,
+                'device_connected': conn, 'log': os.path.join(sess.sdir, 'hostbridge.log')}
     if op == 'gpu_capture':
         sd = sess.sdir
         dest = os.path.join(sd, 'gpu-captures')
@@ -954,6 +1020,16 @@ def _die_with_parent():
     daemon leaves no QEMU behind (Linux prctl PR_SET_PDEATHSIG)"""
     import ctypes
     ctypes.CDLL(None).prctl(1, signal.SIGKILL)     # PR_SET_PDEATHSIG = 1
+
+
+HOSTBRIDGED = os.path.join(ROOT, 'tools', 'hostbridge', 'hostbridged.py')
+
+
+def wants_hostbridge():
+    """sessions of a device whose ROM has the hostbridge stand-in run hostbridged (SYDB_HOSTBRIDGE=0: not)"""
+    if os.environ.get('SYDB_HOSTBRIDGE') == '0':
+        return False
+    return any(st.get('name') == 'hostbridge' for st in (devmodel.get(DEVICE, 'standins', []) or []))
 
 
 def start_real_modem(sdir, drives):

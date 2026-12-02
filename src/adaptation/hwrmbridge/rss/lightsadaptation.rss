@@ -1,0 +1,27 @@
+// lightsadaptation.dll's ECom registration (ours, the 808's own values: build/roms/nokia-808-rm807/*/ecom.json). The 808's ROM
+// keeps its registration in Private/10009d8f/ecom-0-0.spi, so the ROM build does not need this file; it is for a
+// phone without that SPI entry (C:\resource\plugins\lightsadaptation.rsc next to the DLL).
+#include <ecom/registryinfo.rh>
+
+RESOURCE REGISTRY_INFO r_registry
+	{
+	dll_uid = 0x10204CE1;
+	interfaces =
+		{
+		INTERFACE_INFO
+			{
+			interface_uid = 0x10205028;
+			implementations =
+				{
+				IMPLEMENTATION_INFO
+					{
+					implementation_uid = 0x10204CB3;
+					version_no = 1;
+					display_name = "";
+					default_data = "HWRMLight";
+					opaque_data = "";
+					}
+				};
+			}
+		};
+	}

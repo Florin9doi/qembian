@@ -1,0 +1,22 @@
+# Our HWRM power state plug-in over the host bridge (src/adaptation/hbpowerstate), built by tools/recovered/build.py
+# (--module-dir src/adaptation/hbpowerstate) and swapped into the 808's ROM in place of emadaptation.dll
+# ([[rom.recovered]] hack H-power-hostbridge in models/nokia-808-rm807/model.toml). The facts are emadaptation's own
+# (113.010.1508 core.json), checked at every build: the ECom registration (impl 0x102069AD) stays the firmware's.
+[module]
+target = "emadaptation.dll"               # the XIP module it replaces (Sys/Bin/emadaptation.dll)
+targettype = "DLL"
+uid2 = 0x10009D8D                         # ECom plug-in DLL
+uid3 = 0x102069AC                         # emadaptation's DLL UID (= SID)
+vid = 0x101FB657
+capability = 0x000FFFFE                   # All -TCB, as the original
+version = "10.0"
+xip = true                                # no writable static data
+sdk = "symbian3"
+
+[build]
+sources = ["../src/*.cpp"]
+includes = ["../inc", "../../../recovered/_shared/inc", "../../../standins/hostbridge"]
+def = "../def/hbpowerstateU.def"
+libraries = ["euser", "ecom"]
+defines = []
+passthrough = []

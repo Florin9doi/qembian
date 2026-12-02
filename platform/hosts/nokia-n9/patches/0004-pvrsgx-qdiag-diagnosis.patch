@@ -1,0 +1,221 @@
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/osfunc.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/osfunc.c
+@@ -788,9 +788,63 @@
+ }
+ 
+ 
++/* qembian diagnosis (Nokia N9, 2026-12-02; module parameter qdiag=1): where the driver sleeps and how its event waits
++   end. eglSwapBuffers slept ~200 ms per frame in LinuxEventObjectWait / msleep with the GPU nearly idle; at HZ=100
++   msleep(1) sleeps 10-20 ms. A summary every 2 s: the top OSSleepms callers (count, ms) and the event waits. */
++#include <linux/moduleparam.h>
++#include <linux/math64.h>
++int qdiag;
++module_param(qdiag, int, 0644);
++MODULE_PARM_DESC(qdiag, "qembian: log PVR sleeps and event waits (diagnosis)");
++static struct { void *caller; unsigned n; unsigned long long ns; } QSleep[16];
++static DEFINE_SPINLOCK(QLock);
++unsigned long long QWaitN, QWaitOk, QWaitTimeout, QWaitNs, QWaitMaxNs;
++unsigned long long QKicks, QKicksLast, QTransfers, QPowerDowns, QPowerUps;
++static unsigned long QLast;
++void qdiag_report(void)
++{
++	unsigned long flags;
++	int i;
++	if (!qdiag)
++		return;
++	if (!QLast)
++		QLast = jiffies;		/* jiffies start 5 minutes before 0: no compare against 0 */
++	if (time_before(jiffies, QLast + 2 * HZ))
++		return;
++	QLast = jiffies;
++	spin_lock_irqsave(&QLock, flags);
++	printk(KERN_INFO "qdiag: event waits %llu (woken %llu, timed out %llu) %llu ms, longest %llu ms\n", QWaitN, QWaitOk,
++	       QWaitTimeout, div_u64(QWaitNs, 1000000), div_u64(QWaitMaxNs, 1000000));
++	printk(KERN_INFO "qdiag: TA kicks %llu (last in scene %llu), transfers %llu, power down %llu up %llu\n", QKicks,
++	       QKicksLast, QTransfers, QPowerDowns, QPowerUps);
++	QKicks = QKicksLast = QTransfers = QPowerDowns = QPowerUps = 0;
++	for (i = 0; i < 16; i++)
++		if (QSleep[i].n)
++			printk(KERN_INFO "qdiag: sleep %pS: %u times, %llu ms\n", QSleep[i].caller, QSleep[i].n, div_u64(QSleep[i].ns, 1000000));
++	memset(QSleep, 0, sizeof(QSleep));
++	QWaitN = QWaitOk = QWaitTimeout = QWaitNs = QWaitMaxNs = 0;
++	spin_unlock_irqrestore(&QLock, flags);
++}
++
+ IMG_VOID OSSleepms(IMG_UINT32 ui32Timems)
+ {
+-    msleep(ui32Timems);
++	unsigned long long t0 = ktime_get_ns();
++	void *caller = __builtin_return_address(0);
++	unsigned long flags;
++	int i;
++	msleep(ui32Timems);
++	if (!qdiag)
++		return;
++	spin_lock_irqsave(&QLock, flags);
++	for (i = 0; i < 16; i++)
++		if (QSleep[i].caller == caller || !QSleep[i].n) {
++			QSleep[i].caller = caller;
++			QSleep[i].n++;
++			QSleep[i].ns += ktime_get_ns() - t0;
++			break;
++		}
++	spin_unlock_irqrestore(&QLock, flags);
++	qdiag_report();
+ }
+ 
+ 
+diff --git a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxinit.c b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxinit.c
+index e39a192f8..c1b334829 100644
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxinit.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxinit.c
+@@ -1821,10 +1821,58 @@ IMG_VOID HWRecoveryResetSGX (PVRSRV_DEVICE_NODE *psDeviceNode,
+  @Return   PVRSRV_ERROR
+ 
+ ******************************************************************************/
++/* qembian diagnosis (Nokia N9, 2026-12-02; qdiag >= 10): the SGX's own timeline from the HWPerf ring. Every 2 s per pass
++   type (TA, 3D, 3D partial render = SPM, transfer, 2D, power): count, total and longest duration in SGX clocks (x16 as the
++   ring stores them / 16), and the time between a 3D end and the next TA start (the GPU idle between renders). */
++extern int qdiag;
++static IMG_VOID QHWPerf(PVRSRV_DEVICE_NODE *psDeviceNode)
++{
++	static IMG_BOOL bOn;
++	static PVRSRV_SGX_HWPERF_CB_ENTRY asE[64];
++	static IMG_UINT32 aStart[16], aN[16], aSum[16], aMax[16], ui32Last3DEnd, ui32Idle, ui32IdleN;
++	static unsigned long ulLast;
++	IMG_UINT32 n = 0, ui32Clock, ui32Host, i;
++	if (qdiag < 10)
++		return;
++	if (!bOn) {
++		SGX_MISC_INFO sInfo;
++		sInfo.eRequest = SGX_MISC_INFO_REQUEST_SET_HWPERF_STATUS;
++		sInfo.uData.sSetHWPerfStatus.ui32NewHWPerfStatus = PVRSRV_SGX_HWPERF_STATUS_GRAPHICS_ON;
++		SGXGetMiscInfoKM(psDeviceNode->pvDevice, &sInfo, psDeviceNode, NULL);
++		bOn = IMG_TRUE;
++		ulLast = jiffies;
++		printk(KERN_INFO "qdiag: HWPerf on\n");
++	}
++	do {
++		SGXReadHWPerfCBKM((IMG_HANDLE)psDeviceNode, 64, asE, &n, &ui32Clock, &ui32Host);
++		for (i = 0; i < n; i++) {
++			IMG_UINT32 op = asE[i].ui32Type & PVRSRV_SGX_HWPERF_TYPE_OP_MASK & 15, t = asE[i].ui32Clocksx16 >> 4;
++			if (asE[i].ui32Type & PVRSRV_SGX_HWPERF_TYPE_OP_END) {
++				IMG_UINT32 d = t - aStart[op];
++				aN[op]++; aSum[op] += d; if (d > aMax[op]) aMax[op] = d;
++				if (op == PVRSRV_SGX_HWPERF_3D) ui32Last3DEnd = t;
++			} else {
++				aStart[op] = t;
++				if (op == PVRSRV_SGX_HWPERF_TA && ui32Last3DEnd) { ui32Idle += t - ui32Last3DEnd; ui32IdleN++; ui32Last3DEnd = 0; }
++			}
++		}
++	} while (n == 64);
++	if (time_before(jiffies, ulLast + 2 * HZ))
++		return;
++	ulLast = jiffies;
++	printk(KERN_INFO "qdiag: GPU clocks/16 (n sum max): TA %u %u %u, 3D %u %u %u, SPM %u %u %u, transfer %u %u %u, 2D %u %u %u, "
++	       "power %u %u %u; 3D end -> TA start %u times %u\n",
++	       aN[3], aSum[3], aMax[3], aN[4], aSum[4], aMax[4], aN[8], aSum[8], aMax[8], aN[2], aSum[2], aMax[2],
++	       aN[5], aSum[5], aMax[5], aN[6], aSum[6], aMax[6], ui32IdleN, ui32Idle);
++	memset(aN, 0, sizeof(aN)); memset(aSum, 0, sizeof(aSum)); memset(aMax, 0, sizeof(aMax));
++	ui32Idle = ui32IdleN = 0;
++}
++
+ IMG_VOID SGXOSTimer(IMG_VOID *pvData)
+ {
+ 	PVRSRV_DEVICE_NODE *psDeviceNode = pvData;
+ 	PVRSRV_SGXDEV_INFO *psDevInfo = psDeviceNode->pvDevice;
++	QHWPerf(psDeviceNode);
+ 	static IMG_UINT32	ui32EDMTasks = 0;
+ 	static IMG_UINT32	ui32LockupCounter = 0; /* To prevent false positives */
+ 	static IMG_UINT32	ui32OpenCLDelayCounter = 0;
+diff --git a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxkick.c b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxkick.c
+index 4bdd31d82..ac0e62112 100644
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxkick.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxkick.c
+@@ -80,8 +80,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ ******************************************************************************/
+ IMG_EXPORT
++extern unsigned long long QKicks, QKicksLast, QTransfers;	/* qembian diagnosis (env/linux/osfunc.c qdiag) */
+ PVRSRV_ERROR SGXDoKickKM(IMG_HANDLE hDevHandle, SGX_CCB_KICK *psCCBKick)
+ {
++	QKicks++;
++	if (psCCBKick->bLastInScene)
++		QKicksLast++;
+ 	PVRSRV_ERROR eError;
+ 	PVRSRV_KERNEL_SYNC_INFO	*psSyncInfo;
+ 	PVRSRV_KERNEL_MEM_INFO	*psCCBMemInfo = (PVRSRV_KERNEL_MEM_INFO *) psCCBKick->hCCBKernelMemInfo;
+diff --git a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxpower.c b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxpower.c
+index 75cdd067a..12ff0b946 100644
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxpower.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxpower.c
+@@ -294,10 +294,17 @@ static IMG_VOID SGXPollForClockGating (PVRSRV_SGXDEV_INFO	*psDevInfo,
+  @Return   PVRSRV_ERROR :
+ 
+ ******************************************************************************/
++extern unsigned long long QPowerDowns, QPowerUps;	/* qembian diagnosis (env/linux/osfunc.c qdiag) */
+ PVRSRV_ERROR SGXPrePowerState (IMG_HANDLE				hDevHandle,
+ 							   PVRSRV_DEV_POWER_STATE	eNewPowerState,
+ 							   PVRSRV_DEV_POWER_STATE	eCurrentPowerState)
+ {
++	if (eNewPowerState != eCurrentPowerState) {
++		if (eNewPowerState == PVRSRV_DEV_POWER_STATE_OFF || eNewPowerState == PVRSRV_DEV_POWER_STATE_IDLE)
++			QPowerDowns++;
++		else
++			QPowerUps++;
++	}
+ 	if ((eNewPowerState != eCurrentPowerState) &&
+ 		(eNewPowerState != PVRSRV_DEV_POWER_STATE_ON))
+ 	{
+diff --git a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxtransfer.c b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxtransfer.c
+index 369a8a1f9..b5b1ff073 100644
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxtransfer.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/devices/sgx/sgxtransfer.c
+@@ -66,8 +66,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include "pvr_linux_fence.h"
+ #endif
+ 
++extern unsigned long long QTransfers;
+ IMG_EXPORT PVRSRV_ERROR SGXSubmitTransferKM(IMG_HANDLE hDevHandle, PVRSRV_TRANSFER_SGX_KICK *psKick)
+ {
++	QTransfers++;
+ 	PVRSRV_KERNEL_MEM_INFO		*psCCBMemInfo = (PVRSRV_KERNEL_MEM_INFO *)psKick->hCCBMemInfo;
+ 	SGXMKIF_COMMAND				sCommand = {0};
+ 	SGXMKIF_TRANSFERCMD_SHARED *psSharedTransferCmd;
+diff --git a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/event.c b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/event.c
+index 167cd5537..0a880c954 100644
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/event.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/event.c
+@@ -376,7 +376,32 @@ PVRSRV_ERROR LinuxEventObjectSignal(IMG_HANDLE hOSEventObjectList)
+  @Return   PVRSRV_ERROR  :  Error code
+ 
+ ******************************************************************************/
++extern int qdiag;
++extern unsigned long long QWaitN, QWaitOk, QWaitTimeout, QWaitNs, QWaitMaxNs;
++void qdiag_report(void);
++static PVRSRV_ERROR LinuxEventObjectWait_(IMG_HANDLE hOSEventObject, IMG_UINT32 ui32MSTimeout);
+ PVRSRV_ERROR LinuxEventObjectWait(IMG_HANDLE hOSEventObject, IMG_UINT32 ui32MSTimeout)
++{
++	unsigned long long t0 = ktime_get_ns(), d;
++	PVRSRV_ERROR e = LinuxEventObjectWait_(hOSEventObject, ui32MSTimeout);
++	if (qdiag) {
++		d = ktime_get_ns() - t0;
++		QWaitN++;				/* (racy counters: a diagnosis) */
++		if (e == PVRSRV_OK) QWaitOk++; else QWaitTimeout++;
++		if (e != PVRSRV_OK && qdiag >= 2 && qdiag < 10) {	/* qdiag 2..9: what is outstanding at a timed-out wait (counts down) */
++			extern IMG_VOID IMG_CALLCONV PVRSRVDumpSyncs(IMG_BOOL bActiveOnly);
++			qdiag--;
++			printk(KERN_INFO "qdiag: timed-out wait in %s (pid %d), outstanding syncs:\n", current->comm, current->pid);
++			PVRSRVDumpSyncs(IMG_TRUE);
++		}
++		QWaitNs += d;
++		if (d > QWaitMaxNs) QWaitMaxNs = d;
++		qdiag_report();
++	}
++	return e;
++}
++
++static PVRSRV_ERROR LinuxEventObjectWait_(IMG_HANDLE hOSEventObject, IMG_UINT32 ui32MSTimeout)
+ {
+ 	IMG_UINT32 ui32TimeStamp;
+ 	DEFINE_WAIT(sWait);

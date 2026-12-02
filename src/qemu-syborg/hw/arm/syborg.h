@@ -23,6 +23,8 @@
 #define TYPE_SYBORG_MODEM    "syborg-modem"
 #define TYPE_SYBORG_SENSOR   "syborg-sensor"
 #define TYPE_SYBORG_NET      "syborg-net"
+#define TYPE_SYBORG_LIGHT    "syborg-light"     /* backlight levels, panel power (syborg_light.h) */
+#define TYPE_SYBORG_HOSTBRIDGE "syborg-hostbridge" /* messages to the host daemon (syborg_hostbridge.h) */
 
 /* the host-composed screen (syborg-gl): the picture the display shows once the guest composes on the host
    (the guest's display memory is then DSA's, as on the phone); false: none, show guest memory. px is

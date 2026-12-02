@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
 	HCHECK(!strcmp(k->msg, "hello from the child"), "parent sees the child's write: '%s'", k->msg);
 	// read the child's copy of `local` (same address, its own copy-on-write page)
 	char got[32] = { 0 };
-	struct { void *b; uint32_t n; } liov = { got, sizeof got }, riov = { local, sizeof local };
+	hiovec liov = hiov(got, sizeof got), riov = hiov(local, sizeof local);	// the CPU's iovec layout (rt/<cpu>)
 	long n = hsys(SYS_process_vm_readv, pid, &liov, 1, &riov, 1, 0);
 	HCHECK(n == sizeof local && !strcmp(got, local), "process_vm_readv from the child: %ld '%s'", n, got);
 	k->word = 2;

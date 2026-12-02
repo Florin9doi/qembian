@@ -36,6 +36,29 @@ Which phone: --instance NAME (a device instance, tools/instance.py: build/instan
   sydb gl [get] | gl set NAME=V... [--save]   host GPU settings (msaa, filter, compose; thread at next start), stats
   sydb sms TPDU_HEX... | sms-provision [--apn APN]   incoming SMS on the virtual SIM ([sim] present); sms-provision
                                      = the operator's settings message (OMA CP): creates the Internet access point
+  sydb modemstate [sim=absent|present|pin|puk] [airplane=0|1] [pin=CODE] | off   the host SIM/radio (hostbridge
+                                     `modemstate`, <session>/modemstate): the fake modem's UICC/MTC answers on ch 35
+                                     and the TSY's PIN check follow it; off = the board config's SIM (H-modemstate)
+  sydb hostbridge [status|start|stop|restart]   the session's hostbridged (started with the session when the
+                                     ROM has the hostbridge stand-in; SYDB_HOSTBRIDGE=0: not): docs/hosted-eka2/host-bridge.md
+  sydb battery [CAPACITY [charger|nocharger] [charging|discharging|notcharging|full] | off]   the host battery: the
+                                     session's fake power_supply (<session>/power_supply, the hostbridge `power`
+                                     service: H-power-hostbridge) and the fake modem's EM (variant em-battery; indication
+                                     17 21 on change); off = 100 %, no charger (EM: table 7/7)
+  sydb clock [show | step SECONDS | set YYYY-MM-DDTHH:MM:SS | zone AREA/CITY | sync on|off | reset]   the session's
+                                     fake host clock (<session>/clock.json, the hostbridge `clock` service:
+                                     H-clock-hostbridge): step/set move it against the PC's clock, zone = an Olson name
+  sydb location [show | set LAT LON [ALT] [--acc M] [--speed MPS --course DEG] | replay NMEA [--once] | off | reset]
+                                     the session's fake GNSS (<session>/location.json, the hostbridge `location`
+                                     service: H-location-hostbridge): a fixed point, an NMEA log at 1 Hz, or no fix
+  sydb sensors [show | set orientation normal|right-up|left-up|bottom-up|face-up|face-down | set accel X,Y,Z |
+              set prox near|far | set light LUX | set heading DEG | reset]   the session's fake sensors
+                                     (<session>/sensors.json, the hostbridge `sensors` service: H-sensors-hostbridge,
+                                     ROM variant sensors-hostbridge / pixel); Turn view and `sydb accel` set accel too
+  sydb camera [show | image PATH | pattern | cameras N | fail-reserve ERR | reset]   the session's fake camera
+                                     (<session>/camera.json, the hostbridge `camera` service: H-camera-hostbridge,
+                                     ROM variant camera-hostbridge): a test pattern or a picture as the viewfinder/photo
+  sydb vibra                         the last vibra command the fake modem decoded (count, on/off, magnitude, ms)
   sydb accel [portrait|landscape|flat|X,Y,Z]  the gravity vector (milli-g) the accelerometer reports; no arg: read
   sydb log [--grep RE] [--since T] [--max N] [--head] | events [--since SEQ] [--wait S] [--kind K]
   sydb update-agent                  push a rebuilt devagent.exe/dafs.exe and restart the agent live
@@ -299,6 +322,227 @@ def drive_write(drives, path, data):
 
 def drive_rm(drives, path):
     mt(drives, 'mdel', '::' + path)
+
+
+def fake_power_supply(sdir, rest):
+    """sydb battery for the hostbridge `power` service: write the session's fake power_supply tree (read by
+    tools/hostbridge/services/power.py in fake mode, every 0.5 s)"""
+    sys.path.insert(0, os.path.join(ROOT, 'tools', 'hostbridge', 'services'))
+    import power
+    root = os.path.join(os.path.abspath(sdir), 'power_supply')
+    if rest[0] == 'off':
+        power.set_fake(root, capacity='100', online='0', status='Discharging', capacity_level='')
+        return
+    online = {'charger': '1', 'nocharger': '0', 'unknown': ''}.get(rest[1], '0') if len(rest) > 1 else '0'
+    words = {'charging': 'Charging', 'discharging': 'Discharging', 'notcharging': 'Not charging', 'full': 'Full'}
+    status = words.get(rest[2], 'Unknown') if len(rest) > 2 else ('Charging' if online == '1' else 'Discharging')
+    power.set_fake(root, capacity=rest[0], online=online, status=status, capacity_level='')
+
+
+def fake_modemstate(sdir, rest):
+    """sydb modemstate [sim=absent|present|pin|puk] [airplane=0|1] [pin=CODE] [puk=CODE] | off: the session's host SIM
+    and radio (<session>/modemstate, read by the fake modem every 0.5 s and by tools/hostbridge/services/modemstate.py;
+    docs/hostbridge/modemstate.md). off = no file: the board config's SIM again. Prints the state and the phone's last
+    radio request (<session>/modemstate.phone)."""
+    sys.path.insert(0, os.path.join(ROOT, 'tools', 'hostbridge', 'services'))
+    import modemstate
+    path = os.path.join(os.path.abspath(sdir), 'modemstate')
+    if rest == ['off']:
+        modemstate.clear(path)
+    elif rest:
+        kv = {}
+        for a in rest:
+            k, eq, v = a.partition('=')
+            if not eq or k not in ('sim', 'airplane', 'pin', 'puk'):
+                raise SystemExit('sydb modemstate [sim=absent|present|pin|puk] [airplane=0|1] [pin=CODE] [puk=CODE] | off')
+            kv[k] = v
+        try:
+            modemstate.set_fake(path, **kv)
+        except ValueError as e:
+            raise SystemExit('sydb modemstate: %s' % e)
+    st = modemstate.read_state(path)
+    if st is None:
+        print('no host state (the board config\'s SIM; MTC from the phone\'s own requests)')
+    else:
+        print('sim %s, airplane %s%s' % (modemstate.SIM_NAMES[st['sim']] if st['sim'] >= 0 else '-',
+                                         st['airplane'] if st['airplane'] >= 0 else '-',
+                                         ', pin %s' % st['pin'] if st['pin'] else ''))
+    try:
+        print('the phone last asked: %s' % open(path + '.phone').read().strip())
+    except OSError:
+        pass
+
+
+def fake_clock(sdir, rest):
+    """sydb clock: the session's fake host clock (<session>/clock.json, read by tools/hostbridge/services/clock.py in
+    fake mode every 0.5 s; a change reaches the phone as a NOTIFY to our clocknitzplugin.dll)"""
+    sys.path.insert(0, os.path.join(ROOT, 'tools', 'hostbridge', 'services'))
+    import calendar
+    import clock
+    path = os.path.join(os.path.abspath(sdir), 'clock.json')
+    usage = 'sydb clock [show | step SECONDS | set YYYY-MM-DDTHH:MM:SS (UTC) | zone AREA/CITY | sync on|off | reset]'
+    sub = rest[0] if rest else 'show'
+    if sub == 'step' and len(rest) == 2:
+        d = clock.read_fake(path)
+        clock.write_fake(path, offset_ns=int(d.get('offset_ns', 0)) + int(float(rest[1]) * 1e9))
+    elif sub == 'set' and len(rest) == 2:
+        utc = calendar.timegm(time.strptime(rest[1], '%Y-%m-%dT%H:%M:%S'))
+        clock.write_fake(path, offset_ns=utc * 10 ** 9 - time.time_ns())
+    elif sub == 'zone' and len(rest) == 2:
+        if clock.zone_offsets(rest[1], time.time_ns()) is None:
+            raise SystemExit('sydb clock zone: %s is not a zone this PC knows (zoneinfo)' % rest[1])
+        clock.write_fake(path, zone=rest[1])
+    elif sub == 'sync' and len(rest) == 2 and rest[1] in ('on', 'off'):
+        clock.write_fake(path, synced=rest[1] == 'on')
+    elif sub == 'reset':
+        if os.path.exists(path):
+            os.unlink(path)
+    elif sub != 'show':
+        raise SystemExit(usage)
+    d = clock.read_fake(path)
+    zone = d.get('zone') or clock.host_zone_name()
+    now = time.time_ns() + int(d.get('offset_ns', 0))
+    offs = clock.zone_offsets(zone, now) if zone else None
+    local = now // 10 ** 9 + (offs[0] if offs else 0)
+    print('fake clock: UTC %s, zone %s (sent as %s), offset %s, dst %s, %s; step %+.1f s against the PC' % (
+        time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(now // 10 ** 9)), zone or '-', clock.symbian_zone(zone) or '-',
+        '%+d min' % (offs[0] // 60) if offs else '?', '%d min' % (offs[1] // 60) if offs else '?',
+        'synchronised' if d.get('synced', True) else 'not synchronised', int(d.get('offset_ns', 0)) / 1e9))
+    print('local %s' % time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(local)))
+
+
+def fake_location(sdir, rest):
+    """sydb location: the session's fake GNSS source (<session>/location.json, read by
+    tools/hostbridge/services/location.py at every fix; the next fix after a change carries it)"""
+    sys.path.insert(0, os.path.join(ROOT, 'tools', 'hostbridge', 'services'))
+    import location
+    path = os.path.join(os.path.abspath(sdir), 'location.json')
+    usage = ('sydb location [show | set LAT LON [ALT] [--acc M] [--speed MPS --course DEG] | replay NMEA [--once] | '
+             'off | reset]')
+    def opt(name, default=None):
+        if name in rest:
+            i = rest.index(name)
+            v = rest[i + 1] if i + 1 < len(rest) else None
+            del rest[i:i + 2]
+            return float(v)
+        return default
+    cmd = rest[0] if rest else 'show'
+    try:
+        if cmd == 'set':
+            rest = rest[1:]
+            acc, speed, course = opt('--acc', 10.0), opt('--speed', 0.0), opt('--course', 0.0)
+            lat, lon = float(rest[0]), float(rest[1])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                raise SystemExit('sydb location set: latitude -90..90, longitude -180..180')
+            d = {'lat': lat, 'lon': lon, 'h_acc': acc, 'speed': speed, 'course': course}
+            if len(rest) > 2:
+                d['alt'] = float(rest[2])
+            location.write_fake(path, d)
+        elif cmd == 'replay':
+            src = os.path.abspath(rest[1])
+            with open(src, errors='replace') as f:
+                n = len(location.nmea_epochs(f))
+            if not n:
+                raise SystemExit('sydb location replay: no NMEA epochs in %s' % src)
+            location.write_fake(path, {'nmea': src, 'loop': '--once' not in rest})
+            print('%d epochs' % n)
+        elif cmd == 'off':
+            location.write_fake(path, {'off': True})
+        elif cmd == 'reset':
+            if os.path.exists(path):
+                os.unlink(path)
+        elif cmd != 'show':
+            raise SystemExit(usage)
+    except (IndexError, ValueError, OSError) as e:
+        raise SystemExit('%s\n%s' % (usage, e))
+    d = location.read_fake(path) if os.path.exists(path) else None
+    if d is None:
+        p = location.DEFAULT_POINT
+        print('fake GNSS: default point %.6f %.6f (no %s)' % (p['lat'], p['lon'], path))
+    elif d.get('off'):
+        print('fake GNSS: no fix (quality loss)')
+    elif d.get('nmea'):
+        print('fake GNSS: NMEA replay of %s (%s)' % (d['nmea'], 'looped' if d.get('loop', True) else 'once'))
+    else:
+        print('fake GNSS: %.6f %.6f alt %s acc %s m speed %s m/s course %s' % (
+            d['lat'], d['lon'], d.get('alt', '-'), d.get('h_acc', 10.0), d.get('speed', 0), d.get('course', 0)))
+
+
+def fake_camera(sdir, rest):
+    """sydb camera: the session's fake camera (<session>/camera.json, read at every frame by
+    tools/hostbridge/services/camera.py: H-camera-hostbridge, docs/hostbridge/camera.md)"""
+    path = os.path.join(os.path.abspath(sdir), 'camera.json')
+    usage = 'sydb camera [show | image PATH | pattern | cameras N | fail-reserve ERR | reset]'
+    try:
+        cur = json.load(open(path))
+    except (OSError, ValueError):
+        cur = {}
+    cmd = rest[0] if rest else 'show'
+    if cmd == 'image' and len(rest) == 2:
+        if not os.path.isfile(rest[1]):
+            raise SystemExit('sydb camera image: no file %s' % rest[1])
+        cur['image'] = os.path.abspath(rest[1])
+    elif cmd == 'pattern':
+        cur.pop('image', None)
+    elif cmd == 'cameras' and len(rest) == 2 and rest[1].isdigit():
+        cur['cameras'] = int(rest[1])
+    elif cmd == 'fail-reserve' and len(rest) == 2:
+        cur['fail_reserve'] = int(rest[1])
+        if not cur['fail_reserve']:
+            del cur['fail_reserve']
+    elif cmd == 'reset':
+        cur = {}
+    elif cmd != 'show':
+        raise SystemExit(usage)
+    if cmd != 'show':
+        json.dump(cur, open(path, 'w'), indent=1)
+    print(json.dumps(cur) if cur else '{} (test pattern, 2 cameras)')
+
+
+def fake_sensors(sdir, rest):
+    """sydb sensors: the session's fake sensors (<session>/sensors.json, polled every 100 ms by
+    tools/hostbridge/services/sensors.py; our SSYs get the change as a sample)"""
+    sys.path.insert(0, os.path.join(ROOT, 'tools', 'hostbridge', 'services'))
+    import sensors
+    path = os.path.join(os.path.abspath(sdir), 'sensors.json')
+    usage = ('sydb sensors [show | set orientation normal|right-up|left-up|bottom-up|face-up|face-down | '
+             'set accel X,Y,Z | set prox near|far | set light LUX | set heading DEG | reset]')
+    cmd = rest[0] if rest else 'show'
+    try:
+        if cmd == 'set':
+            what, v = rest[1], rest[2]
+            if what in ('orientation', 'orient'):
+                if v not in sensors.ORIENT_VECTOR:
+                    raise ValueError('orientation: one of %s' % ', '.join(sensors.ORIENT_VECTOR))
+                sensors.write_fake(path, {'accel': list(sensors.ORIENT_VECTOR[v])})
+            elif what == 'accel':
+                xyz = [int(float(c)) for c in v.split(',')]
+                if len(xyz) != 3:
+                    raise ValueError('accel X,Y,Z (milli-g)')
+                sensors.write_fake(path, {'accel': xyz})
+            elif what in ('prox', 'proximity'):
+                if v not in ('near', 'far'):
+                    raise ValueError('prox near|far')
+                sensors.write_fake(path, {'prox': 1 if v == 'near' else 0})
+            elif what in ('light', 'lux'):
+                sensors.write_fake(path, {'lux': max(0, int(float(v)))})
+            elif what == 'heading':
+                sensors.write_fake(path, {'heading': float(v) % 360})
+            else:
+                raise ValueError('set what: orientation, accel, prox, light, heading')
+        elif cmd == 'reset':
+            if os.path.exists(path):
+                os.unlink(path)
+        elif cmd != 'show':
+            raise SystemExit(usage)
+    except (IndexError, ValueError, OSError) as e:
+        raise SystemExit('%s\n%s' % (usage, e))
+    d = sensors.read_fake(path)
+    x, y, z = (list(d.get('accel') or sensors.DEFAULTS['accel']) + [0, 0, 0])[:3]
+    print('fake sensors%s: accel %d,%d,%d (%s), proximity %s, light %d lux (level %d), heading %g' % (
+        '' if os.path.exists(path) else ' (defaults)', x, y, z, sensors.orientation(x, y, z),
+        'near' if d.get('prox') in (1, True, 'near') else 'far', int(d.get('lux', 0)),
+        sensors.lux_level(int(d.get('lux', 0))), float(d.get('heading', 0))))
 
 
 def session_instance(sdir):
@@ -975,8 +1219,41 @@ def main():
         named = {'portrait': '0,1000,0', 'landscape': '1000,0,0', 'flat': '0,0,1000'}
         if rest:
             v = named.get(rest[0], rest[0])
+            sys.path.insert(0, os.path.join(ROOT, 'tools', 'hostbridge', 'services'))
+            import sensors                # our accssy (H-sensors-hostbridge) reads the same vector from sensors.json
+            sensors.write_fake_accel(c.sdir, [int(float(x)) for x in v.split(',')])
             need(c.call({'op': 'qmp', 'cmd': 'qom-set', 'args': {'path': '/machine/sensor', 'property': 'accel', 'value': v}}))
         r = need(c.call({'op': 'qmp', 'cmd': 'qom-get', 'args': {'path': '/machine/sensor', 'property': 'accel'}}))
+        print(r.get('return'))
+    elif cmd == 'battery':                # the host's power supply for the fake modem's EM server (syborg-modem "battery")
+        if rest:                          # CAPACITY [charger|nocharger] [STATUS] | off (back to the table's 7/7, no charger)
+            if rest[0] == 'off':
+                v = ''
+            else:
+                chg = {'charger': '1', 'nocharger': '0', 'unknown': '-1'}
+                if len(rest) > 1 and rest[1] not in chg:
+                    raise SystemExit('sydb battery CAPACITY [charger|nocharger] [charging|discharging|notcharging|full] | off')
+                v = ','.join([rest[0], chg[rest[1]] if len(rest) > 1 else '0'] + rest[2:3])
+            fake_power_supply(c.sdir, rest)
+            need(c.call({'op': 'qmp', 'cmd': 'qom-set', 'args': {'path': '/machine/modem', 'property': 'battery', 'value': v}}))
+        r = need(c.call({'op': 'qmp', 'cmd': 'qom-get', 'args': {'path': '/machine/modem', 'property': 'battery'}}))
+        print(r.get('return') or 'table values (7/7 bars, no charger)')
+    elif cmd == 'clock':                  # the fake host clock of the hostbridge `clock` service (H-clock-hostbridge)
+        fake_clock(c.sdir, rest)
+    elif cmd == 'location':               # the fake GNSS of the hostbridge `location` service (H-location-hostbridge)
+        fake_location(c.sdir, rest)
+    elif cmd == 'sensors':                # the fake sensors of the hostbridge `sensors` service (H-sensors-hostbridge)
+        fake_sensors(c.sdir, rest)
+    elif cmd == 'camera':                 # the fake camera of the hostbridge `camera` service (H-camera-hostbridge)
+        fake_camera(c.sdir, rest)
+    elif cmd == 'modemstate':             # the host SIM/radio of the hostbridge `modemstate` service (H-modemstate)
+        fake_modemstate(c.sdir, rest)
+    elif cmd == 'hostbridge':             # the session's hostbridged (docs/hosted-eka2/host-bridge.md)
+        r = need(c.call({'op': 'hostbridge', 'sub': rest[0] if rest else 'status'}))
+        print('daemon %s, device %s; socket %s; log %s' % ('running' if r['daemon'] else 'stopped',
+              'connected' if r.get('device_connected') else 'not connected', r['socket'], r['log']))
+    elif cmd == 'vibra':                  # the last vibra command the fake modem decoded (syborg-modem "vibra")
+        r = need(c.call({'op': 'qmp', 'cmd': 'qom-get', 'args': {'path': '/machine/modem', 'property': 'vibra'}}))
         print(r.get('return'))
     elif cmd in ('sms', 'sms-provision'):  # incoming SMS from the virtual SIM's network (syborg-modem "sms")
         if cmd == 'sms':

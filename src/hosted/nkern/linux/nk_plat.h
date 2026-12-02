@@ -9,6 +9,7 @@
 #define __NK_LINUX_H__
 
 #include <hrt.h>
+#include "../../guest/guest.h"
 
 // ---- host primitives ----
 // auto-reset event (Win32 CreateEvent(bManualReset=FALSE)): Set wakes one waiter or stays signalled
@@ -38,16 +39,21 @@ struct SLxThread
 	volatile TInt iSuspend;	// host suspend count (Win32 SuspendThread/ResumeThread)
 	volatile TInt iAck;		// 1 while parked in the suspend handler
 	hucontext* iCtx;		// the parked thread's saved context (valid while iAck)
+	TUint32 iSvcTop;		// the supervisor stack top while the thread runs user code (guest/native), 0: none
 	};
 
+// the CPU's part of the platform (nkern/linux/<cpu>/lxcpu.h: TLS register, signal context, exception registers)
+#include <lxcpu.h>
+
 SLxThread* LxSelf();
+TBool LxOnHostStack(SLxThread* aT, TUint32 aSp);	// aSp on the thread's own (supervisor) stack: not user code
 TInt LxSuspend(SLxThread* aT);	// previous count; returns once the thread is parked
 TInt LxResume(SLxThread* aT);	// previous count
 void LxInit();
 
 // The exception context handed to the kernel's exception handlers (Exc::Dispatch, IPC/kernel exception
 // traps). Same name and the same leading fields as the Win32 emulator's (TWin32ExcInfo, EPL, Nokia) so
-// that the ported kernel code reads it unchanged; ARM registers instead of x86 ones.
+// that the ported kernel code reads it unchanged; the CPU's registers (lxcpu.h) instead of x86 ones.
 typedef void (*TExcHandler)(TAny*,TAny*);
 struct TWin32ExcInfo
 	{
@@ -59,8 +65,7 @@ public:
 	TUint32 iExcType;			// TExcType, filled in by EPOC
 	TUint32 iExcCode;			// the Linux signal number
 	TUint32 iExcDataAddress;	// the faulting data address (si_addr)
-	TUint32 iR[13];				// r0-r12
-	TUint32 iSp, iLr, iPc, iCpsr;
+	LX_EXC_REGS					// the faulting registers: per CPU (lxcpu.h)
 	};
 
 typedef TInt (*TLxThreadFunction)(TAny*);
@@ -98,6 +103,10 @@ public:
 	TBool iDiverted;		// the thread is being diverted
 	TDivert iDivert;		// function to invoke after reschedule, may be null
 	TAny* iDivertReturn;	// return address from diversion
+	TUint64 iDivertPc;		// arm64 (a64/ncthrd_cpu.cpp): the full interrupted pc (it may be in 64-bit nucleus code)
+	TUint32 iDivertSp;		// the stack the diversion runs on: the supervisor stack for a thread in user code, else 0
+	xg_context iGuest;		// the thread's user-mode CPU state (guest/guest.h)
+	TUint64 iEngine;		// the engine's own handle for the thread (the translator's thread), 0 = none
 	TInt iInKernel;			// the thread is running 'in' the kernel
 	TWakeup iWakeup;		// how to wake up the thread
 	TLinAddr iUserStackBase;

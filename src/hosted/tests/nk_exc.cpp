@@ -1,3 +1,4 @@
+// htest-arch: arm (ARM and Thumb faults (a64: tests/a64/nk_exc64.cpp))
 // nk_exc: hardware exceptions on a nanothread reach its exception handler (SNThreadHandlers::
 // iExceptionHandler, the kernel's Exc::Dispatch in a full boot) through the signal handler and the
 // exception trampoline (nkern/linux/ncthrd.cpp, as the Win32 emulator's NThread::Exception).

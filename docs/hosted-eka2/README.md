@@ -5,6 +5,10 @@
 > without AArch32): `future.md`. Status and measurements: `roadmap.md`. Shortcuts: `docs/hacks.md`.
 > The text below is the evaluation written before any code (some guesses in it turned out otherwise:
 > e.g. the N95's EUSER has no SWP, and the first build runs everything in one Linux process).
+>
+> **Since then (2026-12):** the 808 runs on the Pixel 3a as native ARM32 and, on CPUs without 32-bit mode, as native
+> arm64 through our own translator (`arm64/`); as an Android app with no QEMU (`android/`); and on a Nokia N9 with a
+> 32-bit kernel (`../research/n9-hosted-808.md`).
 
 Owner's idea: instead of QEMU full-system emulation (what we run today, also on an Android phone,
 `docs/research/android-port.md`), host the EKA2 kernel on Linux the way Symbian's own Win32 emulator
@@ -22,8 +26,11 @@ or a cited source, [inferred] = best guess.
 | `nanokernel.md` | the nanokernel's Linux platform layer as built, bugs found, the kernel layer |
 | `tests.md` | every hosted test and what it pins |
 | `future.md` | future designs: speed steps, one host thread, one process per Symbian process, SMP, JIT/AOT |
+| `arm64/` | **the 64-bit hosts project** (native ILP32 kernel, own ARM32 translator, persistent cache): `arm64/README.md` is its start page (plan, P0 facts, results, its own hacks/guesses log) |
+| `android/` | **the native Android app** (`android-hosted/`: the 808 as an unrooted app, native ARM32 or translated, GPU composition): `android/README.md`, plan, milestone reports, its own hacks log |
+| `../research/n9-hosted-808.md` | **the Nokia N9 as a host** (32-bit Cortex-A8, our mainline kernel, SGX530): feasibility, the moved address map, progress log; `../../platform/hosts/nokia-n9/`, `../../tools/hosted/n9/` |
 | `../symbian-on-your-linux-phone.md` | **run it on your own phone** (postmarketOS): requirements, likely phones, the tested Pixel 3a steps |
-| `pixel-3a.md`, `pixel-3a-native-plan.md`, `pixel-3a-night-2026-11-28.md` | the Pixel 3a: first-run notes, the native-boot plan and its progress log, the GL night |
+| `pixel-3a.md`, `pixel-3a-native-plan.md` | the Pixel 3a: first-run notes, the native-boot plan and its progress log |
 | `gl-transport-design.md`, `gl-speedup-plan.md` | the GL channel (one round trip made cheap), then fewer round trips (status table: what was done, measured with the GL probe) |
 | `debugging.md` | ROM code right on QEMU but wrong on hosted: the ABI checklist, probes; SIGILL from CP15 barriers on the Pixel |
 | `chunk-address-space.md` | why the user window fills (one window for every process's chunks), how the real memory models do it, options, the per-process local window plan |
@@ -83,3 +90,6 @@ or a cited source, [inferred] = best guess.
    filter keyed on `instruction_pointer`.
 3. P1: `nkern/linux` (scheduler lock, futex parks, timer thread, DFCs) built with the armhf toolchain
    from the EPL nanokernel sources + `nkern/win32` as the template; two threads and a semaphore.
+
+Phone services on the Pixel 3a (backlight, vibra, battery, keys, clock, internet, audio, cellular...):
+[phone-services.md](phone-services.md), host profiles in `platform/hosts/`.

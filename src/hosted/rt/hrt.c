@@ -32,79 +32,15 @@ int strcmp(const char *a, const char *b) {
 	return (uint8_t)*a - (uint8_t)*b;
 }
 __attribute__((weak)) void *memclr(void *d, size_t n) { return memset(d, 0, n); }
-void __aeabi_memcpy(void *d, const void *s, size_t n) { memcpy(d, s, n); }
-void __aeabi_memcpy4(void *d, const void *s, size_t n) { memcpy(d, s, n); }
-void __aeabi_memcpy8(void *d, const void *s, size_t n) { memcpy(d, s, n); }
-void __aeabi_memmove(void *d, const void *s, size_t n) { memmove(d, s, n); }
-void __aeabi_memset(void *d, size_t n, int c) { memset(d, c, n); }
-void __aeabi_memset4(void *d, size_t n, int c) { memset(d, c, n); }
-void __aeabi_memclr(void *d, size_t n) { memset(d, 0, n); }
-void __aeabi_memclr4(void *d, size_t n) { memset(d, 0, n); }
-void __aeabi_memclr8(void *d, size_t n) { memset(d, 0, n); }
 
-// 64-bit unsigned division (EABI helper; the CPU has 32-bit sdiv/udiv only)
-typedef struct { uint64_t q, r; } hu64qr;
-static hu64qr udivmod64(uint64_t n, uint64_t d) {
-	hu64qr x = { 0, 0 };
-	if (!d) return x;
-	for (int i = 63; i >= 0; i--) {
-		x.r = (x.r << 1) | ((n >> i) & 1);
-		if (x.r >= d) { x.r -= d; x.q |= 1ull << i; }
-	}
-	return x;
-}
-// returns {quotient in r0:r1, remainder in r2:r3}
-__attribute__((naked)) void __aeabi_uldivmod(void) {
-	__asm__ volatile(
-		"push {r4, lr}\n"
-		"sub sp, sp, #16\n"
-		"mov r4, sp\n"
-		"push {r2, r3}\n"           // d on the stack as the 3rd/4th argument words
-		"mov r3, r1\n"
-		"mov r2, r0\n"
-		"mov r0, r4\n"              // struct return pointer
-		"bl hrt_udivmod64_s\n"
-		"add sp, sp, #8\n"
-		"ldm sp, {r0, r1, r2, r3}\n"
-		"add sp, sp, #16\n"
-		"pop {r4, pc}\n");
-}
-hu64qr hrt_udivmod64_s(uint64_t n, uint64_t d) { return udivmod64(n, d); }
+#include "hrt_div.h"
 
-// signed 64-bit division: quotient r0:r1, remainder r2:r3 (truncating, remainder has the dividend's sign)
-typedef struct { int64_t q, r; } hs64qr;
-hs64qr hrt_divmod64_s(int64_t n, int64_t d) {
-	uint64_t un = n < 0 ? -(uint64_t)n : (uint64_t)n, ud = d < 0 ? -(uint64_t)d : (uint64_t)d;
-	hu64qr x = udivmod64(un, ud);
-	hs64qr y = { (int64_t)x.q, (int64_t)x.r };
-	if ((n < 0) != (d < 0)) y.q = -y.q;
-	if (n < 0) y.r = -y.r;
-	return y;
-}
-__attribute__((naked)) void __aeabi_ldivmod(void) {
-	__asm__ volatile(
-		"push {r4, lr}\n"
-		"sub sp, sp, #16\n"
-		"mov r4, sp\n"
-		"push {r2, r3}\n"
-		"mov r3, r1\n"
-		"mov r2, r0\n"
-		"mov r0, r4\n"
-		"bl hrt_divmod64_s\n"
-		"add sp, sp, #8\n"
-		"ldm sp, {r0, r1, r2, r3}\n"
-		"add sp, sp, #16\n"
-		"pop {r4, pc}\n");
-}
 
 // ---- process ----
 void hexit(int code) {
 	for (;;) hsys(SYS_exit_group, code);
 }
 
-void *hmmap(void *addr, size_t len, int prot, int flags, int fd, uint32_t off) {
-	return (void *)hsys(SYS_mmap2, addr, len, prot, flags, fd, off >> 12);
-}
 
 int hwait(int pid) {
 	int st = 0;
@@ -136,7 +72,7 @@ int hthread_on(int (*fn)(void *), void *arg, void *stack, size_t stacksize, vola
 	// thread and hung on the first key. Regression: t_tls.
 	int tid = hclone_raw(flags, top, ctid, 0, ctid, fn, arg);
 	if (tid > 0 && cpus)
-		hsys(241 /* sched_setaffinity */, tid, sizeof cpus, &cpus);
+		hrt_setaffinity(tid, cpus);
 	return tid;
 }
 
@@ -154,22 +90,11 @@ static uint64_t cnt_base_count, cnt_base_ns;
 static int cnt_state;           // 0 unknown, 1 counter, -1 syscall
 
 uint64_t hnow_ns_syscall(void) {
-	struct { int32_t s, ns; } ts;
+	htimespec ts;
 	hsys(SYS_clock_gettime, 1, &ts);
 	return (uint64_t)(uint32_t)ts.s * 1000000000ull + (uint32_t)ts.ns;
 }
 
-uint64_t hcounter(void) {
-	uint32_t lo, hi;
-	__asm__ volatile("isb\n mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
-	return ((uint64_t)hi << 32) | lo;
-}
-
-uint32_t hcounter_freq(void) {
-	uint32_t f;
-	__asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(f));
-	return f;
-}
 
 uint64_t hnow_ns(void) {
 	if (cnt_state == 0) {
@@ -191,43 +116,17 @@ uint64_t hnow_ns(void) {
 }
 
 void hsleep_us(uint32_t us) {
-	struct { int32_t s, ns; } ts = { (int32_t)(us / 1000000), (int32_t)(us % 1000000) * 1000 };
+	htimespec ts = { (int32_t)(us / 1000000), (int32_t)(us % 1000000) * 1000 };
 	hsys(SYS_nanosleep, &ts, 0);
 }
 
 // ---- signals ----
-void hrt_restorer(void);
-enum { SA_SIGINFO = 4, SA_RESTORER = 0x04000000 };
-int hsigaction(int sig, hsighandler h, uint32_t extra) {
-	struct { void *handler; uint32_t flags; void *restorer; uint32_t mask[2]; } sa = {
-		(void *)h, SA_SIGINFO | SA_RESTORER | extra, (void *)hrt_restorer, { 0, 0 } };
-	return hsys(SYS_rt_sigaction, sig, &sa, 0, 8);
-}
 int hsigunblock(int sig) {
 	uint32_t m[2] = { 0, 0 };
 	m[(sig - 1) / 32] = 1u << ((sig - 1) % 32);
 	return hsys(SYS_rt_sigprocmask, 1 /* SIG_UNBLOCK */, m, 0, 8);
 }
 
-// ---- seccomp ----
-struct hbpf { uint16_t code; uint8_t jt, jf; uint32_t k; };
-int hseccomp_trap_range(uint32_t lo, uint32_t hi) {
-	// seccomp_data: nr @0, arch @4, instruction_pointer @8 (the address after the svc)
-	struct hbpf f[] = {
-		{ 0x20, 0, 0, 4 },                    // ld arch
-		{ 0x15, 1, 0, 0x40000028 },           // jeq AUDIT_ARCH_ARM ? +1 : allow
-		{ 0x06, 0, 0, 0x7fff0000 },           // ret ALLOW
-		{ 0x20, 0, 0, 8 },                    // ld ip (low word)
-		{ 0x35, 0, 2, lo + 4 },               // jge lo+4 ? next : allow
-		{ 0x35, 1, 0, hi + 4 },               // jge hi+4 ? allow : trap
-		{ 0x06, 0, 0, 0x00030000 },           // ret TRAP
-		{ 0x06, 0, 0, 0x7fff0000 },           // ret ALLOW
-	};
-	struct { uint16_t len; uint16_t pad; struct hbpf *f; } prog = { sizeof f / sizeof f[0], 0, f };
-	int r = hsys(SYS_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
-	if (r) return r;
-	return hsys(SYS_seccomp, 1 /* SECCOMP_SET_MODE_FILTER */, 0, &prog);
-}
 
 // ---- output ----
 void hwrite(int fd, const void *p, size_t n) {
@@ -350,8 +249,16 @@ uint32_t hgetenv_hex(const char *name, uint32_t dflt) {
 	return x;
 }
 
+#ifdef HRT_CPU_ARM
+int hrt_preflight32(char **envp);   // arm/preflight32.c: `--preflight`, the 32-bit program's start check (Android app)
+#endif
+
 int hrt_main(int argc, char **argv, char **envp) {
 	hrt_envp = envp;
+#ifdef HRT_CPU_ARM
+	if (argc >= 2 && argv[1][0] == '-' && !strcmp(argv[1], "--preflight"))
+		return hrt_preflight32(envp);   // before the constructors: nothing of the kernel runs
+#endif
 	for (hinitfn *f = __preinit_array_start; f && f < __preinit_array_end; f++) (*f)(argc, argv, envp);
 	for (hinitfn *f = __init_array_start; f && f < __init_array_end; f++) (*f)(argc, argv, envp);
 	return main(argc, argv);

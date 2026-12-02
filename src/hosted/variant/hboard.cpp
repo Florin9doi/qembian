@@ -7,13 +7,14 @@
 // platform device's board-config string (key=value;..., QEMU's syborg-platform.config) is filled in.
 // Original work for qembian.
 
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 #include <assp.h>
 #include <platform.h>
 
 extern TInt HostedMapPhysicalFile(TPhysAddr aPhys, const char* aPath);
 
-static const TLinAddr KHostedIoBase = 0xC6000000u;		// KPrimaryIOBase (multiple memory model)
+static const TLinAddr KHostedIoBase = HOSTED_IO_BASE;		// KPrimaryIOBase (multiple memory model)
 static const TUint32 KHostedIoSize = 0x40000;			// 64 device pages
 static const TLinAddr KPlatformDevice = KHostedIoBase + 0x11 * 0x1000;	// KHwSVPPlatformDevice
 static const TPhysAddr KFlashPhys = 0x60000000u;
@@ -321,7 +322,7 @@ static TInt ImageRead(SNvmem& s, TUint64 aPos, TUint8* aBuf, TUint32 aLen)
 	{
 	while (aLen)
 		{
-		TInt r = hsys(180 /* pread64 */, s.iFd, aBuf, aLen, 0, (TUint32)aPos, (TUint32)(aPos >> 32));
+		TInt r = hpread(s.iFd, aBuf, aLen, aPos);
 		if (r <= 0)
 			return KErrCorrupt;
 		aBuf += r; aPos += r; aLen -= r;
@@ -333,7 +334,7 @@ static TInt ImageWrite(SNvmem& s, TUint64 aPos, const TUint8* aBuf, TUint32 aLen
 	{
 	while (aLen)
 		{
-		TInt r = hsys(181 /* pwrite64 */, s.iFd, aBuf, aLen, 0, (TUint32)aPos, (TUint32)(aPos >> 32));
+		TInt r = hpwrite(s.iFd, aBuf, aLen, aPos);
 		if (r <= 0)
 			return KErrCorrupt;
 		aBuf += r; aPos += r; aLen -= r;
@@ -465,8 +466,9 @@ TInt HostedNvmemAttach(TInt aIndex, TUint32 aIoBase, TInt aIrq, const char* aIma
 		TInt fd = hsys(SYS_openat, -100, aImage, 0x20000 /* O_LARGEFILE */ | (persist ? 2 /* O_RDWR */ : 0), 0);
 		if (fd < 0)
 			return fd;
-		TUint64 size = 0;
-		if (hsys(140 /* _llseek */, fd, 0, 0, &size, 2 /* SEEK_END */) < 0 || size < KSector)
+		TInt64 end = hlseek(fd, 0, 2 /* SEEK_END */);
+		TUint64 size = end < 0 ? 0 : (TUint64)end;
+		if (end < 0 || size < KSector)
 			{
 			hsys(SYS_close, fd);
 			return KErrCorrupt;

@@ -1,5 +1,8 @@
 # qembian on Android
 
+> **Abandoned proof of concept** (2026-12). It still builds and runs, but the work moved to the native app in
+> `android-hosted/` (no QEMU: the 808's code runs natively or translated, `docs/hosted-eka2/android/`).
+
 A phone (first the Nokia 808 PureView) full screen on an Android phone: QEMU with our syborg board runs
 inside the app (`libqemu-syborg.so`), draws straight into the app's window (syborg-gl `present=window` on
 its GL thread: no frame copies), and gets touches, the front key strip (Call, Menu, End, drawn after the

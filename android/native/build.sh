@@ -9,10 +9,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 STEP="${1:-all}"
 NDK="${ANDROID_NDK:-$HOME/Android/Sdk/ndk/28.2.13676358}"
-API=30
+# ANDROID_ABI / ANDROID_API / ANDROID_OUT: another ABI, API level or output directory for deps and syvg (the hosted
+# app, tools/hosted/android/gl_deps.sh: arm64-v8a and armeabi-v7a at API 29); default this app's arm64 at API 30
+ABI="${ANDROID_ABI:-arm64-v8a}"
+API="${ANDROID_API:-30}"
+case "$ABI" in
+arm64-v8a) TRIPLE=aarch64-linux-android; CPU_FAMILY=aarch64; CPU=aarch64 ;;
+armeabi-v7a) TRIPLE=armv7a-linux-androideabi; CPU_FAMILY=arm; CPU=armv7a ;;
+*) echo "ANDROID_ABI $ABI: arm64-v8a or armeabi-v7a"; exit 1 ;;
+esac
 TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
-[ -x "$TC/bin/aarch64-linux-android$API-clang" ] || { echo "no NDK at $NDK (set ANDROID_NDK)"; exit 1; }
-B="$ROOT/build/android"; PREFIX="$B/prefix"; DL="$ROOT/downloads/android"
+[ -x "$TC/bin/$TRIPLE$API-clang" ] || { echo "no NDK at $NDK (set ANDROID_NDK) or no $TRIPLE$API"; exit 1; }
+B="${ANDROID_OUT:-$ROOT/build/android}"; PREFIX="$B/prefix"; DL="$ROOT/downloads/android"
 MESON="${MESON:-$(command -v meson || echo "$ROOT/build/qemu-modern/build/pyvenv/bin/meson")}"
 mkdir -p "$B" "$PREFIX" "$DL" "$B/logs"
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_PATH=""
@@ -27,8 +35,8 @@ fetch() {   # name: download and check against sources.lock
 cross_file() {
     cat > "$B/cross-aarch64.ini" <<CROSS
 [binaries]
-c = '$TC/bin/aarch64-linux-android$API-clang'
-cpp = '$TC/bin/aarch64-linux-android$API-clang++'
+c = '$TC/bin/$TRIPLE$API-clang'
+cpp = '$TC/bin/$TRIPLE$API-clang++'
 ar = '$TC/bin/llvm-ar'
 strip = '$TC/bin/llvm-strip'
 ranlib = '$TC/bin/llvm-ranlib'
@@ -40,8 +48,8 @@ c_args = ['-fPIC']
 cpp_args = ['-fPIC']
 [host_machine]
 system = 'android'
-cpu_family = 'aarch64'
-cpu = 'aarch64'
+cpu_family = '$CPU_FAMILY'
+cpu = '$CPU'
 endian = 'little'
 CROSS
 }
@@ -58,7 +66,8 @@ deps() {
             > "$B/logs/glib-setup.log" 2>&1 || { tail -30 "$B/logs/glib-setup.log"; exit 1; }
         ninja -C "$B/glib-build" install > "$B/logs/glib-build.log" 2>&1 || { tail -30 "$B/logs/glib-build.log"; exit 1; }
     fi
-    if [ ! -f "$PREFIX/lib/pkgconfig/pixman-1.pc" ]; then
+    # ANDROID_NO_PIXMAN=1: the hosted app's GL server needs glib only (pixman's armv7 build wants the NDK's cpufeatures)
+    if [ -z "${ANDROID_NO_PIXMAN:-}" ] && [ ! -f "$PREFIX/lib/pkgconfig/pixman-1.pc" ]; then
         fetch pixman-0.46.4.tar.gz
         rm -rf "$B/pixman-0.46.4"; tar -C "$B" -xzf "$DL/pixman-0.46.4.tar.gz"
         "$MESON" setup "$B/pixman-build" "$B/pixman-0.46.4" --cross-file "$B/cross-aarch64.ini" --prefix "$PREFIX" \
@@ -66,11 +75,11 @@ deps() {
             > "$B/logs/pixman-setup.log" 2>&1 || { tail -30 "$B/logs/pixman-setup.log"; exit 1; }
         ninja -C "$B/pixman-build" install > "$B/logs/pixman-build.log" 2>&1 || { tail -30 "$B/logs/pixman-build.log"; exit 1; }
     fi
-    echo "deps: glib, pixman in $PREFIX"
+    echo "deps: glib${ANDROID_NO_PIXMAN:+ (no pixman)}${ANDROID_NO_PIXMAN:-, pixman} in $PREFIX"
 }
 
 syvg() {
-    SYVG_CXX="$TC/bin/aarch64-linux-android$API-clang++" SYVG_AR="$TC/bin/llvm-ar" SYVG_OUT=build/android/syvg \
+    SYVG_CXX="$TC/bin/$TRIPLE$API-clang++" SYVG_AR="$TC/bin/llvm-ar" SYVG_OUT="$B/syvg" \
         scripts/build-syvg.sh > "$B/logs/syvg.log" 2>&1 || { tail -20 "$B/logs/syvg.log"; exit 1; }
     echo "syvg: $B/syvg/libsyvg.a"
 }

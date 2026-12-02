@@ -110,6 +110,10 @@ only; 1020762e 3 then 0 at 23.2 s on the phone only; 100052fb = 2 in qembian onl
    mc_useragent opens it instead of dying KERN-EXEC 0, then exits -1, and mc_isiserver exits on its own
    after reading phone info and closing its ISC channel (ctl 15 = Close). Both stay alive on the phone:
    open (next: what mc_isiserver checks before it gives up; mc_useragent's -1 after MINKDA ctl 1).
+   2026-12-02, the 808: the same stand-in is in its profile now (mc_useragent died KERN-EXEC 0 there too; now -1
+   once, as above). The 808's usbsvr died -1 for want of `otgdi.ldd` (USB OTG), then `fdf.exe` (the USB host
+   stack it starts) for want of `usbhubdriver.ldd`: both have stand-ins (H-usb-otg-host-null, docs/hacks.md), and
+   usbsvr, fdf and AccServer's ASYThread now stay up (QEMU and the hosted Pixel).
 
 ## Stage 1 on the N8 (Delight 6.7, 2026-11-08)
 

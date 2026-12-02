@@ -74,13 +74,45 @@ What works beyond the home screen differs per phone; the reference devices get t
   N95 8GB and the 808 boot this way. On a real phone: a Google Pixel 3a with postmarketOS boots straight into the
   808's Belle FP2 on its own panel, with multitouch, keys, sound and hardware 3D (re3, the GTA III port, plays at
   30-60 fps). Do it on your phone: [`docs/symbian-on-your-linux-phone.md`](docs/symbian-on-your-linux-phone.md).
-- **Android app** (`android/`): the 808 full screen on an Android phone, QEMU inside the app.
+- **ARM32 -> arm64 translator**: for CPUs without 32-bit mode (most phones since 2022), the kernel is built as
+  native arm64 code (32-bit data model, loaded below 4 GB by a small loader, the *nucleus*), and the phone's
+  unmodified ARM32 code goes through our own translator with a persistent code store. The 808 runs this way on the
+  Pixel 3a (home screen, apps) and on Android phones.
+- **Android app, native** (`android-hosted/`): the 808 as an ordinary unrooted app (Android 10+, arm64 and armv7),
+  no QEMU. It runs the 808's code natively on CPUs with 32-bit mode, translated otherwise; the screen is composed
+  on the phone's GPU, with multitouch and the 808's keys. On a Galaxy S23 Ultra the window server is up 2-3 s after
+  the start.
+- **Nokia N9 as a host**: our own mainline Linux on the N9 (a 32-bit Cortex-A8, SGX530 GPU) boots the hosted 808
+  on its panel with the SGX composing. It works, but it is slow and unpolished.
+- **Android app, QEMU** (`android/`): the 808 full screen on an Android phone, QEMU inside the app. A proof of
+  concept, superseded by the native app.
 
 Per phone, what works and what does not: [`docs/device-matrix.md`](docs/device-matrix.md). Every shortcut taken:
 [`docs/hacks.md`](docs/hacks.md). Plans: [`docs/roadmap.md`](docs/roadmap.md).
 
-**Host platform.** Linux on x86-64 (amd64) is the only tested host. Other systems and
-architectures may work, but they are not tested or supported.
+**Host platform.** Linux on x86-64 (amd64) is the only tested host for building and for the QEMU boards.
+Other systems and architectures may work, but they are not tested or supported. The hosted kernel runs on arm64
+Linux (a Pixel 3a with postmarketOS, an aarch64 VM), on 32-bit ARM Linux (the Nokia N9) and on Android.
+
+## Goodies
+
+The subprojects, each with its own start page:
+
+| Subproject | What | Start here |
+|---|---|---|
+| EKA2 emulation (QEMU) | Symbian 9.x to Belle on our EKA2 kernel and the Syborg board: device model, stand-ins, personalities, fake modem | [`docs/architecture.md`](docs/architecture.md), [`docs/devices.md`](docs/devices.md), [`docs/adding-a-device.md`](docs/adding-a-device.md) |
+| EKA1 emulation (QEMU) | Symbian 6.0-8.1 phones (N-Gage, 7650, 6600, 6630, N70, 9210, 9500, 7710, P800, P910i...) with their own kernel on boards modelled after their chips | [`docs/eka1-ngage.md`](docs/eka1-ngage.md), [`docs/device-matrix.md`](docs/device-matrix.md) |
+| Hosted EKA2 | the EKA2 kernel as a Linux process, the phone's ROM code running natively; design, status, tests | [`src/hosted/README.md`](src/hosted/README.md), [`docs/hosted-eka2/README.md`](docs/hosted-eka2/README.md) |
+| Symbian on Linux phones | the 808 booting straight on real hardware: Pixel 3a (postmarketOS), Nokia N9 (mainline kernel, SGX) | [`docs/symbian-on-your-linux-phone.md`](docs/symbian-on-your-linux-phone.md), [`docs/hosted-eka2/pixel-3a.md`](docs/hosted-eka2/pixel-3a.md), [`docs/research/n9-hosted-808.md`](docs/research/n9-hosted-808.md) |
+| ARM32 -> arm64 recompiler | the nucleus (64-bit loader, ILP32 kernel) and our translator: decoder, IR, arm64 back end, persistent relocatable code store | [`docs/hosted-eka2/arm64/README.md`](docs/hosted-eka2/arm64/README.md), [`docs/hosted-eka2/arm64/architecture.md`](docs/hosted-eka2/arm64/architecture.md), [`src/hosted/xlat/README.md`](src/hosted/xlat/README.md) |
+| Android app, native | the hosted 808 as an unrooted app: native ARM32 or translated, GPU composition, start checks | [`android-hosted/README.md`](android-hosted/README.md), [`docs/hosted-eka2/android/README.md`](docs/hosted-eka2/android/README.md) |
+| Android app, QEMU (abandoned PoC) | QEMU with our board inside an Android app | [`android/README.md`](android/README.md), [`docs/research/android-port.md`](docs/research/android-port.md) |
+| sydb | the debugging bridge and MCP server: gdb with symbols, IPC strace, crash catches, snapshots, forks | [`docs/sydb.md`](docs/sydb.md), [`docs/tools.md`](docs/tools.md) |
+| Avkon UI state dump | the foreground app's UI as data (title, softkeys, menus, lists, control tree), from an in-app probe or from memory | [`docs/ui-automation.md`](docs/ui-automation.md), [`docs/ui-probe.md`](docs/ui-probe.md), [`docs/ui-dump.md`](docs/ui-dump.md) |
+| GPU on the host | OpenGL ES, OpenVG and EGL of the phone served by the host's GPU (QEMU board and hosted GL server) | [`docs/gpu-boundary-roadmap.md`](docs/gpu-boundary-roadmap.md), [`docs/hosted-eka2/gl-transport-design.md`](docs/hosted-eka2/gl-transport-design.md) |
+| Host bridge | the host's real sensors, camera, Bluetooth, power, lights and sound behind the phone's own adaptation interfaces | [`docs/hosted-eka2/host-bridge.md`](docs/hosted-eka2/host-bridge.md), [`docs/hostbridge/`](docs/hostbridge/) |
+| Real modem firmware | the phone's own modem software on an emulated modem CPU instead of the fake modem (N95 8GB; N8, 701, 808 to offline idle) | [`docs/research/n95-cmt-emulation.md`](docs/research/n95-cmt-emulation.md), [`docs/research/n8-cmt-emulation.md`](docs/research/n8-cmt-emulation.md) |
+| Recorder | screen and sound to MP4 from the phone window | [`docs/recording.md`](docs/recording.md) |
 
 ## Firmware
 

@@ -1,3 +1,4 @@
+// htest-arch: arm (exec calls from ARM svc stubs)
 // nk_exec: Symbian exec calls on the hosted nanokernel (P2's first piece). Code in a "ROM stub" section
 // (EUSER-shaped `svc #n; bx lr`) runs in nanothreads; the svcs trap (seccomp, by address) into Dispatch,
 // which runs the thread's fast/slow exec tables exactly as the Win32/ARM kernels do.

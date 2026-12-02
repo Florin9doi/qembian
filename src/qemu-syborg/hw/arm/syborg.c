@@ -13,7 +13,10 @@
  *              -global syborg-platform.device-id=ID, the device profile's id), the device tree blob at
  *              +0x1000, 16 MB window)
  *   0xc001d000 accelerometer (syborg_sensor.c: gravity vector set by the host, qom-set /machine/sensor accel
- *              "x,y,z"; no IRQ, the stand-in samples it)
+ *              "x,y,z"; no IRQ, the stand-in samples it)   0xc001d800 light (syborg_light.c: backlight levels and
+ *              panel power from the lightldd stand-in; qom-get /machine/light levels)
+ *   0xc000b000 host bridge (syborg_hostbridge.c, IRQ 17, in the snapshot device's slot: messages between the
+ *              hostbridge.ldd ring and hostbridged's Unix socket, -global syborg-hostbridge.socket=PATH)
  *   0x60000000 flash: read-only window, 128 MB unless -global syborg-platform.flash-mb=N (the device
  *              profile's board.flash.size_mb), the ROFS partitions (stands for the phone's NAND);
  *              filled with -device loader,file=ROFS,addr=0x60000000,force-raw=on (scripts/run-modern.sh
@@ -52,6 +55,8 @@
 #include "qom/object.h"
 #include "net/net.h"
 #include "syborg.h"
+#include "syborg_light.h"
+#include "syborg_hostbridge.h"
 
 /* ---- platform device ---- */
 
@@ -298,6 +303,25 @@ static void syborg_init(MachineState *machine)
         object_property_add_child(OBJECT(machine), "sensor", OBJECT(sensor));
         sysbus_realize_and_unref(SYS_BUS_DEVICE(sensor), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(sensor), 0, 0xc001d000);
+    }
+
+    /* the backlight and panel power (syborg_light.c), the upper half of the sensor's page (no bootstrap mapping of
+       its own: docs/hacks.md H-light-sensor-page); /machine/light for qom-get */
+    {
+        DeviceState *light = qdev_new(TYPE_SYBORG_LIGHT);
+        object_property_add_child(OBJECT(machine), "light", OBJECT(light));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(light), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(light), 0, SYBORG_LIGHT_PHYS);
+    }
+
+    /* the host bridge (syborg_hostbridge.c) in the snapshot device's mapped, unmodelled slot, IRQ 17:
+       -global syborg-hostbridge.socket=PATH (hostbridged); /machine/hostbridge for qom-get */
+    {
+        DeviceState *hb = qdev_new(TYPE_SYBORG_HOSTBRIDGE);
+        object_property_add_child(OBJECT(machine), "hostbridge", OBJECT(hb));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(hb), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(hb), 0, SYBORG_HOSTBRIDGE_PHYS);
+        sysbus_connect_irq(SYS_BUS_DEVICE(hb), 0, pic[SYBORG_HOSTBRIDGE_IRQ]);
     }
 
     /* the Ethernet NIC (syborg_net.c) in the baseport's net slot (KHwSVPNetDevice, EIntNet0): on the

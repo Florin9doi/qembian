@@ -1,0 +1,13 @@
+--- a/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/osfunc.c
++++ b/drivers/gpu/drm/pvrsgx/1.17.4948957/eurasia_km/services4/srvkm/env/linux/osfunc.c
+@@ -832,7 +832,9 @@
+ 	void *caller = __builtin_return_address(0);
+ 	unsigned long flags;
+ 	int i;
+-	msleep(ui32Timems);
++	/* qembian (Nokia N9, 2026-12-02): a precise sleep. msleep(1) on this HZ=100 kernel slept 10-20 ms, and the driver
++	   polls the SGX with OSSleepms(1) (PollForValueKM: 19 polls = 277 ms per 2 s at a 195 MHz SGX clock) */
++	usleep_range(ui32Timems * 1000, ui32Timems * 1000 + 200);
+ 	if (!qdiag)
+ 		return;
+ 	spin_lock_irqsave(&QLock, flags);

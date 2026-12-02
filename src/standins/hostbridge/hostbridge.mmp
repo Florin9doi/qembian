@@ -1,0 +1,14 @@
+// hostbridge.ldd: the host-bridge channel (logical channel per open service; docs/hosted-eka2/host-bridge.md)
+#include "../../variant.mmh"
+#include <kernel/kern_ext.mmh>
+target			VariantTarget(hostbridge,ldd)
+linkas			hostbridge.ldd
+targettype		ldd
+sourcepath		.
+source			hostbridge.cpp
+deffile			./hostbridge_ldd.def	// ordinal 1 the factory, 2.. HbKern (hostbridge_kern.h: kernel-side clients)
+library			PlatformLib	// Interrupt:: for the syborg-hostbridge line
+vendorid		0x70000001
+capability		all
+epocallowdlldata	// the device state (ring, channels), one per phone
+userinclude		../_shared	// hostbridge_proto.h (a copy of src/qemu-syborg/hw/arm/syborg_hostbridge.h)

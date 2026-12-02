@@ -255,9 +255,13 @@ static void ProbeFn(TAny*)
 	DCodeSeg::Signal();
 	HCHECK(missing == 0, "ROM images flagged DataInit get their entry points run (%d of %d not marked)", missing, init);
 	}
+#ifdef __arm__
+	// the native engine's exec trampoline (nkern/linux/arm/vectors_cpu.cpp). [doubt] hosted-arm64 P3a: the translator
+	// answers filtered BTraceOut calls through xg_k_exec for now; a fast path of its own is P3b work
 	extern TUint32 HostedBTraceFast, HostedBTraceFastAsm;
 	HCHECK(HostedBTraceFast > 0 && HostedBTraceFastAsm > 0, "filtered BTraceOut calls answered without entering the kernel "
 	       "(%u by Dispatch, then %u by the trampoline)", HostedBTraceFast, HostedBTraceFastAsm);
+#endif
 	extern TUint32 HostedCodeSegMemoryInfos;
 	htest_note("code segment memory infos answered: %u", HostedCodeSegMemoryInfos);
 	extern TUint32 HostedExeAttaches, HostedExeAttachFailures;
@@ -273,6 +277,193 @@ static void ProbeFn(TAny*)
 	// bug 2026-11-12: ARMv6K phones' user stacks started 4 mod 8 (varargs read the wrong slot: the 808's SQLite
 	// formatted 3 as "12884901891" and took every database for corrupt)
 	HCHECK(HostedUserSpMisaligned == 0, "user threads entered with sp mod 8 as the phone's kernel (ckernel.cia) leaves it (%u differ)", HostedUserSpMisaligned);
+	// hosted-arm64 P2 (2026-12-01): user mode through the guest/ interface. User threads enter through the engine on a
+	// user stack of their own (the user window, below the 0xC0000000 access boundary of the translator), and every exec
+	// of a thread in user code runs the kernel on the supervisor stack (the host thread's), never on the user stack.
+	extern TUint32 HostedGuestEntries, HostedUserStacks;
+	HCHECK(HostedGuestEntries > 10 && HostedUserStacks > 10, "user threads entered through the guest interface (%u), with user stacks (%u live)",
+	       HostedGuestEntries, HostedUserStacks);
+#ifdef __arm__
+	// native engine: user code runs on the host thread, so its trampoline must switch stacks (on arm64 the translator
+	// always runs on the supervisor stack: jit-abi.md)
+	extern TUint32 HostedExecOffSvc;
+	HCHECK(HostedExecOffSvc == 0, "no exec ran the kernel off the supervisor stack (%u)", HostedExecOffSvc);
+#endif
+	// the guest's page rights from the memory model (xg_k_query_page, plan 3.4; P0.6: execute = read for user pages,
+	// nothing from 0xC0000000 up)
+	{
+	HCHECK(xg_k_query_page(0x80000000) == (XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE), "query page: the ROM is code (%x)",
+	       xg_k_query_page(0x80000000));
+	HCHECK(xg_k_query_page(0xc8000000) == 0 && xg_k_query_page(0xd0000000) == 0 && xg_k_query_page(0xbffff000) == 0 &&
+	       xg_k_query_page(0x00001000) == 0, "query page: kernel data, kernel image, unmapped pages: no rights");
+	TLinAddr code = 0;
+	Kern::AccessCode();
+	SDblQueLink* anchor = &DCodeSeg::GlobalList.iA;
+	for (SDblQueLink* l = anchor->iNext; l != anchor && !code; l = l->iNext)
+		{
+		DWin32CodeSeg* cs = (DWin32CodeSeg*)_LOFF(l, DCodeSeg, iLink);
+		if (cs->iRam && cs->iRamMapSize)
+			code = cs->iRamCodeRun;
+		}
+	Kern::EndAccessCode();
+	HCHECK(code && xg_k_query_page(code) == (XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE), "query page: a RAM code segment (%08x) is code", code);
+	// code identities for the translator's persistent cache (hosted-arm64 P4): each ROM module its own (store budget,
+	// 2026-12-02: the ROM was one 56 MB unit that could only stay or go as a whole), ROM bytes outside every module the
+	// whole ROM's, a RAM code segment its own (base = its code), kernel and unmapped addresses none; asking twice gives
+	// the same answer
+	{
+	xg_code_id r1, r2, rh, c1, c2, k;
+	const TRomEntry* fe = (const TRomEntry*)Epoc::RomHeader().iSecondaryFile;	// efile.exe
+	const TRomImageHeader& fh = *(const TRomImageHeader*)fe->iAddressLin;
+	TInt rr = xg_k_code_identity(fh.iCodeAddress + 4, &r1), rr2 = xg_k_code_identity(fh.iCodeAddress + fh.iCodeSize - 4, &r2);
+	HCHECK(rr == 0 && rr2 == 0 && r1.kind == 1 && r1.base == fh.iCodeAddress && r1.size == fh.iCodeSize &&
+	       r1.id[0] == r2.id[0] && r1.id[1] == r2.id[1] && (r1.id[0] | r1.id[1]),
+	       "code identity: a ROM module (efile.exe, code %08x) is one identity (%d, kind %u, base %08x size %x)",
+	       fh.iCodeAddress, rr, r1.kind, r1.base, r1.size);
+	TInt rhr = xg_k_code_identity(fe->iAddressLin, &rh);
+	extern TInt HostedRomModuleCount();
+	HCHECK(rhr == 0 && rh.base == Epoc::RomHeader().iRomBase && (rh.id[0] != r1.id[0] || rh.id[1] != r1.id[1]) &&
+	       HostedRomModuleCount() > 100,
+	       "code identity: a ROM image header is outside every module (the whole ROM's: base %08x), %d ROM modules",
+	       rh.base, HostedRomModuleCount());
+	TInt cr = code ? xg_k_code_identity(code + 4, &c1) : -2, cr2 = code ? xg_k_code_identity(code, &c2) : -2;
+	HCHECK(cr == 0 && cr2 == 0 && c1.kind == 2 && c1.base == code && c1.size && c1.id[0] == c2.id[0] &&
+	       (c1.id[0] != r1.id[0] || c1.id[1] != r1.id[1]), "code identity: a RAM code segment (%08x) has its own (%d, kind %u)",
+	       code, cr, c1.kind);
+	HCHECK(cr == 0 && (c1.flags & XG_CODE_RELOCATABLE) && !(r1.flags & XG_CODE_RELOCATABLE),
+	       "code identity: a RAM segment's is its file's (relocatable), the ROM's is not (%x %x)", c1.flags, r1.flags);
+	HCHECK(xg_k_code_identity(0xd0000000, &k) == -1 && xg_k_code_identity(0x00001000, &k) == -1,
+	       "code identity: kernel and unmapped addresses have none");
+	}
+	TLinAddr stack = 0;
+	DObjectCon& threads = *K::Containers[EThread];
+	threads.Wait();
+	for (TInt i = 0; i < threads.Count() && !stack; ++i)
+		stack = ((DThread*)threads[i])->iUserStackRunAddress;
+	threads.Signal();
+	HCHECK(stack && stack < 0xc0000000u && xg_k_query_page(stack) == (XG_PAGE_READ | XG_PAGE_WRITE | XG_PAGE_EXEC),
+	       "query page: a user stack (%08x) is user read/write/execute memory below the boundary", stack);
+	}
+	// user data is executable as on the phone (no XN: P0.6 accprobe), kernel data is not. Bug 2026-12-01: code run from a
+	// heap or static data faulted on the native engine only. Read from Linux's own view of the mappings.
+	{
+	TLinAddr userChunk = 0;
+	DObjectCon& chunks = *K::Containers[EChunk];
+	chunks.Wait();
+	for (TInt i = 0; i < chunks.Count() && !userChunk; ++i)
+		{
+		DChunk* c = (DChunk*)chunks[i];
+		if (c->iOwningProcess && c->Base() && (TLinAddr)c->Base() < 0x80000000u && c->Size() > 0)
+			userChunk = (TLinAddr)c->Base();
+		}
+	chunks.Signal();
+	static char maps[65536];
+	TInt fd = hsys(SYS_openat, -100, "/proc/self/maps", 0, 0), got = 0, n;
+	while (fd >= 0 && got < (TInt)sizeof maps - 1 && (n = hsys(SYS_read, fd, maps + got, sizeof maps - 1 - got)) > 0)
+		got += n;
+	if (fd >= 0) hsys(SYS_close, fd);
+	maps[got] = 0;
+	// the permission field of the mapping that holds aAddr ("rwxp"), or "" when none does
+	auto perms = [](const char* aMaps, TLinAddr aAddr, char* aOut) {
+		aOut[0] = 0;
+		for (const char* l = aMaps; *l; )
+			{
+			TUint32 lo = 0, hi = 0;
+			const char* q = l;
+			while (*q != '-') { lo = lo * 16 + (*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10); ++q; }
+			for (++q; *q != ' '; ++q) hi = hi * 16 + (*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10);
+			if (aAddr >= lo && aAddr < hi) { memcpy(aOut, q + 1, 4); aOut[4] = 0; return; }
+			while (*l && *l != '\n') ++l;
+			if (*l) ++l;
+			}
+	};
+	char pu[8], pk[8];
+	TAny* kheap = Kern::Alloc(16);		// the kernel heap (hosted: placed anywhere above the user window)
+	perms(maps, userChunk, pu);
+	perms(maps, (TLinAddr)kheap, pk);
+	Kern::Free(kheap);
+#ifdef HOSTED_DATA_NOEXEC
+	// 32-bit ARM host (memmodel.h, Nokia N9 2026-12-02): user data read/write only, execute granted on the first fetch.
+	// The phone's behaviour stays: code written into user data runs (a 'bx lr' / 'mov r0, #0x5a; bx lr' stub)
+	HCHECK(userChunk && pu[0] == 'r' && pu[1] == 'w' && pu[2] == '-', "a user chunk (%08x) is mapped read/write, not executable (%s)", userChunk, pu);
+	{
+	extern volatile TUint32 HostedExecGrants;
+	TUint32 before = HostedExecGrants;
+	TUint32* stub = (TUint32*)(userChunk + 0x800);		// committed: the chunk's first page is
+	TUint32 save[2] = { stub[0], stub[1] };
+	stub[0] = 0xe3a0005a;			// mov r0, #0x5a
+	stub[1] = 0xe12fff1e;			// bx lr
+	hsys(0xf0002 /* __ARM_NR_cacheflush */, (TLinAddr)stub, (TLinAddr)(stub + 2), 0);
+	TInt r = ((TInt (*)())stub)();
+	stub[0] = save[0];
+	stub[1] = save[1];
+	HCHECK(r == 0x5a && HostedExecGrants == before + 1, "code in user data runs after one execute grant (r %x, grants %u)",
+	       r, HostedExecGrants - before);
+	}
+#else
+	HCHECK(userChunk && pu[0] == 'r' && pu[1] == 'w' && pu[2] == 'x', "a user chunk (%08x) is mapped executable (%s)", userChunk, pu);
+#endif
+	HCHECK(pk[0] == 'r' && pk[2] == '-', "the kernel heap (%08x) is not executable (%s)", (TLinAddr)kheap, pk);
+	}
+	// DThread::Context (plan 3.3: real ARM registers for debuggers and crash reports; KErrNotSupported until P2): the
+	// user registers of threads blocked in an exec (saved by the trampoline) or interrupted in user code
+	{
+	TInt asked = 0, good = 0;
+	TUint32 badSp = 0, badPc = 0, badState = 0;
+	TFullName badName;
+	TBuf8<160> badName8;
+	DObjectCon& threads = *K::Containers[EThread];
+	threads.Wait();
+	for (TInt i = 0; i < threads.Count() && asked < 40; ++i)
+		{
+		DThread* t = (DThread*)threads[i];
+		if (t->iThreadType != EThreadUser || !t->iUserStackRunAddress || t->iExitType != EExitPending)
+			continue;
+		TUint32 regs[18];
+		TPtr8 des((TUint8*)regs, sizeof regs);
+		if (t->Context(des) != KErrNone)
+			continue;
+		++asked;
+		TUint32 sp = regs[13], pc = regs[15] & ~1u;
+		TBool spOk = sp > t->iUserStackRunAddress && sp <= t->iUserStackRunAddress + t->iUserStackSize;
+		TBool pcOk = (pc >= 0x70000000u && pc < 0x78000000u) || (pc >= 0x80000000u && pc < 0x90000000u);
+		if (spOk && pcOk && (regs[16] & 0x1f) == 0x10)
+			++good;
+		else if (!badName.Length())
+			{
+			badSp = sp, badPc = pc, badState = t->iNThread.iSpare1;
+			t->FullName(badName);
+			badName8.Copy(badName.Left(badName8.MaxLength()));
+			badName8.Append('\0');
+			}
+		}
+	threads.Signal();
+	HCHECK(asked >= 10 && good == asked, "DThread::Context: %d of %d user threads give ARM registers inside their own stack "
+	       "and code, user mode (first bad sp %08x pc %08x, %s, state %u)", good, asked, badSp, badPc,
+	       badName8.Length() ? (const char*)badName8.Ptr() : "-", badState);
+	}
+	// the phone's exception delivery (kernel/arm/ckernel.cpp + ckernel.cia PushExcInfoOnUserStack): 21 words below sp
+	// (type, code, fault address, status, cpsr, r0-r15), sp -> them, r4 = KModuleEntryReasonException, pc = the
+	// re-entry point in ARM state. Bug fixed 2026-12-01: the hosted kernel called the re-entry point as a C function.
+	{
+	extern TBool HostedGuestDeliverException(xg_context&, TInt, TUint32, TUint32, TUint32, TLinAddr);
+	static TUint32 stack[64];
+	xg_context c;
+	memclr(&c, sizeof c);
+	for (TInt i = 0; i < 16; ++i)
+		c.r[i] = 0x1000 + i;
+	c.r[13] = (TUint32)&stack[64];
+	c.cpsr = XG_CPSR_USER | XG_CPSR_T | XG_CPSR_Z;
+	c.excl_valid = 1;
+	TBool ok = HostedGuestDeliverException(c, EExcAccessViolation, 1, 0xdead0, 0, 0x70001235);
+	const TUint32* b = &stack[64 - 21];
+	HCHECK(ok && c.r[13] == (TUint32)b && c.r[4] == KModuleEntryReasonException && c.r[15] == 0x70001234 &&
+	       !(c.cpsr & XG_CPSR_T) && (c.cpsr & XG_CPSR_Z) && !c.excl_valid,
+	       "exception delivery: sp -> the block, r4 = reason, pc = re-entry (ARM), flags kept, reservation cleared");
+	HCHECK(b[0] == EExcAccessViolation && b[1] == 1 && b[2] == 0xdead0 && b[3] == 0 &&
+	       b[4] == (XG_CPSR_USER | XG_CPSR_T | XG_CPSR_Z) && b[5] == 0x1000 && b[5 + 13] == (TUint32)&stack[64] &&
+	       b[5 + 15] == 0x100f, "exception delivery: the block is type, code, address, status, cpsr, r0-r15 (low to high)");
+	}
 	// 2026-11-13: GL requests from threads wait blocked (hgl.cpp), as for a GPU: other threads run meanwhile (the 808's
 	// home-screen spinners spun with interrupts off and starved the widgets' loaders). The phone booted with it.
 	if (hgetenv("GLCHAN") && !hgetenv_hex("GLSPIN", 0))
@@ -356,9 +547,11 @@ static void ProbeFn(TAny*)
 
 static void Name(DObject* aObj, char* aOut, TInt aMax);
 extern void (*HostedFaultHook)(const TDesC8& aCategory, TInt aReason);
+extern "C" void HostedBacktrace();		// nkern/linux/nkhost.cpp
 static void FaultHook(const TDesC8& aCategory, TInt aReason)
 	{
 	TBuf8<32> cat(aCategory.Left(32));
+	HostedBacktrace();		// the fault's caller chain (symbolise against the test binary's image)
 	// start-up now runs well past the media drivers: a kernel fault before the probe is a regression
 	HCHECK(EFalse, "no kernel fault before the probe (fault %d after %u exec calls)", aReason, HostedExecTraps);
 	HCHECK(HostedExecTraps > 3000, "efile.exe made more than 3000 exec calls through EUSER (%u)", HostedExecTraps);
@@ -379,6 +572,30 @@ static void FaultHook(const TDesC8& aCategory, TInt aReason)
 	hexit(htest_done());
 	}
 
+// PROBE_FD (project android-app, src/hosted/nucleus/nu_probe.h): the kernel's milestones as probe lines on the fd the
+// nucleus wrote steps 1-7 to: "PROBE 7 boot ok ms=N", "PROBE 7 process info name=X ms=N", "PROBE 7 wserv ok ms=N"
+static TInt ProbeFd = -2;		// -2 = not read yet, -1 = off
+static void ProbeLine(const char* aCheck, const char* aStatus, const char* aName, TUint32 aMs)
+	{
+	if (ProbeFd == -2)
+		{
+		const char* v = hgetenv("PROBE_FD");
+		ProbeFd = -1;
+		if (v && *v)
+			{
+			ProbeFd = 0;
+			for (const char* q = v; *q >= '0' && *q <= '9'; ++q)
+				ProbeFd = ProbeFd * 10 + (*q - '0');		// decimal, as the nucleus reads it
+			}
+		}
+	if (ProbeFd < 0)
+		return;
+	char l[160];
+	TInt n = aName ? hsnprintf(l, sizeof l, "PROBE 7 %s %s name=%s ms=%u\n", aCheck, aStatus, aName, aMs)
+	               : hsnprintf(l, sizeof l, "PROBE 7 %s %s ms=%u\n", aCheck, aStatus, aMs);
+	hsys(SYS_write, ProbeFd, l, n > (TInt)sizeof l - 1 ? (TInt)sizeof l - 1 : n);
+	}
+
 // every process that started a thread (ended ones leave the container before the probe)
 static TUint StartHook(TKernelEvent aEvent, TAny* a1, TAny*, TAny*)
 	{
@@ -393,7 +610,14 @@ static TUint StartHook(TKernelEvent aEvent, TAny* a1, TAny*, TAny*)
 				return DKernelEventHandler::ERunNext;
 		memcpy(Seen[SeenCount], n, l);
 		Seen[SeenCount][l] = 0;
-		SeenMs[SeenCount++] = (TUint32)((hnow_ns() - T0) / 1000000);
+		SeenMs[SeenCount] = (TUint32)((hnow_ns() - T0) / 1000000);
+		for (TInt i = 0; i < l; ++i)
+			if (n[i] == ' ')
+				n[i] = '_';				// probe values carry no spaces
+		ProbeLine("process", "info", n, SeenMs[SeenCount]);
+		if (HasPart(n, "EwSrv"))
+			ProbeLine("wserv", "ok", NULL, SeenMs[SeenCount]);
+		++SeenCount;
 		}
 	return DKernelEventHandler::ERunNext;
 	}
@@ -452,6 +676,11 @@ static DChunk* MakeLocal(DProcess* aProcess, TInt aMax, TInt aCommit)
 
 static void LocalWindowTest()
 	{
+	// the boot's own local-window traffic up to the probe (before this test's chunks): displacements cost a remap at
+	// process switches (2026-12-01: the placement rule change was measured with this)
+	extern TUint32 HostedLocalMaps;
+	htest_note("local window at the probe: %u displacements, %u maps, %u pages scanned, %u shared-address placements",
+	           HostedLocalDisplaced, HostedLocalMaps, HostedLocalScanned, HostedLocalSharedAddr);
 	DObjectCon& procs = *K::Containers[EProcess];
 	DProcess* user[48];
 	TInt n = 0;
@@ -550,6 +779,10 @@ static void LocalWindowTest()
 	DChunk* q = MakeLocal(p, 0x10000000, 0x1000);
 	HCHECK(h && m && lg >= 0x1000 && q, "a process's largest free run keeps 256 MB (%d of %d free units in it): "
 	       "400 MB + 34 MB, then 256 MB fits (%d %d %d)", lg, fr, h != NULL, m != NULL, q != NULL);
+	// [doubt] 2026-12-01: this check fails in about half the 808 boots (largest run 2465-3742 of 6954 free): the
+	// half-window placement rule does not compose. A strict rule (never shorten the largest free run by more than the
+	// chunk) fixed it but clustered every process's chunks at the same addresses: 7-3500x the switch remapping, half the
+	// composed frames (uibench); reverted. A real trade-off until one address space per process (future.md): owner's call.
 	if (q) q->Close(NULL);
 	if (m) m->Close(NULL);
 	if (h) h->Close(NULL);
@@ -675,6 +908,22 @@ static void PhysicalCommitTest()
 	NKern::ThreadLeaveCS();
 	}
 
+#ifdef __aarch64__
+// hosted-arm64: the translator's counters as XLAT lines (guest/xlat/xlat_engine.cpp HostedXlatReport)
+void HostedXlatReport(TUint32 aMs);
+static TUint32 XlatStatMs;
+static TDfc* XlatStatDfc;
+static NTimer* XlatStatTimer;
+static void XlatStatFn(TAny*)
+	{
+	HostedXlatReport(NKern::TickCount() * NKern::TickPeriod() / 1000);
+	XlatStatTimer->OneShot(XlatStatMs, ETrue);
+	}
+static void XlatStatTimerFn(TAny*)
+	{
+	XlatStatDfc->Enque();
+	}
+#endif
 static TDfc* ProbeDfc;
 static NTimer* ProbeTimer;
 static void ProbeTimerFn(TAny*) { ProbeDfc->Enque(); }
@@ -959,6 +1208,16 @@ static TInt ProbeEntry(TInt aReason)
 	if (aReason == KModuleEntryReasonExtensionInit0)
 		return KErrNone;
 	(new DKernelEventHandler(&StartHook, NULL))->Add();
+#ifdef __aarch64__
+	// the translator's counters every 10 s of run time (htest --env XLATSTAT_MS=hex to change, 0 = off); in phone mode every 60 s by default
+	XlatStatMs = hgetenv("XLATSTAT_MS") ? hgetenv_hex("XLATSTAT_MS", 0) : hgetenv("PHONE") ? 60000 : 10000;
+	if (XlatStatMs)
+		{
+		XlatStatDfc = new TDfc(&XlatStatFn, 0, K::DfcQ0, 1);
+		XlatStatTimer = new NTimer(&XlatStatTimerFn, 0);
+		XlatStatTimer->OneShot(XlatStatMs, ETrue);
+		}
+#endif
 	if (hgetenv("PHONE"))
 		{
 		// htest --phone: the phone runs until the window closes; a diagnosis on request (Ctrl+P in the window:
@@ -996,6 +1255,7 @@ static const char* strstr_(const char* h, const char* n)
 int main(int, char**)
 	{
 	T0 = hnow_ns();
+	ProbeLine("boot", "ok", NULL, 0);		// the kernel image runs (after the nucleus's PROBE 7 image)
 	extern void HostedProfileStart();
 	if (hgetenv_hex("PROFILE", 0))
 		HostedProfileStart();
@@ -1011,7 +1271,10 @@ int main(int, char**)
 		HostedRamBytes = a.iRamMb << 20;		// the phone's RAM (profile board.ram_mb)
 	htest_note("RAM %u MB", HostedRamBytes >> 20);
 	LxInit();
+#ifdef __arm__
+	// the native engine traps the svc of EUSER's exec stubs (arm/vectors_cpu.cpp); the translator calls the kernel itself
 	HCHECK(HostedExecTrapInit(a.iStubLo, a.iStubHi) == 0, "exec trap on EUSER's stubs %08x..%08x", a.iStubLo, a.iStubHi);
+#endif
 	extern TInt HostedBoardInit(const char* aBoardConfig, const char* aRofsImage);
 	HCHECK(HostedBoardInit(a.iBoardConfig, a.iRofs[0] ? a.iRofs : NULL) == KErrNone, "hosted board: I/O area, board config, ROFS window %s", a.iRofs);
 	extern TInt HostedBoardDrives(const char* aNvmem, const char* aNvmem2);
@@ -1040,6 +1303,12 @@ int main(int, char**)
 	HCHECK(HostedKeybAttach() == KErrNone, "keyboard (syborg-keyboard, keys from the phone window)");
 	extern TInt HostedSndAttach();
 	HCHECK(HostedSndAttach() == KErrNone, "sound device (syborg-snd, no output)");
+	extern TInt HostedLightAttach(const char* aBacklightDir);
+	HCHECK(HostedLightAttach(NULL) == KErrNone, "light device (syborg-light: backlight %s)",
+	       hgetenv("HOST_BACKLIGHT") ? hgetenv("HOST_BACKLIGHT") : "none, logged");
+	extern TInt HostedHostBridgeAttach(const char* aSocket);
+	HCHECK(HostedHostBridgeAttach(NULL) == KErrNone, "host bridge (syborg-hostbridge: daemon %s)",
+	       hgetenv("HOST_BRIDGE_SOCKET") ? hgetenv("HOST_BRIDGE_SOCKET") : "none, KErrNotReady");
 	extern TInt HostedModemAttach(const char* aConfig, const char* aReplies);
 	HCHECK(HostedModemAttach(a.iBoardConfig, a.iReplies) == KErrNone, "fake modem (shared core), replies %s", a.iReplies);
 	HostedUseTestVariant();
@@ -1074,6 +1343,23 @@ int main(int, char**)
 				}
 			if (*q == ',') ++q;
 			if (x) reg >= 0 ? HostedAddProbeIf(x, reg, v) : HostedAddProbe(x);
+			}
+	// htest --env CAPTURE=addr[:nth],...: capture the inputs of a block's nth execution for replay on the PC
+	// (nkern/linux/arm/lxprobe.cpp, tools/xlat/capture.py; hosted-arm64 P2, plan 8.2)
+	extern TInt HostedAddCapture(TUint32 aAddr, TUint32 aNth);
+	if (const char* cp = hgetenv("CAPTURE"))
+		for (const char* q = cp; *q; )
+			{
+			TUint32 x = 0, nth = 1;
+			while (*q && *q != ',' && *q != ':') { x = x * 16 + (*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10); ++q; }
+			if (*q == ':')
+				{
+				++q;
+				nth = 0;
+				while (*q >= '0' && *q <= '9') nth = nth * 10 + (*q++ - '0');
+				}
+			if (*q == ',') ++q;
+			if (x) HostedAddCapture(x, nth);
 			}
 	HostedBootEpoc(a.iBase);
 	return htest_done();

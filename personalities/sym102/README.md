@@ -46,7 +46,12 @@ plugin (tactilefeedbackresolver.dll+0xf16) waited for ever in User::WaitForReque
 which needs the audio server: the window server and everything behind it stopped. The N8 (Belle) has the same
 radio HAL failure, but its older radio server answers its launcher first. Patched in fmradioaudiocontrol.dll
 (code identical on both FP2 phones): a failed connect is kept, every radio audio control returns
-KErrNotSupported. Found with: the thread wait-state walk (all waiting on their request semaphores), a
+KErrNotSupported. The 808 also leaves radioadaptationserver.exe out of its core ROM directory (2026-12-01, [rom]
+omit_files: it still started at every boot from fmradioaudiocontrol's Connect and died KERN-EXEC 3 [V catch on
+RProcess::Create]; now the start fails KErrNotFound). [doubt] QEMU check 2026-12-01 covered idle, a live
+!AudioServer, the FM Radio app's offline query (the app then exited without a panic; whether the Call key answered
+Yes or No not seen: sydb taps reached the UI late) and Switch off; no sound was played, and the app's own radio path
+(radioserver.exe -> fmradiotunercontrol -> the missing server, KErrNotFound) was not driven to its error note. Found with: the thread wait-state walk (all waiting on their request semaphores), a
 hardware breakpoint in User::WaitForRequest conditioned on Wserv's NThread (TheScheduler.iCurrentThread at
 0xC8000C28) to read its user stack, and catch --at User::Leave --thread AudioServer.
 

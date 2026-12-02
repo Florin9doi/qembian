@@ -14,6 +14,7 @@
 //   snap SNAP  start a connection on a destination (as the browser does), then resolve example.com
 //   reg      ETel: network registration, packet service registration and status (what ConnMon judges)
 //   list     every IAP: id, name, service and bearer type
+//   ping IAP [ADDR] [COUNT]  start that IAP, ICMP echo to ADDR (default 10.0.2.2), COUNT times (default 3)
 //   test [IAP] [HOST]  start that IAP (default: ours), resolve HOST (default example.com), HTTP GET /, print the
 //            status line and the byte count
 // CommsDat through the legacy CommDb API (text column names); ESock for the test.
@@ -401,6 +402,107 @@ static void TestL(TUint32 aIap, const TDesC& aHost)
 	CleanupStack::PopAndDestroy(4, &ss);
 	}
 
+// ping IAP ADDR [COUNT]: start the IAP, send COUNT ICMP echo requests to ADDR on an ICMP socket, wait 2 s for each
+// reply ("NETAP: ping ... reply N bytes in T ms" / "timeout"); the packet-data BCA test (docs/hostbridge/net.md)
+static TUint16 IcmpSum(const TDesC8& aD)
+	{
+	TUint32 s = 0;
+	for (TInt i = 0; i + 1 < aD.Length(); i += 2)
+		s += (aD[i] << 8) | aD[i + 1];
+	if (aD.Length() & 1)
+		s += aD[aD.Length() - 1] << 8;
+	while (s >> 16)
+		s = (s & 0xffff) + (s >> 16);
+	return (TUint16)~s;
+	}
+
+static void PingL(TUint32 aIap, const TDesC& aAddr, TInt aCount)
+	{
+	TInetAddr dst;
+	User::LeaveIfError(dst.Input(aAddr));
+	RSocketServ ss;
+	User::LeaveIfError(ss.Connect());
+	CleanupClosePushL(ss);
+	RConnection conn;
+	User::LeaveIfError(conn.Open(ss));
+	CleanupClosePushL(conn);
+	TCommDbConnPref pref;
+	pref.SetIapId(aIap);
+	pref.SetDialogPreference(ECommDbDialogPrefDoNotPrompt);
+	TRequestStatus st;
+	conn.Start(pref, st);
+	User::WaitForRequest(st);
+	Log(_L("start IAP %d: %d"), aIap, st.Int());
+	User::LeaveIfError(st.Int());
+	RSocket s;
+	User::LeaveIfError(s.Open(ss, KAfInet, KSockDatagram, KProtocolInetIcmp, conn));
+	CleanupClosePushL(s);
+	RTimer t;
+	User::LeaveIfError(t.CreateLocal());
+	CleanupClosePushL(t);
+	TInt ok = 0;
+	for (TInt seq = 1; seq <= aCount; ++seq)
+		{
+		TBuf8<64> m;
+		m.SetLength(8);
+		m[0] = 8; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = 0x51; m[5] = 0x4e; m[6] = 0; m[7] = (TUint8)seq;
+		m.Append(_L8("qembian hbbca ping"));
+		TUint16 c = IcmpSum(m);
+		m[2] = (TUint8)(c >> 8);
+		m[3] = (TUint8)c;
+		TTime t0;
+		t0.UniversalTime();
+		dst.SetPort(0);
+		s.SendTo(m, dst, 0, st);
+		User::WaitForRequest(st);
+		if (st.Int() != KErrNone)
+			{
+			Log(_L("ping %S seq %d: send %d"), &aAddr, seq, st.Int());
+			continue;
+			}
+		TBool got = EFalse;
+		TRequestStatus ts;
+		t.After(ts, 2000000);
+		while (!got)
+			{
+			TBuf8<256> r;
+			TInetAddr from;
+			s.RecvFrom(r, from, 0, st);
+			User::WaitForRequest(st, ts);
+			if (st == KRequestPending)
+				{
+				s.CancelRecv();
+				User::WaitForRequest(st);
+				Log(_L("ping %S seq %d: timeout"), &aAddr, seq);
+				break;
+				}
+			if (st.Int() != KErrNone)
+				{
+				Log(_L("ping %S seq %d: recv %d"), &aAddr, seq, st.Int());
+				t.Cancel();
+				User::WaitForRequest(ts);
+				break;
+				}
+			TInt off = (r.Length() >= 28 && (r[0] >> 4) == 4) ? (r[0] & 15) * 4 : 0;	// with or without the IP header
+			if (r.Length() >= off + 8 && r[off] == 0 && r[off + 7] == (TUint8)seq)
+				{
+				TTime t1;
+				t1.UniversalTime();
+				TBuf<64> fa;
+				from.Output(fa);
+				Log(_L("ping %S seq %d: reply %d bytes from %S in %d ms"), &aAddr, seq, r.Length() - off, &fa,
+					(TInt)(t1.MicroSecondsFrom(t0).Int64() / 1000));
+				++ok;
+				got = ETrue;
+				t.Cancel();
+				User::WaitForRequest(ts);
+				}
+			}
+		}
+	Log(_L("ping %S: %d of %d answered"), &aAddr, ok, aCount);
+	CleanupStack::PopAndDestroy(4, &ss);
+	}
+
 static void AllowL(TInt aValue)
 	{
 	CRepository* rep = CRepository::NewL(TUid::Uid(0x101F876C));
@@ -510,8 +612,19 @@ static void MainL()
 			}
 		TestL(iap, host);
 		}
+	else if (verb == _L("ping"))
+		{
+		TUint32 iap = 0;
+		TInt count = 3;
+		TLex a(lex.NextToken());
+		a.Val(iap, EDecimal);
+		TPtrC addr = lex.NextToken();
+		TLex c(lex.NextToken());
+		c.Val(count);
+		PingL(iap, addr.Length() ? addr : TPtrC(_L("10.0.2.2")), count);
+		}
 	else
-		Log(_L("usage: netap create | list | test [IAP] [HOST]"));
+		Log(_L("usage: netap create | list | test [IAP] [HOST] | ping IAP [ADDR] [COUNT]"));
 	}
 
 GLDEF_C TInt E32Main()

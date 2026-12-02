@@ -1,0 +1,41 @@
+# Firmware v_42.0.004 of nokia-c6-00-rm612, written by tools/device.py firmware-add from the ROM store entry RM-612/v_42.0.004.
+# Package variant 0597997 (RM-612_EURO_CIS_SOUTH_QW_BLACK): ROFS2 V20, UDA 12 [V .vpl].
+# Merged over models/nokia-c6-00-rm612/model.toml.
+
+[firmware]
+version = "v 42.0.004"
+
+[[firmware.files]]
+role = "core"
+glob = "RM-612_42.0.004_prd.core.C00"
+
+[[firmware.files]]
+role = "rofs2"
+glob = "RM-612_42.0.004_prd.rofs2.V20"
+
+[[firmware.files]]
+role = "rofs3"
+glob = "RM-612_42.0.004_C01_prd.rofs3.fpsx"
+
+[[firmware.files]]
+role = "uda"
+glob = "RM-612_42.0.004_uda_12_001.uda.fpsx"
+drive = "C"
+optional = true
+
+[firmware.identity]
+sw = { version = "v 42.0.004", date = "12-01-12", type_code = "RM-612" }   # Resource/versions/sw.txt [V]
+langsw = { version = "42.0.004.20.01", date = "12-01-12" }   # ROFS2 V20 (EURO CIS South) [V]
+drivers = ["wlanldd.ldd", "wlanpdd.pdd", "proximityldd.ldd"]
+[firmware.identity.sha256]
+"core-flat.img" = "887b4b0a532bf79def8508349d9391e3d42fd5a75a426e3f07aa4f58d69a4794"
+"rofs1.img" = "59e32e9020224e269369da49faf921c1a5f95ea039acac1d257632aff4ff3676"
+"rofs2.img" = "38659f8177958c4e62f3e1b66b3e719924c8d50fa301239bd66e22322802123b"
+
+[firmware.rom]
+user_window_start = 0x802894A0             # ecomp.fsy (probe.py header) [V]
+
+[status]
+level = "L1"
+updated = "2026-11-29"
+open = []

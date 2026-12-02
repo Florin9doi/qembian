@@ -152,7 +152,8 @@ ARMv6K phones such as the N8, with `kernel.baseport = "syborgfx"` (flexible memo
   display control; without it HAL reports the Syborg default 9638x7370.
 - `timing`: `fast_counter_hz`, `nanokernel_tick_us`, `rtc`.
 - `audio`: `device`, `host_default`, `dsp` (which stand-in feeds the device).
-- `gl`: `device`, `backend` default.
+- `gl`: `device`, `backend` default. The software path (`backend` off, `sydb --gl soft`) is for S60 3rd/5th
+  ROMs only; GPU-first ROMs (Symbian^3 and later) need the host GPU and are not supported without it (docs/sydb.md).
 - `flash`: `base`, `size_mb` (the window, -global syborg-platform.flash-mb, board config flash_mb for
   medrofs, romcompose --flash-mb; 256 on the N8), `content` (what the loader puts there).
 - `[[drives]]`: `letter`, `local_drive`, `kind` (`iram`, `nvmem`, `nvmem2`, `composite`, later
@@ -211,7 +212,15 @@ config `audio.ring_units`).
 (same-length text edits of files inside a ROFS image, applied to a copy in `<build dir>/gen/`:
 `image`, `path`, `old`, `new`, `encoding` (default utf-16le, CenRep .txt), `hack`),
 `[[rom.rofs_replace]]` (a whole file replaced by one of ours, any size: `image`, `path`, `built` (under
-the build dir) or `local` (a profile file: firmware overlay, else model directory), `hack`; appended to the copy, entry repointed),
+the build dir) or `local` (a profile file: firmware overlay, else model directory), `hack`; appended to the copy, entry repointed;
+or `built_tree` (a folder under the build dir) and `hack` alone: every file under it replaces the ROFS file at the same
+path, case ignored, in each image that has it, a file no image has being an error),
+`[[rom.rofs_add]]` (a file added to a ROFS image: `image`, `path`, `repo` (the file, from the repository root), `make` (the script that builds it, run when it is missing or older than its folder), `hack` (an omitted hack leaves it out, as for patches); tools/rofs.py `add_files` writes a new directory region; a file under a core-ROM name shadows the XIP original, as the composite Z: looks in ROFS images first: the 808's HWRM plug-ins, H-hwrm-hostbridge),
+`blobs` (`[{ at, built, hack }]`: code built into the build dir placed at `at` in the ROM's free gap by romcompose
+`--blob`, overlaps refused; left out with its hack in `omit_patches`),
+`[[rom.recovered]]` (a recovered firmware module swapped in for the XIP original: `module`, `at` (its code's place in the free gap), `src` (src/recovered/<src>), `hack`; also a variant's `recovered` list; built by tools/recovered/build.py, docs/recovered.md),
+`omit_files` (`[{ path, hack }]`: a firmware file left out of the core ROM directory by romcompose `--omit`, its bytes
+unreachable; a path the ROM lacks is an error; kept when its hack is omitted; the 808's radio server, H-fmradio-none),
 `[[rom.file_edits]]` (one line inserted into a text file of the core ROM: `path`, `after` (the line
 it follows), `insert`, `hack`; generated from the firmware's own copy into `<build dir>/gen/`),
 `[rom.variants.<n>]` with `omit_patches` (hack ids from the patch file comments) / `add_patches`.
@@ -239,7 +248,7 @@ open = F13 / EKeyDeviceA = the inner display, closed = F14 / EKeyDeviceB = the c
 (`/machine/fb active-panel`) and follows its size: the E90, whose cover is `[board.display] screen1 = "WxH"`;
 `flip`: a keypad flip over part of the screen, read by the phone as a switch: `switch` = the QEMU syborg-sensor
 `switches` bit set while closed (a stand-in publishes it), `closed_view = [x, y, w, h]` = the part of the panel the
-flip leaves visible, `closed_group` = the key group shown while closed (the flip's keys): the P990i). **`[status]`** `level`, `updated`, `open`, `smoke_skip` (smoke-test checks not brought up on this phone, check -> reason: `switch-off`).
+flip leaves visible, `closed_group` = the key group shown while closed (the flip's keys): the P990i). **`[status]`** `level`, `updated`, `open`, `smoke_skip` (smoke-test checks not brought up on this phone, check -> reason: `switch-off`), `switch_off` (how the smoke test switches off: default Power then OK on the menu's first item; `"hold"` = Power held 3 s, the phone's own long press: the 808).
 
 ### 2.2 `keymap.toml`
 
@@ -288,6 +297,11 @@ a separate small production-test ROM, not user data.
   of the model needs on that drive beyond its factory content. N95: `C:\Private\10205054\runtimefeatures.txt`
   (`109 0`: WLAN off, docs/hacks.md H-n95-wlan-off). `sydb start` also adds a declared file that an existing
   drive lacks (drives made before the file was declared); a file already on the drive is never replaced.
+- **Seed resets**: `[[board.seed_resets]] letter, path` removes a file our first boot persisted on a seed drive
+  (`build/seeds/<id>`) from copies of that seed, so the firmware's default applies again (mtools;
+  `tools/device.py seed_reset`, `seed-reset [ID] --dir SEED` for a seed directory). The hosted bundle
+  (tools/hosted/device-bundle.py) applies them to its seed. 808: clockserver's `persists/101f8876.cre` (automatic time
+  left off: our clock plug-in never ran on the Pixel, docs/hostbridge/clock.md "Bug 2026-12-01").
 
 ## 3. Layering: one QEMU binary, per-device guest builds
 

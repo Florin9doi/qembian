@@ -107,6 +107,7 @@ faster [inferred: no TCG; the Pixel's Cortex-A75 runs the ROM code itself].
 | window size or rotation odd | the window follows the device profile and the frames | the 808 is 360x640 portrait; `--scale` in `run.sh view` (edit) |
 | no touch | the window takes mouse events; Qt maps the touchscreen to the mouse | in phosh/plasma it should; else run `phone.py` with `QT_QPA_PLATFORM=wayland` |
 | it stops at a dialog after start-up | first-boot steps | the seeds are past the wizard (the 808's since 2026-11-13); taps work as on the PC |
+| ssh to 172.16.42.1 stops working while the phone screen still works ("No route to host"; on the PC `ip neigh` shows 172.16.42.1 FAILED) | [doubt] unknown: seen 2026-11-28 and 2026-12-02, both a few minutes after the phone program was restarted; nothing in the Pixel's kernel or NetworkManager log of that boot; run.sh only creates its own `sym0`/`syw0` TUNs | unplug and replug the cable, else reboot the Pixel (the phone comes back by itself: qembian.service). Never change the PC's networking. Next time: on the Pixel, `ip addr show usb0` and `journalctl -u NetworkManager` before rebooting |
 
 `run.sh` makes three links at the root: `/t`, `/rom`, `/seed` (the phone program reads the test VM's paths).
 Remove them with `sudo rm /t /rom /seed` when done.

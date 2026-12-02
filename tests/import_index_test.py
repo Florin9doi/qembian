@@ -149,5 +149,59 @@ class BuiltIndexTest(_Env, unittest.TestCase):
                 self.assertIn(str(o), self.idx['dlls'][k], (path, dll, o))
 
 
+
+class XipE32FileTest(unittest.TestCase):
+    """bug 2026-12-01 (codesize 264 MB): the 808's core ROM stores KeyPublisherPlugin.dll and pipelib.ldd as E32
+    image *files*, not TRomImageHeader modules. Their E32 header read as a ROM header gave codesize 270498556 each
+    (0x101f7cfc, the bytes of uid2/uid3) and a garbage code address, so the registry summed 540 MB of code."""
+
+    @staticmethod
+    def _e32(codesize=0x40, uid3=0x1020724b):
+        import struct
+        h = [0] * 30
+        h[0:3] = [0x10000079, 0x10009d8d, uid3]
+        h[12] = codesize                      # codesize
+        h[25] = 0x9c                          # codeoff (header size)
+        raw = bytearray(struct.pack('<30I', *h))
+        raw[16:20] = b'EPOC'
+        raw += bytes(0x9c - len(raw)) + bytes(codesize)
+        return bytes(raw)
+
+    def _fixture(self, tmp):
+        import struct
+        base = 0x80000000
+        img = bytearray(0x1000)
+        blob = self._e32()
+        img[0x800:0x800 + len(blob)] = blob
+        files = [{'path': 'Sys/Bin/real.dll', 'addr': base + 0x100, 'size': 0x40,
+                  'image': {'code': base + 0x100, 'codesize': 0x40, 'uid3': 0x11, 'expcount': 0, 'expdir': 0}},
+                 # the E32 header read as a ROM header: absurd code address and size
+                 {'path': 'Sys/Bin/KeyPublisherPlugin.dll', 'addr': base + 0x800, 'size': len(blob),
+                  'image': {'code': 0x381d4237, 'codesize': 270498556, 'uid3': 0x1020724b, 'expcount': 2097152,
+                            'expdir': 8192}}]
+        ip, jp = os.path.join(tmp, 'core.img'), os.path.join(tmp, 'core.json')
+        open(ip, 'wb').write(img)
+        json.dump({'base': base, 'files': files}, open(jp, 'w'))
+        return ip, jp
+
+    def test_e32_file_in_core_rom_is_not_a_rom_header(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            x = I.Xip(*self._fixture(tmp))
+            self.assertEqual([m[0] for m in x.modules()], ['Sys/Bin/real.dll'])
+            (path, origin, blob), = x.e32_blobs()
+            self.assertEqual(path, 'Sys/Bin/KeyPublisherPlugin.dll')
+            self.assertTrue(origin.startswith('xip-file@'))
+            m = I.e32_module(origin, blob)
+            self.assertEqual(m['codesize'], 0x40)
+            self.assertEqual(m['uid3'], '0x1020724b')
+
+    @unittest.skipUnless(HAVE_INDEX, 'no 808 import index')
+    def test_808_index_has_no_absurd_code_sizes(self):
+        mods = json.load(open(os.path.join(DEV_DIR, 'imports.json')))['modules']
+        big = {k: m['codesize'] for k, m in mods.items() if (m.get('codesize') or 0) > 32 << 20}
+        self.assertEqual(big, {})
+        self.assertLess(mods['Sys/Bin/pipelib.ldd']['codesize'], 64 << 10)
+
 if __name__ == '__main__':
     unittest.main()

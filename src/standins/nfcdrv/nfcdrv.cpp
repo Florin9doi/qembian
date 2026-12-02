@@ -21,6 +21,7 @@
 //   DoCancel mask 1 = read, 2 = write, 4 = request 2, 8 = request 3
 // Capabilities and information stay as the client zeroed them [I]. Everything is logged ("SYBNFC:").
 #include <kernel/kernel.h>
+#include "boardconfig.h"
 #include "pn544.h"
 
 _LIT(KNfcName, "NfcDriver");
@@ -40,6 +41,14 @@ public:
 		}
 	virtual TInt Install()
 		{
+		// board config nfcdrv.off=1: no NFC chip driver, as before this stand-in (nfcserver leaves at start; NFC
+		// clients such as Bounce Boing Battle's splash wait). Owner 2026-12-01: NFC off while the 808 runs translated
+		// on the Pixel (its retries under load flood the log)
+		if (BoardConfigInt("nfcdrv.off", 0))
+			{
+			Kern::Printf("SYBNFC: off by board config (nfcdrv.off)");
+			return KErrNotSupported;
+			}
 		Kern::Printf("SYBNFC: install %S (PN544 model, no field)", &KNfcName);
 		return SetName(&KNfcName);
 		}

@@ -31,6 +31,7 @@
 #include "tablestub.h"
 #include "syborg.h"
 #include "boardconfig.h"
+#include "posting_checks.h"
 
 // Per device (board config from the profile's [board.display], tools/device.py board_config; the
 // defaults are the N95's): caps block size, native panel orientation, scan-line bytes (ctl 31 and the
@@ -45,6 +46,8 @@ static TInt PitchTurned = 0;			// d_display.pitch_turned: the stride while the p
 static TUint PanelRows = 240;			// d_display.rows
 static TBool PartialCtls = ETrue;		// d_display.partial: controls 3..5 are the partial display mode
 static TBool PanelCopy = EFalse;		// d_display.panel: the panel shows what ctl 8/9 posted (see PanelUpdate)
+static TBool Posting = EFalse;			// d_display.posting: the posting (overlay) API ctl 15..22 + 44/45, req 0x2001/0x2002,
+										// as the C6-00's d_display.ldd (docs/research/c6-posting-api.md); off = ignored as before
 static TInt PanelUpdate(TInt aX, TInt aY, TInt aW, TInt aH);
 static void ReadDisplayConfig()
 	{
@@ -71,6 +74,7 @@ static void ReadDisplayConfig()
 	// TV-out behaviour plugin uses control 3 for something else (args 1,0,1,1; it panics on an error)
 	PartialCtls = BoardConfigInt("d_display.partial", 1) != 0;
 	PanelCopy = BoardConfigInt("d_display.panel", 0) != 0;
+	Posting = BoardConfigInt("d_display.posting", 0) != 0;
 	Kern::Printf("SYBSTUB: DisplayDriver %s panel, %d caps words, stride %d, %d panel rows",
 				 NativeLandscape ? "landscape" : "portrait", CapsWords, FbPitch, PanelRows);
 	}
@@ -840,6 +844,292 @@ static void DsbEnd(DThread* aClient, TAny* aChannel, TRequestStatus* aStatus, TI
 		SetVsyncIrq(ETrue);
 	}
 
+// ---------------------------------------------------------------------------------------------
+// Posting (overlay) API, d_display.posting = 1: what the C6-00's own d_display.ldd does (42.0.004; control
+// switch FUN_8012fd8c, posting object dev+0x530; docs/research/c6-posting-api.md, [V] there unless marked).
+// N-Gage's PostingSurfaceFactory.dll uses it when the game's hardware description asks for back-buffer scaling.
+//   ctl 15 a1 -> {src* (9 words), dst* (15 words), screen}: create; checks and error codes as the driver
+//   ctl 16 a1 <- 10 words caps, a2 = screen          ctl 17 a1 <- {buffer address, stride, 0} or -2
+//   ctl 18/19 post (18: a1 -> 3 words)                ctl 20 a1 -> dst: new destination
+//   ctl 21 a1 <- status word                          ctl 22 cancel this channel's req 0x2002 (-3)
+//   ctl 44 a1 -> {x, y} offset added to dst; ctl 45 a1 <- it
+//   req 0x2001 stop (owner)                           req 0x2002 a buffer is free (completes 0)
+// Two buffers of 0xe1000 bytes, mapped user-writable at one global address: ctl 17's word 0 is used by the
+// client as is (the factory's buffer object returns it as the data pointer). The real driver allocates them at
+// load; here at the first create (same addresses for the session's life). A post is shown at once and its
+// "transfer done" is signalled synchronously, so each req 0x2002 completes without waiting (a real panel
+// finishes the transfer within a frame).
+// ---------------------------------------------------------------------------------------------
+const TInt KPostNone = 0xf000;
+struct SPost
+	{
+	TAny* iOwner;				// channel that created the session (dev+0x534)
+	TBool iCreated;				// P+0xc
+	TUint32 iSrc[9];
+	TUint32 iDst[15];
+	TInt iNext, iShown, iCredits, iGets;
+	TBool iReady;				// P+0x17c: a 0x2002 completed, its buffer not yet taken by ctl 17
+	TInt iOffX, iOffY;			// ctl 44/45
+	DThread* iWaitThread;		// pending req 0x2002
+	TRequestStatus* iWait;
+	TAny* iWaitCh;
+	DPlatChunkHw* iChunk;
+	TPhysAddr iPhys;
+	TLinAddr iLin;
+	TUint iPosts;
+	};
+static SPost Post = { NULL, EFalse, {0}, {0}, KPostNone, KPostNone, 0, 0, EFalse, 0, 0, NULL, NULL, NULL, NULL, 0, 0, 0 };
+static NFastMutex PostLock;
+
+// the screen extents the driver checks a destination against: the current orientation (S+0x64/+0x68, swapped
+// on 90/270 changes): a natively landscape panel is wide at rotation index 0/2
+static void PostScreen(TInt& aW, TInt& aH)
+	{
+	TInt cols = FbPitch / KBpp, rows = PanelRows;
+	TBool wide = NativeLandscape ? (Rotation & 1) == 0 : (Rotation & 1) != 0;
+	TInt l = Max(cols, rows), s = Min(cols, rows);
+	aW = wide ? l : s;
+	aH = wide ? s : l;
+	}
+
+// FUN_8012b880 against the current orientation, logged when it refuses
+static TInt PostCheckDstNow(const TUint32* aSrc, const TUint32* aDst)
+	{
+	TInt sw, sh;
+	PostScreen(sw, sh);
+	TInt r = PostCheckDst(aSrc, aDst, sw, sh);
+	if (r == -40)
+		Kern::Printf("SYBPOST: destination %d,%d %dx%d vs the %dx%d screen (rotation %d): -40",
+					 PostShort(aDst, 4), PostShort(aDst, 8), PostShort(aDst, 6), PostShort(aDst, 10), sw, sh, Rotation);
+	return r;
+	}
+
+static TInt PostAllocBuffers()
+	{
+	if (Post.iChunk)
+		return KErrNone;
+	NKern::ThreadEnterCS();
+	TInt e = Epoc::AllocPhysicalRam(2 * KPostBufSize, Post.iPhys);
+	if (e == KErrNone)
+		{
+		e = DPlatChunkHw::New(Post.iChunk, Post.iPhys, 2 * KPostBufSize, EMapAttrUserRw | EMapAttrBufferedC);
+		if (e != KErrNone)
+			Epoc::FreePhysicalRam(Post.iPhys, 2 * KPostBufSize);
+		}
+	NKern::ThreadLeaveCS();
+	if (e == KErrNone)
+		{
+		Post.iLin = Post.iChunk->LinearAddress();
+		memclr((TAny*)Post.iLin, 2 * KPostBufSize);
+		}
+	return e;
+	}
+
+// a pending req 0x2002 completes when the next buffer is not the one last shown (TryComplete); returns the
+// request to complete (outside the lock)
+static TBool PostTryComplete(DThread*& aT, TRequestStatus*& aS)
+	{
+	if (!Post.iWait)
+		return EFalse;
+	TInt cand = Post.iNext == KPostNone ? 0 : (Post.iNext + 1) % 2;
+	if (Post.iShown != KPostNone && cand == Post.iShown)
+		return EFalse;
+	Post.iNext = cand;
+	Post.iReady = ETrue;
+	aT = Post.iWaitThread; aS = Post.iWait;
+	Post.iWait = NULL; Post.iWaitThread = NULL; Post.iWaitCh = NULL;
+	return ETrue;
+	}
+
+// show buffer aIdx: its crop scaled into the destination rect of the panel (native landscape memory layout).
+// [I] 0x01000004 is taken as RGB565 laid out contiguously (what N-Gage's back buffer copies: 2 bytes a pixel)
+static void PostPresent(TInt aIdx)
+	{
+	if (!FbChunk)
+		{
+		NKern::ThreadEnterCS();
+		TInt e = DPlatChunkHw::New(FbChunk, VideoBase(), Kern::RoundToPageSize(FbPitch * (TInt)PanelRows),
+								   EMapAttrSupRw | EMapAttrBufferedC);
+		NKern::ThreadLeaveCS();
+		if (e != KErrNone)
+			return;
+		FbKern = (TUint8*)FbChunk->LinearAddress();
+		}
+	const TUint32* d = Post.iDst;
+	TInt dx = PostShort(d, 4), dw = PostShort(d, 6), dy = PostShort(d, 8), dh = PostShort(d, 10);	// ctl 44 offset already added
+	TInt cx = PostShort(d, 0xc), cw = PostShort(d, 0xe), cy = PostShort(d, 0x10), ch = PostShort(d, 0x12);
+	TInt sw = (TInt)Post.iSrc[2];
+	TInt cols = FbPitch / KBpp;
+	if (dw <= 0 || dh <= 0 || cw <= 0 || ch <= 0 || dx < 0 || dy < 0 || dx + dw > cols || dy + dh > (TInt)PanelRows)
+		return;
+	const TUint16* src = (const TUint16*)(Post.iLin + aIdx * KPostBufSize);
+	for (TInt y = 0; y < dh; ++y)
+		{
+		const TUint16* row = src + (cy + y * ch / dh) * sw + cx;
+		TUint32* out = (TUint32*)(FbKern + (dy + y) * FbPitch) + dx;
+		for (TInt x = 0; x < dw; ++x)
+			{
+			TUint32 p = row[x * cw / dw];
+			TUint32 r = (p >> 11) & 0x1f, g = (p >> 5) & 0x3f, b = p & 0x1f;
+			out[x] = 0xff000000u | ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+			}
+		}
+	if (PanelState > 0)
+		PanelUpdate(dx, dy, dw, dh);
+	}
+
+static TInt PostCreate(DThread* aClient, TAny* aChannel, TAny* a1)
+	{
+	TUint32 a[3], src[9], dst[15];
+	TInt e = Kern::ThreadRawRead(aClient, a1, a, sizeof(a));
+	if (e == KErrNone)
+		e = Kern::ThreadRawRead(aClient, (TAny*)a[0], src, sizeof(src));
+	if (e == KErrNone)
+		e = Kern::ThreadRawRead(aClient, (TAny*)a[1], dst, sizeof(dst));
+	if (e != KErrNone)
+		return e;
+	if ((TInt)a[2] > 0)
+		e = -25;
+	else if (Post.iCreated)
+		e = KErrInUse;
+	else
+		e = PostCheckSrc(src);
+	if (e == KErrNone)
+		{
+		dst[1] += Post.iOffX;			// dst x (low short of word 1) and y (low short of word 2) + the ctl 44 offset
+		dst[2] += Post.iOffY;
+		e = PostCheckDstNow(src, dst);
+		}
+	if (e == KErrNone)
+		e = PostAllocBuffers();
+	Kern::Printf("SYBPOST: create src %dx%d format %08x flags %x, dst %d,%d %dx%d by %O: %d",
+				 src[2], src[3], src[4], src[0], PostShort(dst, 4), PostShort(dst, 8), PostShort(dst, 6), PostShort(dst, 10), aClient, e);
+	if (e != KErrNone)
+		return e;
+	NKern::FMWait(&PostLock);
+	memcpy(Post.iSrc, src, sizeof(src));
+	memcpy(Post.iDst, dst, sizeof(dst));
+	Post.iOwner = aChannel;
+	Post.iCreated = ETrue;
+	Post.iNext = Post.iShown = KPostNone;
+	Post.iCredits = Post.iGets = 0;
+	Post.iReady = EFalse;
+	Post.iPosts = 0;
+	NKern::FMSignal(&PostLock);
+	return KErrNone;
+	}
+
+static TInt PostGetBuffer(DThread* aClient, TAny* a1)
+	{
+	TUint32 w[3];
+	NKern::FMWait(&PostLock);
+	if (!Post.iReady)
+		{
+		NKern::FMSignal(&PostLock);
+		return KErrNotFound;		// -2, nothing written (r_display ord16 copies its zeros anyway)
+		}
+	Post.iReady = EFalse;
+	++Post.iGets;
+	TInt bpp = PostBpp(Post.iSrc[4]);
+	w[0] = Post.iLin + Post.iNext * KPostBufSize;
+	w[1] = Post.iDst[6] == 0 && (Post.iSrc[0] & 0x2000) == 0 ? Post.iSrc[2] * bpp : bpp << 11;
+	w[2] = 0;
+	NKern::FMSignal(&PostLock);
+	return Kern::ThreadRawWrite(aClient, a1, w, sizeof(w));
+	}
+
+static TInt PostPost()
+	{
+	NKern::FMWait(&PostLock);
+	--Post.iCredits;
+	TInt e = KErrNone;
+	if (!Post.iCreated)
+		e = KErrNotReady;
+	else if (!Post.iGets)
+		e = -27;
+	else if (Post.iCredits < 0)
+		e = -20;
+	TInt idx = 0;
+	if (e == KErrNone)
+		idx = Post.iShown == KPostNone ? Post.iNext : (Post.iShown + 1) % 2;
+	NKern::FMSignal(&PostLock);
+	if (e != KErrNone)
+		return e;
+	PostPresent(idx);
+	DThread* t = NULL;
+	TRequestStatus* s = NULL;
+	NKern::FMWait(&PostLock);
+	Post.iShown = idx;				// "transfer done", synchronously
+	TBool done = PostTryComplete(t, s);
+	TUint n = ++Post.iPosts;
+	NKern::FMSignal(&PostLock);
+	if (done)
+		CompleteAndRelease(t, s, KErrNone);
+	if (n == 1 || (n % 600) == 0)
+		Kern::Printf("SYBPOST: frame %d posted (buffer %d)", n, idx);
+	return KErrNone;
+	}
+
+static void PostWait(DThread* aClient, TAny* aChannel, TRequestStatus* aStatus)
+	{
+	TInt e = KErrNone;
+	DThread* t = NULL;
+	TRequestStatus* s = NULL;
+	NKern::FMWait(&PostLock);
+	if (Post.iWait)
+		e = KErrCancel;				// one pending at a time
+	else if (!Post.iCreated)
+		e = KErrNotReady;
+	else
+		{
+		++Post.iCredits;
+		Post.iWait = aStatus; Post.iWaitThread = aClient; Post.iWaitCh = aChannel;
+		aClient->Open();
+		if (!PostTryComplete(t, s))
+			t = NULL;
+		}
+	NKern::FMSignal(&PostLock);
+	if (e != KErrNone)
+		Kern::RequestComplete(aClient, aStatus, e);
+	else if (t)
+		CompleteAndRelease(t, s, KErrNone);
+	}
+
+static TInt PostCancelWait(TAny* aChannel, TInt aReason)
+	{
+	NKern::FMWait(&PostLock);
+	DThread* t = NULL;
+	TRequestStatus* s = NULL;
+	if (Post.iWait && (!aChannel || Post.iWaitCh == aChannel))
+		{
+		t = Post.iWaitThread; s = Post.iWait;
+		Post.iWait = NULL; Post.iWaitThread = NULL; Post.iWaitCh = NULL;
+		}
+	NKern::FMSignal(&PostLock);
+	if (!t)
+		return KErrGeneral;
+	CompleteAndRelease(t, s, aReason);
+	return KErrNone;
+	}
+
+static TInt PostStop(TAny* aChannel)
+	{
+	if (Post.iOwner != aChannel)
+		return KErrCancel;
+	if (!Post.iCreated)
+		return KErrNotReady;
+	PostCancelWait(NULL, KErrCancel);
+	NKern::FMWait(&PostLock);
+	Post.iOwner = NULL;
+	Post.iCreated = EFalse;
+	Post.iReady = EFalse;
+	NKern::FMSignal(&PostLock);
+	Kern::Printf("SYBPOST: stopped after %d frames", Post.iPosts);
+	return KErrNone;
+	}
+
+static const TUint32 KPostCaps[10] = { 0xe1000, 0x300, 0x300, 0x3311, 0x03000335, 3, 1, 1, 0, 0 };
+
 class DDisplayChannel : public DTableStubChannel
 	{
 public:
@@ -862,6 +1152,12 @@ public:
 		DsbCancelPending(this, KErrCancel);
 		if (Dsb.iChunk && Dsb.iOwner == this)
 			DsbRelease(this);
+		if (Posting)
+			{
+			PostCancelWait(this, KErrCancel);
+			if (Post.iOwner == this)
+				PostStop(this);
+			}
 		}
 	virtual TInt Request(TInt aFn, TAny* a1, TAny* a2)
 		{
@@ -896,6 +1192,11 @@ public:
 			DsbEnd(client, this, (TRequestStatus*)a1, ~aFn, args[0]);
 			return KErrNone;
 			}
+		case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 44: case 45:
+		case ~0x2001: case ~0x2002:
+			if (Posting)
+				return PostRequest(client, aFn, a1, a2);
+			break;
 		case 26:							// rotation index: sygl asks every frame, not logged
 			return Kern::ThreadRawWrite(client, a1, &Rotation, sizeof(TInt));
 		case ~KReqVsyncWait:				// every frame: not logged
@@ -904,11 +1205,82 @@ public:
 		case KMaxTInt:
 			VsyncWaitersComplete(this, KErrCancel);
 			DsbCancelPending(this, KErrCancel);
+			if (Posting)
+				PostCancelWait(this, KErrCancel);
 			break;
 			}
 		return DTableStubChannel::Request(aFn, a1, a2);
 		}
 private:
+	TInt PostRequest(DThread* aClient, TInt aFn, TAny* a1, TAny* a2)
+		{
+		switch (aFn)
+			{
+		case 15: return PostCreate(aClient, this, a1);
+		case 16:
+			if ((TInt)a2 >= 1)
+				return -25;
+			return Kern::ThreadRawWrite(aClient, a1, KPostCaps, sizeof(KPostCaps));
+		case 17: return PostGetBuffer(aClient, a1);		// every frame: not logged
+		case 18:
+			{
+			TUint32 w[3];
+			TInt e = Kern::ThreadRawRead(aClient, a1, w, sizeof(w));	// w0 only in user-buffer mode (flag 0x2000)
+			if (e != KErrNone)
+				return e;
+			}
+			// fall through
+		case 19: return PostPost();
+		case 20:
+			{
+			TUint32 dst[15];
+			TInt e = Kern::ThreadRawRead(aClient, a1, dst, sizeof(dst));
+			if (e != KErrNone)
+				return e;
+			if (!Post.iCreated)
+				return KErrNotReady;
+			if (dst[6] != Post.iDst[6])
+				return -46;
+			dst[1] += Post.iOffX;
+			dst[2] += Post.iOffY;
+			e = PostCheckDstNow(Post.iSrc, dst);
+			if (e == KErrNone)
+				memcpy(Post.iDst, dst, sizeof(dst));
+			return e;
+			}
+		case 21:
+			{
+			if (!Post.iCreated)
+				return KErrNotReady;
+			TInt st = 0;					// [I] hardware status word
+			return Kern::ThreadRawWrite(aClient, a1, &st, sizeof(st));
+			}
+		case 22: return PostCancelWait(this, KErrCancel);
+		case 44:
+			{
+			TInt w[2];
+			TInt e = Kern::ThreadRawRead(aClient, a1, w, sizeof(w));
+			if (e == KErrNone)
+				Post.iOffX = w[0], Post.iOffY = w[1];
+			return e;
+			}
+		case 45:
+			{
+			TInt w[2] = { Post.iOffX, Post.iOffY };
+			return Kern::ThreadRawWrite(aClient, a1, w, sizeof(w));
+			}
+		case ~0x2001:
+			{
+			TRequestStatus* st = (TRequestStatus*)a1;
+			Kern::RequestComplete(aClient, st, PostStop(this));
+			return KErrNone;
+			}
+		case ~0x2002:
+			PostWait(aClient, this, (TRequestStatus*)a1);
+			return KErrNone;
+			}
+		return KErrNotSupported;
+		}
 	TUint32 iPid;		// the process that opened the channel
 	TInt iScreen;		// ctl 10: 0, or 1 (the second panel)
 	};

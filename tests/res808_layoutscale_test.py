@@ -67,14 +67,33 @@ class LayoutScalePatches(unittest.TestCase):
         kinds = {addr: new[0] for addr, old, new in patch_lines('H-808-res-layoutscale') if addr != SCALER_AT}
         self.assertEqual(kinds, {0x81780de6: 0, 0x817812b2: 1})     # window: r1 = 0, text: r1 = 1
 
-    def test_scaler_overwrites_only_zeros(self):
-        (addr, old, new), = [p for p in patch_lines('H-808-res-layoutscale') if p[0] == SCALER_AT]
-        self.assertEqual(old, bytes(len(new)))
+    def test_code_is_blobs_not_hex_lines(self):
+        # the owner (2026-11-29): the assembled scaler and Qt Quick helper were one long hex line each in the patch
+        # files; they are [[rom.blobs]] built into the build dir now, the patch files keep only the hooks
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import device
+        for name in OVERLAYS:
+            self.assertFalse([p for p in patch_lines('H-808-res-layoutscale', name) if p[0] == SCALER_AT])
+            self.assertFalse(patch_lines('H-808-res-qml', name))
+            for ln in open(os.path.join(FWDIR, '113.010.1508~' + name, name + '-patches.txt')):
+                self.assertLess(len(ln), 200)
+            blobs = {int(b['at'], 16): b for b in device.get(device.load('nokia-808-' + name), 'rom.blobs', [])}
+            self.assertEqual(blobs[SCALER_AT]['hack'], 'H-808-res-layoutscale')   # omitted with the hooks (noscale)
+            self.assertEqual(blobs[0x80310100]['hack'], 'H-808-res-qml')
+
+    def built_blob(self, name, rel):
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import device
+        f = os.path.join(device.paths(device.load('nokia-808-' + name))['dir'], rel)
+        if not os.path.exists(f):
+            self.skipTest('%s not generated (tools/res808/gen.py)' % f)
+        return open(f, 'rb').read()
 
     @unittest.skipUnless(shutil.which('llvm-mc') and shutil.which('llvm-objcopy'), 'llvm-mc not installed')
     def test_scaler_bytes_match_source(self):
       for name, (num, shift) in OVERLAYS.items():
-        (addr, old, new), = [p for p in patch_lines('H-808-res-layoutscale', name) if p[0] == SCALER_AT]
+        new = self.built_blob(name, 'res/layoutscale.bin')
+        self.assertLessEqual(SCALER_AT + len(new), 0x80310100, 'scaler ends before the Qt Quick helper')
         with tempfile.TemporaryDirectory() as d:
             o, b = os.path.join(d, 's.o'), os.path.join(d, 's.bin')
             subprocess.run(['llvm-mc', '-triple=thumbv6-none-eabi', '-filetype=obj', '--defsym', 'NUM=%d' % num,
@@ -130,7 +149,7 @@ class LayoutScalePatches(unittest.TestCase):
         import device
         base = {r['path'] for r in device.get(device.load('nokia-808-rm807'), 'rom.rofs_replace', [])}
         for name in OVERLAYS:
-            paths = {r['path'] for r in device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])}
+            paths = {r.get('path') for r in device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])}
             self.assertTrue(base <= paths, base - paths)
             self.assertIn('sys/bin/qmltouchinput.dll', paths)
 
@@ -157,9 +176,11 @@ class LayoutScalePatches(unittest.TestCase):
                     pass
             kc = [x for x in texts if b'maxPtKeyboardHeight' in x]
             self.assertEqual(len(kc), 1)
-            s = lambda v: (v * num) >> shift
-            self.assertIn(('vietnameseHeight ? %d : %d' % (s(377), s(312))).encode(), kc[0])
-            self.assertIn(('vietnameseHeight ? %d : %d' % (s(236), s(190))).encode(), kc[0])
+            # the keyboard is drawn through H-808-res-qml's transform: its own heights stay the 808's, the height it
+            # publishes for apps' layout is native px
+            self.assertIn(b'vietnameseHeight ? 377 : 312', kc[0])
+            self.assertIn(b'vietnameseHeight ? 236 : 190', kc[0])
+            self.assertIn(('visible ? %g * (logicalCandPaneHeight' % (num / (1 << shift))).encode(), kc[0])
 
 
 
@@ -168,7 +189,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 sys.path.insert(0, os.path.join(ROOT, 'tools', 'res808'))
 import gen                                                     # noqa: E402
 
-FAKE = {'qml': 0x80310100, 'screen': 0x80310200, 'hdiv': 0x80310240, 'xnpx': 0x80310280}
+FAKE = {'qml': 0x80310100, 'screen': 0x80310200, 'hdiv': 0x80310240, 'xndots': 0x80310280, 'shape': 0x803102c0}
 
 
 def thumb_bl_target(at, b):
@@ -205,7 +226,8 @@ class QmlScalePatches(unittest.TestCase):
         # (Thumb ldr literal uses Align(PC, 4): a word at 2 mod 4 would be read from the wrong place)
         P = self.patches()
         for mod, at, lit, sym in ((gen.QML_DECL, 0xaa41c, 0xaa420, 'qml'), (gen.QML_PLUGIN, 0x2b32, 0x2b38, 'screen'),
-                                  (gen.QML_PLUGIN, 0x12758, 0x1275c, 'hdiv'), (gen.XN_DLL, 0x12170, 0x12174, 'xnpx')):
+                                  (gen.QML_PLUGIN, 0x12758, 0x1275c, 'hdiv'), (gen.XN_DLL, 0x12170, 0x12174, 'xndots'),
+                                  (gen.QML_INPUT, 0xa18c, 0xa190, 'shape')):
             base = max(o for o in P[mod] if o <= at)
             old, new, what = P[mod][base]
             self.assertEqual(ldr_literal(at, new[at - base:at - base + 2]), lit, what)
@@ -229,12 +251,13 @@ class QmlScalePatches(unittest.TestCase):
         P = self.patches()
         want = {gen.QML_DECL: {0x7d194: 0xaa410, 0x7d0aa: 0xaa414, 0x7d400: 0xaa414},
                 gen.QML_PLUGIN: {0x5c14: 0x12758, 0x5cc2: 0x12758},
-                gen.XN_DLL: {0x126a8: 0x12170, 0x127e0: 0x12170}}
+                gen.XN_DLL: {0x2a61a: 0x12170},
+                gen.QML_INPUT: {0xd16: 0xa18c}}
         for mod, sites in want.items():
             for at, to in sites.items():
                 old, new, what = P[mod][at]
-                self.assertEqual(len(old), 4, what)
-                self.assertEqual(thumb_bl_target(at, new), to, what)
+                self.assertEqual(len(old), len(new), what)
+                self.assertEqual(thumb_bl_target(at, new[:4]), to, what)
 
     def test_return_offsets_tell_callers_apart(self):
         # the helper finds QtDeclarative's (page-aligned) code base as lr - offset and picks the caller whose offset
@@ -244,19 +267,41 @@ class QmlScalePatches(unittest.TestCase):
             self.assertNotEqual(D[a] & 0xfff, D[b] & 0xfff)
             self.assertTrue(D[a] & 1 and D[b] & 1, 'Thumb return addresses')
 
-    def test_keyboard_process_skipped(self):
-        # bug 2026-11-29: under the transform the QML keyboard (peninputserver) sized its native window from QML
-        # numbers and shrank to nothing; its process keeps Qt's behaviour and H-808-res-vkb scales its numbers
-        self.assertEqual(gen.QML_SKIP_SID, 0x10281855)
+    def test_keyboard_window_shape_scaled(self):
+        # bug 2026-11-29: under the transform the QML keyboard (peninputserver) was invisible: inputlib export 597
+        # cuts its window (RWindowBase::SetShape) to its items' scene rects, logical px, so only a 1/K slice where
+        # the keyboard is not drawn was shown. Each rect goes through "shape" (x K for a transformed view) before
+        # the list append; no process is left out of the transform any more (the earlier peninputserver skip)
         src = open(os.path.join(ROOT, 'tools', 'res808', 'qmlscale.s')).read()
-        self.assertIn('SKIP_SID', src)
-        self.assertIn('SecureId', src)
+        self.assertNotIn('SecureId', src)
+        self.assertFalse(hasattr(gen, 'QML_SKIP_SID'))
+        shape = src[src.index('shape:'):src.index('@ r0 = r0 / K')]
+        self.assertIn('FMUL', shape)
+        self.assertIn('OFF_MODE', shape)
+        old, new, what = self.patches()[gen.QML_INPUT][0xd16]
+        self.assertEqual(thumb_bl_target(0xd16, old) | 1, gen.QML_DEFS['SHAPE_APPEND'], 'tail call = the replaced callee')
+        self.assertEqual(0xd16 + 4 + 1, gen.QML_DEFS['SHAPE_RET'], 'return of the patched call (Thumb)')
         import device
         for name in OVERLAYS:
-            paths = {r['path'] for r in device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])}
-            self.assertIn(gen.VKB_DLL, paths)
-            self.assertIn(gen.QML_DECL, paths)
-            self.assertIn(gen.QML_PLUGIN, paths)
+            paths = {r.get('path') for r in device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])}
+            for mod in (gen.VKB_DLL, gen.QML_INPUT, gen.QML_DECL, gen.QML_PLUGIN):
+                self.assertIn(mod, paths)
+
+    def test_keyboard_published_height_native(self):
+        # apps shrink their area by the height the keyboard publishes (P&S KPSUidAknFep key 5): native px, x K
+        for k, num, shift in (('3', 3, 0), ('1.5', 3, 1)):
+            src = b'height : 1\r\n    property int logicalVkbHeight : ' + gen.VKB_HEIGHT + b'\r\n  : logicalVkbHeight'
+            out = gen.vkb_qml(src, num, shift)
+            self.assertIn(b'visible ? ' + k.encode() + b' * (logicalCandPaneHeight + (landscapeMode ? '
+                          b'maxLsKeyboardHeight : maxPtKeyboardHeight))', out)
+
+    def test_keyboard_landscape_screen_dimensions_untouched(self):
+        # bug 2026-11-29: dividing touchInputSettings.screenDimensions() by K (thought native) made landscapeMode
+        # false in landscape (213 != 640): the portrait keyboard filled the landscape screen. It is already logical.
+        src = b'property bool landscapeMode : touchInputSettings.screenDimensions(true).width == width\r\n' + gen.VKB_HEIGHT
+        out = gen.vkb_qml(src, 3, 0)
+        self.assertIn(b'touchInputSettings.screenDimensions(true).width == width', out)
+        self.assertNotIn(b'screenDimensionsK', out)
 
     def test_setrootobject_keeps_view_size(self):
         # bug 2026-11-29 (smartshare): setRootObject resized the view to the root's initial size, whose width was
@@ -278,17 +323,21 @@ class QmlScalePatches(unittest.TestCase):
     @unittest.skipUnless(shutil.which('llvm-mc') and shutil.which('llvm-objcopy'), 'llvm-mc not installed')
     def test_helper_assembles_for_both_factors(self):
         for num, shift in OVERLAYS.values():
-            code, sym = gen.assemble_qml(num, shift, 0x804b8360, 0x804d58c5, 0x804b87e1, 0x804b8321)
+            code, sym = gen.assemble_qml(num, shift, 0x804b8360, 0x804b88a8, 0x804b87e1)
             self.assertLess(len(code), 0x400)
-            for s in ('qml', 'screen', 'hdiv', 'xnpx', 'settf', 'setscene'):
+            for s in ('qml', 'screen', 'hdiv', 'xndots', 'settf', 'setscene', 'shape'):
                 self.assertIn(s, sym)
 
     @unittest.skipUnless(shutil.which('llvm-mc') and shutil.which('llvm-objcopy'), 'llvm-mc not installed')
-    def test_helper_bytes_in_overlay(self):
+    def test_helper_blob_in_overlay(self):
         for name, (num, shift) in OVERLAYS.items():
-            (addr, old, new), = [p for p in patch_lines('H-808-res-qml', name)]
-            self.assertEqual(addr, gen.QML_AT)
-            self.assertEqual(old, bytes(len(new)), 'only the free ROM gap')
+            sys.path.insert(0, os.path.join(ROOT, 'tools'))
+            import device
+            f = os.path.join(device.paths(device.load('nokia-808-' + name))['dir'], gen.QML_BLOB)
+            if not os.path.exists(f):
+                continue
+            code, sym = gen.assemble_qml(num, shift, 0x804b8360, 0x804b88a8, 0x804b87e1)
+            self.assertEqual(len(open(f, 'rb').read()), len(code))
             self.assertGreaterEqual(gen.QML_AT, SCALER_AT + 84)
 
     @unittest.skipUnless(firmware_ready(), 'extracted 808 firmware not present')
@@ -313,13 +362,121 @@ class QmlScalePatches(unittest.TestCase):
         tramp = h['codebase'] + 0x12170
         self.assertNotIn(tramp, {exps[o - 1] & ~1 for o in used})
 
-    def test_widget_px_off_by_default(self):
-        # H-808-res-widgetpx doubled the home-screen widget slots (the home screen passes Avkon sizes as px): off
-        self.assertFalse(gen.WIDGET_PX)
+    def test_page_dots_scaled(self):
+        # bug 2026-11-29 (owner: "those three dots not scaling"): CXnBackgroundManager places the home screen's page
+        # dots in a rect of hard-coded px (x = w/2 - 70, y = toolbar - 15, 140 x 15; one skin image stretched into
+        # it): its sequence goes through xndots, which stores the same rect x K, and continues after the stores
+        old, new, what = self.patches()[gen.XN_DLL][0x2a61a]
+        self.assertEqual(old, bytes.fromhex('4638491b0490'), 'subs r0,#70; subs r1,r1,r5; str r0,[sp,#0x10]')
+        self.assertEqual(thumb_bl_target(0x2a61a, new[:4]), 0x12170)
+        b = struct.unpack_from('<H', new, 4)[0]
+        self.assertEqual(b & 0xf800, 0xe000)
+        self.assertEqual(0x2a61e + 4 + ((b & 0x7ff) << 1), 0x2a62c, 'continues past the original stores')
+        src = open(os.path.join(ROOT, 'tools', 'res808', 'qmlscale.s')).read()
+        dots = src[src.index('xndots:'):src.index('@ ---- inputlib.dll')]
+        for v in ('70 * NUM', '15 * NUM', '140 * NUM', '#8 + 0x10', '#8 + 0x14', '#8 + 0x4c', '#8 + 0x50'):
+            self.assertIn(v, dots)
         import device
         for name in OVERLAYS:
-            paths = {r['path'] for r in device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])}
-            self.assertNotIn(gen.XN_DLL, paths)
+            paths = {r.get('path') for r in device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])}
+            self.assertIn(gen.XN_DLL, paths)
+
+
+
+# ---- H-808-res-xnlayout (gen.py xuikon_*): the home-screen widgets' compiled Xuikon layouts, px values x K
+def xn_layout(strings, records):
+    """a minimal compiled layout: header bytes, the string table, then property records (name, type, value)"""
+    out = bytearray(b'7\0\0\x10' + bytes(12))
+    out += struct.pack('<H', len(strings))
+    for s in strings:
+        b = s.encode('latin-1')
+        out += struct.pack('<H', len(b)) + bytes([((2 * len(b) + 1) << 1) & 0xff]) + b
+    for name, typ, val in records:
+        out += struct.pack('<HBIB', strings.index(name), 3, 1, typ)
+        out += struct.pack('<d', val) if typ < 0x13 or typ == 0x1c else struct.pack('<H', val)
+        out += b'\0\0'
+    return bytes(out)
+
+
+class XuikonLayouts(unittest.TestCase):
+    S = ['xmluiml', 'width', 'height', 'font-size', 'z-index', 'padding-left', 'left', 'max-line-amount']
+
+    def values(self, d):
+        s, end = gen.xuikon_strings(d)
+        out = []
+        for i in range(end, len(d) - 8):
+            if d[i + 2:i + 7] == b'\x03\x01\x00\x00\x00' and d[i + 7] < 0x13:
+                out.append((s[struct.unpack_from('<H', d, i)[0]], d[i + 7], struct.unpack_from('<d', d, i + 8)[0]))
+        return out
+
+    def test_string_table(self):
+        d = xn_layout(self.S, [])
+        s, end = gen.xuikon_strings(d)
+        self.assertEqual(s, self.S)
+        self.assertEqual(end, len(d))
+
+    def test_px_lengths_scaled(self):
+        d = xn_layout(self.S, [('width', 5, 41), ('font-size', 5, 16), ('padding-left', 5, 6), ('left', 5, 200)])
+        for num, shift, k in ((3, 0, 3), (3, 1, 1.5)):
+            new, n = gen.xuikon_scale(d, num, shift)
+            self.assertEqual(n, 4)
+            self.assertEqual([v for _, _, v in self.values(new)], [41 * k, 16 * k, 6 * k, 200 * k])
+
+    def test_other_units_and_properties_kept(self):
+        # percentages (2) and plain numbers (1) are relative or not lengths; z-index / max-line-amount are not
+        # lengths even in px; 'u' units (0x1c) already follow Avkon's scaled layout
+        d = xn_layout(self.S, [('height', 2, 100), ('left', 1, 0), ('z-index', 5, 3), ('max-line-amount', 5, 2),
+                               ('font-size', 0x1c, 4)])
+        new, n = gen.xuikon_scale(d, 3, 0)
+        self.assertEqual(n, 0)
+        self.assertEqual(new, d)
+
+    def test_slots_not_scaled_twice(self):
+        # bug 2026-11-29 (H-808-res-widgetpx): scaling every px Xuikon converts also scaled the slot sizes the home
+        # screen writes at run time from Avkon's (already scaled) layout: one oversized clock box. Only the layout
+        # files are scaled now; the code-level patch stays off
+        self.assertFalse(hasattr(gen, 'WIDGET_PX'))
+        self.assertFalse([p for p in gen.qml_code_patches(FAKE)[gen.XN_DLL] if p[0] in (0x126a8, 0x127e0)],
+                         'no x K at the px unit conversions')
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import device
+        for name in OVERLAYS:
+            repl = device.get(device.load('nokia-808-' + name), 'rom.rofs_replace', [])
+            tree = [r for r in repl if r.get('hack') == 'H-808-res-xnlayout']
+            self.assertEqual(tree, [{'built_tree': gen.XN_LAYOUT_BUILT, 'hack': 'H-808-res-xnlayout'}],
+                             'one built_tree entry, not one per file')
+
+    @unittest.skipUnless(firmware_ready(), 'extracted 808 firmware not present')
+    def test_firmware_layouts(self):
+        # every widget layout of the firmware parses; scaling changes only px doubles of length properties
+        import device
+        ps = device.paths(device.load('nokia-808-rm807'))
+        lay = gen.xuikon_layouts(ps)
+        self.assertGreaterEqual(len(lay), 100)
+        total = 0
+        for _, path, data in lay:
+            new, n = gen.xuikon_scale(data, 3, 0)
+            total += n
+            self.assertEqual(len(new), len(data), path)
+            diff = [i for i in range(len(data)) if data[i] != new[i]]
+            self.assertLessEqual(len(diff), 8 * n, path)
+        self.assertGreater(total, 1000)
+
+    @unittest.skipUnless(firmware_ready(), 'extracted 808 firmware not present')
+    def test_built_tree_expands_to_rofs_files(self):
+        # device.py: a built_tree entry becomes one entry per file, at the path and image the ROFS has it
+        import device
+        prof = device.load('nokia-808-res30')
+        ps = device.paths(prof)
+        if not os.path.isdir(os.path.join(ps['dir'], gen.XN_LAYOUT_BUILT)):
+            self.skipTest('layouts not generated')
+        rofs = [r for r in ps['rofs'] if os.path.exists(r)]
+        ents = [e for e in device.rofs_replace_entries(prof, ps, rofs) if e.get('hack') == 'H-808-res-xnlayout']
+        self.assertGreaterEqual(len(ents), 118)
+        self.assertEqual({e['image'] for e in ents}, {1, 2})
+        for e in ents:
+            self.assertTrue(gen.XN_LAYOUT_RE.match(e['path']), e['path'])
+            self.assertEqual(e['built'].lower(), (gen.XN_LAYOUT_BUILT + '/' + e['path']).lower())
 
 
 if __name__ == '__main__':

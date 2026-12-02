@@ -65,12 +65,18 @@ grep -aq "host GL backend: $([ $GL = soft ] && echo off || echo on)" "$SD/serial
 fi
 
 if [ $KEEP = 1 ]; then echo "session kept: $S"; exit $fail; fi
-# Switch off: hold Power for the power menu, its first item is "Switch off!"
+# Switch off: Power for the power menu, its first item is "Switch off!" (or Power held: switch_off = "hold")
 why=$(skip_reason switch-off)
 if [ -n "$why" ]; then echo "  skip  Switch off: $why"; $S stop >/dev/null 2>&1; echo "== $([ $fail = 0 ] && echo PASS || echo FAIL)"; exit $fail; fi
 $S key end >/dev/null 2>&1; sleep 1
-$S key power:0.3 >/dev/null 2>&1; sleep 2
-$S key ok >/dev/null 2>&1
+# [status] switch_off = "hold": the phone switches off on Power held (the 808: SysAp's long press, ~1.5 s; its touch
+# power menu has no OK key and "Switch off" is not the first item) [V 2026-11-30]
+if [ "$(python3 tools/device.py get "$DEV" status.switch_off 2>/dev/null)" = hold ]; then
+  $S key power:3 >/dev/null 2>&1
+else
+  $S key power:0.3 >/dev/null 2>&1; sleep 2
+  $S key ok >/dev/null 2>&1
+fi
 # the session stays, its power off (QEMU stopped in its shutdown state; sydb power, docs/sydb.md "Power")
 for i in $(seq 20); do sleep 1; [ "$($S power 2>/dev/null)" = off ] && break; done
 if [ "$($S power 2>/dev/null)" = off ]; then ok "Switch off: power off"; else bad "Switch off: power still on"; fi

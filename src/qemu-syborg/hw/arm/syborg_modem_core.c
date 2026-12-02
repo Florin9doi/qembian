@@ -270,10 +270,13 @@ static bool modem_subscribed(ModemChannel *c, uint8_t res, uint8_t id)
     return false;
 }
 
+static uint8_t mtc_effective(SyborgModemState *s);
+
 static void modem_mtc_state_ind(SyborgModemState *s, uint32_t ch)
 {
-    static const uint8_t normal_start[2] = { 0x01, 0x03 };     /* MTC_STATE_INFO_IND: NORMAL, START */
-    modem_reply(s, ch, RES_MTC, 0x00, 0xc0, normal_start, 2);
+    /* MTC_STATE_INFO_IND: NORMAL, START (RF_INACTIVE when the host's radio is off: H-modemstate) */
+    const uint8_t d[2] = { mtc_effective(s), 0x03 };
+    modem_reply(s, ch, RES_MTC, 0x00, 0xc0, d, 2);
 }
 
 /* [modem].indications (modem.ind = "RRMMDATA[@CH][>RRMM],..."): each sent once on a channel that subscribed
@@ -327,10 +330,101 @@ static void modem_profile_inds(SyborgModemState *s, uint32_t ch, int after_req)
 /* ---- the virtual SIM (board config sim.*, profile/instance [sim]; docs/research/n8-sim-present-mock.md):
  * sim.present=1 turns the no-SIM answers into an inserted, ready SIM without PIN on a registered home network.
  * Values: sim.imsi (15 digits), sim.mcc / sim.mnc, sim.rat (1 GSM, 2 UMTS), sim.lac, sim.ci. Absent: every
- * no-SIM answer below stays as it was. */
+ * no-SIM answer below stays as it was.
+ * A host modemstate (hook radio_state, docs/hostbridge/modemstate.md, H-modemstate) overrides sim.present: absent,
+ * ready, or PIN/PUK-locked (PIN1 enabled; the TSY's UICC_PIN_REQ verify/unblock answered against the host's codes). */
+static bool host_radio(SyborgModemState *s, SybModemRadio *r)
+{
+    r->sim = r->airplane = -1;
+    r->pin[0] = r->puk[0] = 0;
+    return s->host->radio_state && s->host->radio_state(s->host_ctx, r);
+}
+
+static int sim_state(SyborgModemState *s)
+{
+    SybModemRadio r;
+    if (host_radio(s, &r) && r.sim >= SYB_SIM_ABSENT && r.sim <= SYB_SIM_PUK) {
+        return r.sim;
+    }
+    return modem_config_int(s, "sim.present", 0) != 0 ? SYB_SIM_READY : SYB_SIM_ABSENT;
+}
+
 static bool sim_present(SyborgModemState *s)
 {
-    return modem_config_int(s, "sim.present", 0) != 0;
+    return sim_state(s) != SYB_SIM_ABSENT;
+}
+
+/* PIN1 asked for and not given yet (PIN or PUK state, not verified since reset) */
+static bool sim_locked(SyborgModemState *s)
+{
+    int st = sim_state(s);
+    return (st == SYB_SIM_PIN || st == SYB_SIM_PUK) && !s->pin_ok;
+}
+
+/* the MTC state the core reports: what the phone last asked for (15 01); before that, the host's radio (airplane ->
+   RF_INACTIVE 0A, else NORMAL 01) when it says, else NORMAL (the reset value) */
+static uint8_t mtc_effective(SyborgModemState *s)
+{
+    SybModemRadio r;
+    if (!s->mtc_asked && host_radio(s, &r) && r.airplane >= 0) {
+        return r.airplane ? 0x0a : 0x01;
+    }
+    return s->mtc_state;
+}
+
+static bool str_is(const char *a, const char *b)
+{
+    size_t n = strlen(b);
+    return strlen(a) == n && !strncmp(a, b, n);
+}
+
+bool sybmodem_radio_parse(const char *text, size_t len, SybModemRadio *out)
+{
+    bool any = false;
+    out->sim = out->airplane = -1;
+    out->pin[0] = out->puk[0] = 0;
+    for (size_t i = 0; i < len;) {
+        size_t e = i;
+        while (e < len && text[e] != '\n' && text[e] != ';') {
+            e++;
+        }
+        char line[48];
+        size_t n = 0;
+        for (size_t k = i; k < e && n + 1 < sizeof(line); k++) {
+            if (text[k] != ' ' && text[k] != '\t' && text[k] != '\r') {
+                line[n++] = text[k];
+            }
+        }
+        line[n] = 0;
+        i = e + 1;
+        char *v = strchr(line, '=');
+        if (line[0] == '#' || !v) {
+            continue;
+        }
+        *v++ = 0;
+        if (str_is(line, "sim")) {
+            static const char *const names[] = { "absent", "ready", "pin", "puk" };
+            for (int k = 0; k < 4; k++) {
+                if (str_is(v, names[k])) {
+                    out->sim = k;
+                }
+            }
+            if (str_is(v, "present")) {
+                out->sim = SYB_SIM_READY;
+            }
+            any |= out->sim >= 0;
+        } else if (str_is(line, "airplane")) {
+            if (str_is(v, "1") || str_is(v, "on")) {
+                out->airplane = 1;
+            } else if (str_is(v, "0") || str_is(v, "off")) {
+                out->airplane = 0;
+            }
+            any |= out->airplane >= 0;
+        } else if ((str_is(line, "pin") || str_is(line, "puk")) && strlen(v) < sizeof(out->pin)) {
+            strcpy(line[1] == 'i' ? out->pin : out->puk, v);
+        }
+    }
+    return any;
 }
 
 /* 3GPP PLMN BCD (MCC 001, MNC 01 -> 00 F1 10) */
@@ -952,6 +1046,86 @@ static void uicc_resp(SyborgModemState *s, uint32_t ch, uint8_t tid, uint8_t rid
     modem_reply(s, ch, 0x8c, tid, rid, d, 6 + sbs_len);
 }
 
+/* a UICC indication (CARD_IND 05, PIN_IND 0B: {service, key/0, 0, status/type, 0, 0}) to channel ch (0 = none) and to
+   every other channel that subscribed to it */
+static void uicc_ind(SyborgModemState *s, uint32_t ch, uint8_t id, const uint8_t d[6], const char *what)
+{
+    for (unsigned p = 0; p < MODEM_PORTS; p++) {
+        for (unsigned n = 0; n < MODEM_CHANNELS; n++) {
+            uint32_t key = s->chan_key[p][n];
+            if (key && (key == ch || modem_subscribed(modem_chan(s, key), 0x8c, id))) {
+                modem_reply(s, key, 0x8c, 0x00, id, d, 6);
+                modem_log(s, key, "ch %u SIM: UICC %s indication", CH_NUM(key), what);
+            }
+        }
+    }
+}
+
+/* UICC_PIN_REQ 11 verify / 12 unblock with a host PIN- or PUK-locked card (H-modemstate). Request sub-blocks from
+ * [16] [V layout: nokiatsy README "UICC_PIN_REQ"]: 08 {key, role 02 = the code / 01 = the new PIN, len, digits}, 0A
+ * {key, len, PUK}; read with 16-bit (00 id, len16) or 8-bit (id, len) headers [I which one]. Right code: 0A {svc, 00
+ * OK} and PIN_IND 0B {84 verified}; wrong: 0A {svc, 01} + sub-block 0020 with the card's status word (63 Cx = x tries
+ * left, 69 83 blocked) [V the TSY's error table, I the sub-block bytes before SW1]; the last try blocks PIN1 (PIN_IND
+ * 82: the phone asks for the PUK). */
+static void uicc_pin_verify(SyborgModemState *s, uint32_t ch, uint8_t tid, uint8_t svc, const uint8_t *m, uint32_t len)
+{
+    SybModemRadio r;
+    host_radio(s, &r);
+    char code[9] = "", newpin[9] = "", puk[9] = "";
+    for (uint32_t o = 16; o + 2 <= len;) {
+        bool wide = m[o] == 0x00;
+        uint32_t sid = wide ? (o + 4 <= len ? m[o + 1] : 0) : m[o];
+        uint32_t sl = wide ? (o + 4 <= len ? (uint32_t)(m[o + 2] << 8 | m[o + 3]) : 0) : m[o + 1];
+        uint32_t b = o + (wide ? 4 : 2);
+        if (sl < (wide ? 4u : 2u) || o + sl > len) {
+            break;
+        }
+        uint32_t end = o + sl;
+        if (sid == 0x08 && b + 3 <= end) {
+            uint32_t n = m[b + 2] < 8 ? m[b + 2] : 8;
+            char *dst = m[b + 1] == 0x01 ? newpin : code;
+            for (uint32_t k = 0; k < n && b + 3 + k < end; k++) {
+                dst[k] = (char)m[b + 3 + k];
+                dst[k + 1] = 0;
+            }
+        } else if (sid == 0x0a && b + 2 <= end) {
+            uint32_t n = m[b + 1] < 8 ? m[b + 1] : 8;
+            for (uint32_t k = 0; k < n && b + 2 + k < end; k++) {
+                puk[k] = (char)m[b + 2 + k];
+                puk[k + 1] = 0;
+            }
+        }
+        o = end;
+    }
+    const char *want = svc == 0x11 ? (r.pin[0] ? r.pin : "1234") : (r.puk[0] ? r.puk : "12345678");
+    const char *got = svc == 0x11 ? code : puk;
+    bool blocked = (r.sim == SYB_SIM_PUK || !s->pin_tries) && !s->pin_ok;
+    bool ok = (svc == 0x12 || !blocked) && strlen(got) == strlen(want) && !strncmp(got, want, strlen(want));
+    modem_log(s, ch, "ch %u SIM: UICC PIN %s %s", CH_NUM(ch), svc == 0x11 ? "verify" : "unblock", ok ? "ok" : "wrong");
+    if (ok) {
+        static const uint8_t verified[6] = { 0x84, 0x01, 0x00, 0x40, 0x00, 0x00 };
+        s->pin_ok = true;
+        s->pin_tries = 3;
+        uicc_resp(s, ch, tid, 0x0a, svc, 0x00, 0x00, NULL, 0, 0);
+        uicc_ind(s, ch, 0x0b, verified, "PIN verified");
+        return;
+    }
+    if (svc == 0x11 && !blocked && s->pin_tries) {
+        s->pin_tries--;
+    }
+    bool now_blocked = svc == 0x11 && (blocked || !s->pin_tries);
+    uint8_t sb[8] = { 0x00, 0x20, 0x00, 0x08, 0x00, 0x00, 0x63, (uint8_t)(0xc0 | (svc == 0x11 ? s->pin_tries : 9)) };
+    if (now_blocked) {
+        sb[6] = 0x69;
+        sb[7] = 0x83;
+    }
+    uicc_resp(s, ch, tid, 0x0a, svc, 0x01, 0x00, sb, 8, 1);
+    if (now_blocked && !blocked) {
+        static const uint8_t pin_blocked[6] = { 0x82, 0x01, 0x00, 0x40, 0x00, 0x00 };
+        uicc_ind(s, ch, 0x0b, pin_blocked, "PIN blocked");
+    }
+}
+
 static bool uicc_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, uint32_t len, uint8_t tid, uint8_t id)
 {
     uint8_t svc = len > 10 ? m[10] : 0;
@@ -990,9 +1164,18 @@ static bool uicc_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, uin
     case 0x09: {                    /* PIN: PIN_INFO (17) -> status 00 OK, PIN_INFO sb {41 PIN disabled, 3 PIN / 10 PUK
                                        tries}; the 701's nokiatsy maps a status byte of 41 to an error (0x80f7ea40)
                                        and reads 3E/40/41 as the PIN state (0x80f6c352); others OK */
-        const uint8_t sb[8] = { 0x00, 0x0c, 0x00, 0x08, 0x41, 0x03, 0x0a, 0x00 };
+        uint8_t sb[8] = { 0x00, 0x0c, 0x00, 0x08, 0x41, 0x03, 0x0a, 0x00 };
+        int st = sim_state(s);
+        if (st == SYB_SIM_PIN || st == SYB_SIM_PUK) {
+            /* host modemstate pin/puk: PIN1 enabled (40), the tries left (0 = blocked: PUK) [V layout: nokiatsy
+               0x80f4029c reads [sb+4] 40/41, [sb+5] PIN, [sb+6] PUK attempts] */
+            sb[4] = 0x40;
+            sb[5] = st == SYB_SIM_PUK && !s->pin_ok ? 0 : s->pin_tries;
+        }
         if (svc == 0x17) {
             uicc_resp(s, ch, tid, 0x0a, svc, 0x00, 0x00, sb, 8, 1);
+        } else if ((svc == 0x11 || svc == 0x12) && (st == SYB_SIM_PIN || st == SYB_SIM_PUK)) {
+            uicc_pin_verify(s, ch, tid, svc, m, len);
         } else {
             uicc_resp(s, ch, tid, 0x0a, svc, 0x00, 0x00, NULL, 0, 0);
         }
@@ -1079,6 +1262,22 @@ static void sim_inds(SyborgModemState *s, uint32_t ch, int after_req)
         modem_reply(s, ch, 0x8c, 0x00, 0x05, d, 6);
         modem_log(s, ch, "ch %u SIM: UICC card ready indication", CH_NUM(ch));
     }
+    if (after_req == (0x8c << 8 | 0x03)) {
+        s->sim_told = (int8_t)sim_state(s);
+        if (sim_locked(s) && !(c->ind_sent & (1u << 29))) {
+            /* host modemstate pin/puk: PIN_IND 0B {81 required / 82 blocked, key PIN1} after the card status, to the
+               asking channel [I: what a real card sends at power-up; V: nokiatsy raises EPin1Required / EPuk1Required
+               on it (README "20095 NotifySecurityEvent")] */
+            uint8_t d[6] = { 0x81, 0x01, 0x00, 0x40, 0x00, 0x00 };
+            SybModemRadio r;
+            if ((host_radio(s, &r) && r.sim == SYB_SIM_PUK) || !s->pin_tries) {
+                d[0] = 0x82;
+            }
+            c->ind_sent |= 1u << 29;
+            modem_reply(s, ch, 0x8c, 0x00, 0x0b, d, 6);
+            modem_log(s, ch, "ch %u SIM: UICC PIN %s indication", CH_NUM(ch), d[0] == 0x81 ? "required" : "blocked");
+        }
+    }
     if (!sim_present(s) || after_req != (0xc8 << 8 | 0x00)) {   /* to the asking channel, subscribed or not:
                                        the N8 TSY does not subscribe to C8 01 but handles it */
         return;
@@ -1087,6 +1286,46 @@ static void sim_inds(SyborgModemState *s, uint32_t ch, int after_req)
     c->ind_sent |= 1u << 31;
     modem_reply(s, ch, 0xc8, 0x00, 0x01, d, net_reg_payload(s, d, false));
     modem_log(s, ch, "ch %u SIM: registration indication", CH_NUM(ch));
+}
+
+/* the host's modemstate changed (H-modemstate): tell the phone what differs from what it was told. SIM taken out ->
+ * CARD_IND 05 {C8} (sastartupservice 0x80f320fa: C1/C8 = SIM removed -> its SIM-removed events; nokiatsy: C8 clears
+ * the PIN cache) [V readers, I that a real card sends C8 here]; put in -> 05 {C4 ready}; PIN given on the host side
+ * (unlocked there) -> PIN_IND 0B {84 verified}. Before the phone asked for the card (sim_told -1) nothing is sent:
+ * its start-up requests get the new state. The radio (airplane) has no indication: SAServer does not subscribe to
+ * MTC 15 C0 [V ch 35 subscriptions], the next 15 02 / 15 16 answer carries it. */
+void sybmodem_radio_changed(SyborgModemState *s)
+{
+    int st = sim_state(s);
+    if (s->sim_told < 0) {
+        return;
+    }
+    SybModemRadio r;
+    host_radio(s, &r);
+    for (unsigned n = 0; n < MODEM_CHANNELS; n++) {
+        if (s->chan_key[0][n]) {    /* the log goes out with any open channel */
+            modem_log(s, s->chan_key[0][n], "host modemstate: sim %d airplane %d (the phone was told sim %d)", st,
+                      r.airplane, s->sim_told);
+            break;
+        }
+    }
+    if (st == s->sim_told) {
+        return;
+    }
+    int was = s->sim_told;
+    s->sim_told = (int8_t)st;
+    if (st == SYB_SIM_ABSENT) {
+        static const uint8_t removed[6] = { 0xc8, 0x00, 0x00, 0x00, 0x02, 0x00 };
+        s->pin_ok = false;
+        uicc_ind(s, 0, 0x05, removed, "card removed");
+    } else if (was == SYB_SIM_ABSENT) {
+        static const uint8_t ready[6] = { 0xc4, 0x00, 0x00, 0x00, 0x02, 0x00 };
+        uicc_ind(s, 0, 0x05, ready, "card ready");
+    } else if (st == SYB_SIM_READY && (was == SYB_SIM_PIN || was == SYB_SIM_PUK) && !s->pin_ok) {
+        static const uint8_t verified[6] = { 0x84, 0x01, 0x00, 0x40, 0x00, 0x00 };
+        s->pin_ok = true;
+        uicc_ind(s, 0, 0x0b, verified, "PIN verified");
+    }
 }
 
 /* PN_AUDIO 0B 14 "set parameters" {01, device, 00 00 00, count, blocks 03 08 <param> <sub> <value16> 00 00}
@@ -1133,12 +1372,248 @@ static const ModemReply *modem_table(SyborgModemState *s, uint8_t res, uint8_t r
     return NULL;
 }
 
+/* ---- phone services: battery and charger (EM, resource 0x17), vibra (1C 9E haptics, 1C 67 SA vibra)
+ * Contract: docs/research/em-battery-808.md (EM) and docs/research/haptics-isi-808.md (haptics). */
+
+/* capacity % -> the EM bars of sub-block 16 {16 04 07 bars}: 1..7 (the 808's saemservice accepts 1..7 with max 7,
+ * 0 there means "unknown") [V]; 0..100 % in seven equal steps, 0 % still one bar (the phone warns at the low end) */
+int sybmodem_battery_bars(int capacity)
+{
+    if (capacity < 0) {
+        capacity = 0;
+    } else if (capacity > 100) {
+        capacity = 100;
+    }
+    return 1 + (capacity * 6 + 50) / 100;
+}
+
+/* sub-block 15 {15 04 status 00}: the BATTERY STATUS, not a charger state (bug 2026-11-29, src/recovered/emadaptation:
+ * saemservice maps 1 -> 0 ok, 2/4 -> 1 low ("Battery low" note), 3 -> 2 empty ("Recharge battery") for P&S
+ * KPSUidHWRMPowerState key 2 [V]). The old stopgap sent 2 whenever a charger was plugged, so the phone saw a low
+ * battery while charging. On the charger the battery is ok; unplugged, low at <= 15 %, empty at <= 5 % [I: the real
+ * phone's thresholds are the modem's own]. The charger itself is only sub-blocks 13 and 14. */
+uint8_t sybmodem_battery_status(const SybModemPower *p)
+{
+    if (p->charger > 0 || p->capacity > 15) {
+        return 1;
+    }
+    return p->capacity <= 5 ? 3 : 2;
+}
+
+/* sub-block 13 {13 04 state 00}: the charging status. saemservice maps 0/1 -> 2, 2 -> 1, 3 -> 3, 4 -> 4, 5 -> -1,
+ * 6 -> 5 [V], which are the HWRM charging status values (P&S KPSUidHWRMPowerState 0x10205041 key 3: 1 charging,
+ * 2 not charging, 3 almost complete, 4 complete, -1 error, 5 continued) [V: key 3 read 2 after the table's 13 {01}].
+ * Not connected is sub-block 14 below. */
+uint8_t sybmodem_charging_state(const SybModemPower *p)
+{
+    if (p->charger <= 0) {
+        return 1;
+    }
+    switch (p->status) {
+    case SYB_BAT_FULL:
+        return 4;
+    case SYB_BAT_NOT_CHARGING:
+    case SYB_BAT_DISCHARGING:
+        return 1;
+    default:
+        return 2;
+    }
+}
+
+/* the reply table's 4-byte sub-block `id` for EM request `req` (the value pool, hack H-em) -> true and out */
+static bool em_pool(SyborgModemState *s, uint8_t req, uint8_t id, uint8_t out[4])
+{
+    const ModemReply *t = modem_table(s, 0x17, req);
+    for (unsigned k = 2; t && k + 4 <= t->len && t->data[k + 1] >= 2; k += t->data[k + 1]) {
+        if (t->data[k] == id && t->data[k + 1] == 0x04) {
+            memcpy(out, t->data + k, 4);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* the host's power supply values, or false (no hook, or the host has none) */
+static bool em_host_power(SyborgModemState *s, SybModemPower *pw)
+{
+    return s->host->power_supply && s->host->power_supply(s->host_ctx, pw);
+}
+
+/* the host's value for sub-block sb (sb[0] = id, sb[2..3] hold the table's value; an unknown host value keeps it):
+ * 16 battery bars, 15 battery status, 13 charging status, 14 {01} = no charger (saemservice: 14's [2] 1, 5 or 7 -> charging
+ * status 0 "not connected" [V], names I) */
+static void em_host_value(const SybModemPower *pw, uint8_t *sb)
+{
+    switch (sb[0]) {
+    case 0x16:
+        if (pw->capacity >= 0) {
+            sb[2] = 0x07;
+            sb[3] = sybmodem_battery_bars(pw->capacity);
+        }
+        break;
+    case 0x15:
+        if (pw->capacity >= 0) {                /* battery status from the capacity (and ok on the charger) */
+            sb[2] = sybmodem_battery_status(pw);
+            sb[3] = 0x00;
+        }
+        break;
+    case 0x13:
+    case 0x14:
+        if (pw->charger >= 0) {
+            sb[2] = sb[0] == 0x13 ? sybmodem_charging_state(pw) : pw->charger ? 0x00 : 0x01;
+            sb[3] = 0x00;
+        }
+        break;
+    }
+}
+
+/* what the phone was last told for sub-blocks 13..16 (replies and indications) */
+static void em_told(SyborgModemState *s, const uint8_t *sb)
+{
+    if (sb[0] >= 0x13 && sb[0] <= 0x16) {
+        s->em_told[sb[0] - 0x13][0] = sb[2];
+        s->em_told[sb[0] - 0x13][1] = sb[3];
+    }
+}
+
+/* EM indication 17 21 (the 808's saemservice, the TSY and one more client subscribe to it) [V]: [10..11] u16 BE flags,
+ * bit 3 (0x0008) = sub-blocks 15 (battery status) and 16 (bars), bit 2 (0x0004) = 13 (charging status) and 14; [12..15] not
+ * read [V] (zero here, I); sub-blocks {id8 len8} searched from offset 16 [V]. Sent when any of them changes. */
+void sybmodem_power_changed(SyborgModemState *s)
+{
+    SybModemPower pw;
+    if (!em_host_power(s, &pw)) {
+        return;
+    }
+    uint8_t d[6 + 16] = { 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00 };
+    static const uint8_t ids[4] = { 0x13, 0x14, 0x15, 0x16 };
+    bool changed = false;
+    for (unsigned i = 0; i < 4; i++) {
+        uint8_t *sb = d + 6 + 4 * i;
+        if (!em_pool(s, ids[i] >= 0x15 ? 0x0a : 0x08, ids[i], sb)) {
+            /* no table line: 13 {01} not charging, 14 {00}, 15 {01} no charger, 16 {07 07} full */
+            sb[0] = ids[i];
+            sb[1] = 0x04;
+            sb[2] = ids[i] == 0x14 ? 0x00 : ids[i] == 0x16 ? 0x07 : 0x01;
+            sb[3] = ids[i] == 0x16 ? 0x07 : 0x00;
+        }
+        em_host_value(&pw, sb);
+        changed |= sb[2] != s->em_told[i][0] || sb[3] != s->em_told[i][1];
+    }
+    if (!changed) {
+        return;
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        em_told(s, d + 6 + 4 * i);
+    }
+    for (unsigned p = 0; p < MODEM_PORTS; p++) {
+        for (unsigned n = 0; n < MODEM_CHANNELS; n++) {
+            uint32_t key = s->chan_key[p][n];
+            if (key && modem_subscribed(modem_chan(s, key), 0x17, 0x21)) {
+                modem_reply(s, key, 0x17, 0x00, 0x21, d, sizeof(d));
+                modem_log(s, key, "ch %u EM indication: battery %u/7 bars, charger %u, charging %u/%u", CH_NUM(key),
+                          d[21], d[16], d[8], d[12]);
+            }
+        }
+    }
+}
+
+static uint32_t modem_le32(const uint8_t *p)
+{
+    return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* VibeTonz duration/magnitude fields (little-endian s32): duration 0x7FFFFFFF (or any negative) = until stopped,
+ * magnitude 0..10000 */
+static void vibra_fields(SybModemVibra *v, const uint8_t *dur, const uint8_t *mag)
+{
+    int32_t ms = (int32_t)modem_le32(dur), m = (int32_t)modem_le32(mag);
+    v->magnitude = m < 0 ? 0 : m > 10000 ? 10000 : (uint32_t)m;
+    v->ms = ms < 0 || ms == 0x7fffffff ? 0 : (uint32_t)ms;
+    v->on = v->magnitude > 0 && ms != 0;
+}
+
+/* 1C 9E (hapticsadaptation: packet length u16 BE at 0x14, the packet at 0x16, opcode u16 LE at its start; layouts
+ * docs/research/haptics-isi-808.md 2) and 1C 67 (savibraservice: {40, intensity, command}; command 3 = start from
+ * off, 1 = new intensity while running, 4 stop [V: src/recovered/savibraservice/README.md, corrected 2026-11-29];
+ * both 1 and 3 mean "on at this intensity" here; intensity = the HWRM intensity's low byte, -100..100 [I]) */
+int sybmodem_vibra_decode(const uint8_t *m, uint32_t len, SybModemVibra *v)
+{
+    if (len < 10 || m[3] != 0x1c) {
+        return 0;
+    }
+    memset(v, 0, sizeof(*v));
+    v->res = 0x1c;
+    v->id = m[9];
+    if (m[9] == 0x67) {
+        if (len < 13 || m[10] != 0x40) {
+            return 0;
+        }
+        v->op = m[12];
+        if (m[12] == 4) {
+            return 1;
+        }
+        if (m[12] != 1 && m[12] != 3) {
+            return 0;
+        }
+        int in = (int8_t)m[11];
+        in = in < 0 ? -in : in;
+        v->magnitude = (in > 100 ? 100 : in) * 100;
+        v->on = v->magnitude > 0;
+        return 1;
+    }
+    if (m[9] != 0x9e || len < 0x18) {
+        return 0;
+    }
+    /* a packet longer than the message (the guest's TX buffer holds MODEM_BUF bytes: the 808's first touch feedback
+       sends op 04 with ~3.9 KB of IVT data, cut off here) is decoded from what arrived; the opcode is enough for 04 */
+    uint32_t n = m[0x14] << 8 | m[0x15];
+    const uint8_t *p = m + 0x16;
+    n = MIN(n, len - 0x16);
+    if (n < 2) {
+        return 0;
+    }
+    v->op = p[0] | p[1] << 8;
+    switch (v->op) {
+    case 0x1c: case 0x1d:           /* (modify) mag-sweep: [6..9] duration ms, [10..13] magnitude */
+    case 0x1e: case 0x1f:           /* (modify) periodic: same two fields */
+        if (n < 14) {
+            return 0;
+        }
+        vibra_fields(v, p + 6, p + 10);
+        return 1;
+    case 0x04: case 0x05:           /* an IVT effect (the timeline is not parsed): a short full pulse [I] */
+        v->on = true;
+        v->magnitude = 10000;
+        v->ms = 30;
+        return 1;
+    case 0x07: case 0x08:           /* stop the effect / stop all [I] */
+        return 1;
+    }
+    return 0;
+}
+
+static void vibra_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, uint32_t len)
+{
+    SybModemVibra v;
+    if (!sybmodem_vibra_decode(m, len, &v)) {
+        return;
+    }
+    s->vibra_count++;
+    modem_log(s, ch, "vibra %s magnitude %u ms %u (1c %02x op %02x)", v.on ? "on" : "off", v.magnitude, v.ms,
+              v.id, v.op);
+    if (s->host->vibra) {
+        s->host->vibra(s->host_ctx, &v);
+    }
+}
+
 /* EM server (resource 0x17, em_srv.c): request {mask, 00} -> id + 1 {01 OK, nsb, one 4-byte sub-block per set mask
  * bit, in bit order}; mask 0 or an unknown bit -> {02, 00} [V] docs/research/n95-isi-encoders.md 5 (0xF01B99E2,
  * 0xF01B9996). Bit -> sub-block: 00 -> 00 01 02 03, 08 -> 13 14, 0A -> 15 16 17 18 25. The values come from the
  * table's line for the request (its sub-blocks are the pool, looked up by id; hack H-em: battery 7/7 bars, charger
- * not connected); a sub-block not in the pool is {id, 04, 00, 00} (25: FF FF). Without a table line the phone's EM
- * requests stay unanswered, as before. */
+ * not connected); a sub-block not in the pool is {id, 04, 00, 00} (25: FF FF). Host values (hook power_supply) replace
+ * sub-blocks 13..16 (docs/research/em-battery-808.md). Without a table line the phone's EM requests stay unanswered,
+ * as before. */
 static bool em_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, uint32_t len, uint8_t tid, uint8_t id)
 {
     static const uint8_t sb00[] = { 0x00, 0x01, 0x02, 0x03 }, sb08[] = { 0x13, 0x14 },
@@ -1162,6 +1637,8 @@ static bool em_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, uint3
         modem_reply(s, ch, 0x17, tid, t->resp, d, 2);
         return true;
     }
+    SybModemPower pw;
+    bool host = id != 0x00 && em_host_power(s, &pw);     /* battery/charger from the host (phone services #3) */
     unsigned o = 2;
     for (unsigned b = 0; b < nmap; b++) {
         if (!(mask & 1u << b)) {
@@ -1176,6 +1653,12 @@ static bool em_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, uint3
                 memcpy(sb, t->data + k, 4);
                 break;
             }
+        }
+        if (host) {
+            em_host_value(&pw, sb);
+        }
+        if (id != 0x00) {
+            em_told(s, sb);                 /* what the phone now knows (indications report changes from here) */
         }
         o += 4;
         d[1]++;
@@ -1239,7 +1722,8 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
         switch (id) {
         case 0x02: {                /* MTC_STATE_QUERY_REQ -> current and target state: NORMAL, or the state the
                                        phone last asked for (real N8 Belle, no SIM, after 01 {0A}: 65 {0A 0A}) */
-            const uint8_t d[4] = { s->mtc_state, s->mtc_state, 0x00, 0x00 };
+            const uint8_t st = mtc_effective(s);
+            const uint8_t d[4] = { st, st, 0x00, 0x00 };
             modem_reply(s, ch, res, tid, 0x65, d, 4);
             modem_mtc_state_ind(s, ch);
             return;
@@ -1247,6 +1731,11 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
         case 0x01:                  /* MTC_STATE_REQ {target, 0}: e.g. RF_INACTIVE = offline -> OK */
             if (len > 10) {
                 s->mtc_state = m[10];
+                s->mtc_asked = true;
+                if ((m[10] == 0x0a || m[10] == 0x01) && s->host->radio_request) {
+                    /* offline / online in Symbian -> the host's radio (ModemManager) follows, H-modemstate */
+                    s->host->radio_request(s->host_ctx, m[10] == 0x0a);
+                }
             }
             modem_reply(s, ch, res, tid, 0x64, z, 2);
             return;
@@ -1270,7 +1759,8 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
         case 0x16: {                /* MTC_RF_STATUS_QUERY -> 79 {x, rf}: rf = 1 in NORMAL (01), TEST (04), LOCAL (05),
                                        else 0 (0xF0176CAE); x a RAM value not identified, 00 [V rule, I x]
                                        docs/research/n95-isi-encoders.md 2 (was the table's {00 00}) */
-            const uint8_t d[2] = { 0x00, s->mtc_state == 0x01 || s->mtc_state == 0x04 || s->mtc_state == 0x05 };
+            const uint8_t st = mtc_effective(s);
+            const uint8_t d[2] = { 0x00, st == 0x01 || st == 0x04 || st == 0x05 };
             modem_reply(s, ch, res, tid, 0x79, d, 2);
             return;
         }
@@ -1334,6 +1824,13 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
         static const uint8_t d[6] = { 0x05, 0x16, 0x00, 0x00, 0x00, 0x00 };
         modem_reply(s, ch, res, tid, 0x12, d, 6);
         return;
+    } else if (res == 0x1c && (id == 0x9e || id == 0x67)) {
+        vibra_request(s, ch, m, len);       /* side effect; 1C 9E's reply comes from the table */
+        if (id == 0x67 && !modem_table(s, res, id)) {
+            static const uint8_t ok[2];     /* 1C 68 {status 00 = OK}: savibraservice reads [10] only [V] */
+            modem_reply(s, ch, res, tid, 0x68, ok, 2);
+            return;
+        }
     } else if (res == 0x1c && id == 0x2d) {
         modem_reply(s, ch, res, tid, 0x2e, z, 6);
         return;
@@ -1341,14 +1838,49 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
         modem_reply(s, ch, res, tid, 0x06, z, 2);
         return;
     }
-    if (res == 0x1b && id == 0x00) {          /* INFO_SERIAL_NUMBER_READ (IMEI), H-imei */
-        uint8_t d[22] = { 0x00, 0x01, 0x41, 0x14, 0x00, 0x0f,
+    if (res == 0x1b && id == 0x00) {          /* INFO_SERIAL_NUMBER_READ (IMEI), H-host-identity */
+        /* sb 41 {id, len 0x14, 00, string length incl. the NUL = 0x10, 15 digits, NUL}: the TSY copies [sb+3] - 1
+           characters (808 nokiatsy 0x80f3e74a, src/recovered/nokiatsy/src/siminfo.cpp) [V]. Until 2026-12-01
+           [sb+3] was 0x0f and *#06# showed 14 digits, the check digit cut off */
+        uint8_t d[22] = { 0x00, 0x01, 0x41, 0x14, 0x00, 0x10,
                           '4', '9', '0', '1', '5', '4', '2', '0', '3', '2', '3', '7', '5', '1', '8', 0x00 };
         char imei[16];
         if (modem_config(s, "modem.imei", imei, sizeof(imei)) == 15) {
             memcpy(d + 6, imei, 15);
         }
         modem_reply(s, ch, res, tid, 0x01, d, sizeof(d));
+        return;
+    }
+    if (res == 0x1b && (id == 0x23 || id == 0x17)) {
+        /* radio addresses, H-radio-addr: 1B 23 -> 24 WLAN MAC (wlanhwinit 0x80d25548: [10] status 0, MAC at [11..16])
+         * and 1B 17 -> 18 BD address (h4plushciv2_initialisor 0x80870602: [10] 0, [11] nsb, sub-block id 01 len 0C
+         * (8-bit id/len) at [12], address at sb+4..sb+9). Both store the address least significant byte first [V
+         * parsers: wlanhwinit logs [16]..[11] as "Mac Addr to use", TBTDevAddr[0] = sb+9]. Config modem.wlan_mac /
+         * modem.bt_addr "aa:bb:cc:dd:ee:ff" as Linux prints it (hosted: the host's wlan0 / hci0, HOST_WLAN_MAC /
+         * HOST_BT_ADDR); absent or malformed: a fixed locally administered fallback */
+        char v[24];
+        uint8_t a[6] = { 0x02, 0x51, 0x4d, 0x00, 0x00, id == 0x23 ? 0x01 : 0x02 };
+        if (modem_config(s, id == 0x23 ? "modem.wlan_mac" : "modem.bt_addr", v, sizeof(v)) == 17) {
+            uint8_t b[6];
+            int k;
+            for (k = 0; k < 6; k++) {
+                int hi = hex_nibble(v[k * 3]), lo = hex_nibble(v[k * 3 + 1]);
+                if (hi < 0 || lo < 0 || (k < 5 && v[k * 3 + 2] != ':')) {
+                    break;
+                }
+                b[k] = hi << 4 | lo;
+            }
+            if (k == 6) {
+                memcpy(a, b, 6);
+            }
+        }
+        if (id == 0x23) {
+            uint8_t d[8] = { 0x00, a[5], a[4], a[3], a[2], a[1], a[0], 0x00 };
+            modem_reply(s, ch, res, tid, 0x24, d, sizeof(d));
+        } else {
+            uint8_t d[14] = { 0x00, 0x01, 0x01, 0x0c, 0x06, 0x00, a[5], a[4], a[3], a[2], a[1], a[0], 0x00, 0x00 };
+            modem_reply(s, ch, res, tid, 0x18, d, sizeof(d));
+        }
         return;
     }
     if (res == 0x3a && len > 10) {            /* PN_LIGHT (SALightsService), H-light: echo, [0] = 0 OK */
@@ -1359,8 +1891,33 @@ static void modem_request(SyborgModemState *s, uint32_t ch, const uint8_t *m, ui
         modem_reply(s, ch, res, tid, id + 1, d, n);
         return;
     }
-    if (res == 0x1b && id == 0x29) {          /* PP read: echo the request's subblocks (values 0) */
-        modem_reply(s, ch, res, tid, 0x2a, m + 10, len - 10);
+    if (res == 0x1b && id == 0x29) {          /* PP read: echo the request's subblocks, values from [modem]
+                                               * product_profile ("modem.pp=IIII:VVVV,..."), others 0 */
+        uint8_t d[256];
+        uint32_t n = MIN(len - 10, sizeof(d));
+        memcpy(d, m + 10, n);
+        /* sub-block 0x74 {[4..5] length, [6..9] count, then count x (u16 id, u16 value)} big-endian: the 808's
+         * safeatureinfoservice 0x80f2f0ec reads id << 16 | value per entry (PP 0x108 -> feature 0x6d WLAN) [V] */
+        char c[128];
+        int cn = modem_config(s, "modem.pp", c, sizeof(c));
+        if (n >= 10 && d[2] == 0x74 && cn > 0) {
+            uint32_t cnt = (uint32_t)d[6] << 24 | d[7] << 16 | d[8] << 8 | d[9];
+            for (uint32_t i = 0; i < cnt && 10 + 4 * i + 4 <= n; i++) {
+                uint8_t *e = d + 10 + 4 * i;
+                for (int k = 0; k + 8 < cn + 1; k += 10) {
+                    int ok = c[k + 4] == ':';
+                    for (int j = 0; j < 4 && ok; j++) {
+                        ok = hex_nibble(c[k + j]) >= 0 && hex_nibble(c[k + 5 + j]) >= 0;
+                    }
+                    if (ok && (hex_nibble(c[k]) << 4 | hex_nibble(c[k + 1])) == e[0]
+                        && (hex_nibble(c[k + 2]) << 4 | hex_nibble(c[k + 3])) == e[1]) {
+                        e[2] = hex_nibble(c[k + 5]) << 4 | hex_nibble(c[k + 6]);
+                        e[3] = hex_nibble(c[k + 7]) << 4 | hex_nibble(c[k + 8]);
+                    }
+                }
+            }
+        }
+        modem_reply(s, ch, res, tid, 0x2a, d, n);
         return;
     }
     if (res == RES_SIM && (id == 0x1f || id == 0x1d || id == 0x29)) {
@@ -2324,6 +2881,10 @@ void sybmodem_reset(SyborgModemState *s)
     modem_timer_del(s, s->power_timer);
     s->power_what = 0;
     s->mtc_state = 0x01;
+    s->mtc_asked = false;
+    s->sim_told = -1;
+    s->pin_ok = false;
+    s->pin_tries = 3;
     for (int i = 0; i < MODEM_PORTS; i++) {
         s->port[i].hold = 0;
     }
@@ -2340,6 +2901,7 @@ void sybmodem_reset(SyborgModemState *s)
     s->gpds_attached = s->gpds_detached = 0;
     s->gpds_pdp_type = s->gpds_apn_len = 0;
     s->aud_src = s->aud_on = 0;
+    memset(s->em_told, 0, sizeof(s->em_told));
     sybccpu_reset(&s->ccpu);
 }
 

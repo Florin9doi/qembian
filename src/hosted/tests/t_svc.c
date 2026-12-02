@@ -1,3 +1,4 @@
+// htest-arch: arm (seccomp trap on ARM svc instructions)
 // t_svc: Symbian exec calls are `svc #n` (n = exec number, fast execs with bit 23) in EUSER stubs; on
 // arm64 Linux a 32-bit svc is a Linux syscall numbered by r7. The hosted kernel traps the ROM's svcs by
 // address with a seccomp filter (SIGSYS) and lets its own svcs through (docs/hosted-eka2/architecture.md).

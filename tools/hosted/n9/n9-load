@@ -1,0 +1,10 @@
+#!/bin/sh
+# n9-load NAME: insmod a module of the safe kernel with its dependencies (order from /lib/modules/manual/order.txt),
+# logging each step to the kernel log first (so the live log shows what was being loaded when the phone died)
+[ -n "$1" ] || { echo "usage: n9-load omapdrm|panel_dsi_cm|atmel_mxt_ts|pvrsrvkm_omap3630_sgx530_125"; exit 2; }
+grep "^$1 " /lib/modules/manual/order.txt | while read -r m k; do
+	grep -q "^$(echo ${k%.ko} | tr - _) " /proc/modules && continue
+	echo "n9-load: insmod $k (for $1)" > /dev/kmsg; sync
+	insmod /lib/modules/manual/$k $2 && echo "n9-load: $k ok" > /dev/kmsg || echo "n9-load: $k FAILED $?" > /dev/kmsg
+done
+dmesg | tail -20

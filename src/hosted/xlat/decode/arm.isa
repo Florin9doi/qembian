@@ -1,0 +1,1168 @@
+# arm.isa: the guest instruction set of the hosted-arm64 translator (plan.md 4, 5.8.5).
+#
+# ARMv5TE + ARMv6K user mode as the ARM1176 implements it, ARM and Thumb-1 with interworking, VFPv2.
+# tools/xlat/gen_decoder.py turns this file into the decoder tables (gen/), the op enum, the test enumerator
+# and the census coverage report. Nothing else may hold a decode table. Format: src/hosted/xlat/decode/README.md.
+#
+#   form NAME ISA OP           ISA: arm (32 bits), thumb (16), thumb32 (a BL/BLX pair or a 32-bit Thumb-2 word,
+#                              first halfword in bits 31:16). First matching form in file order wins.
+#     bits  TOKENS             MSB first: 0/1 literal, - don't care, {0101} should-be (ARM1176 ignores a
+#                              mismatch: flag SBO_IGNORED), name:N field. A field `cond` never matches 1111.
+#     when  C-EXPR             extra match condition on the fields (all `when` lines ANDed)
+#     set   key=EXPR; ...      xd_insn members (see xd.h); EXPR is C on the fields, addr, pc (addr+8 ARM, +4 Thumb)
+#     flags NAME; NAME=EXPR    XD_F_<NAME>, always or when EXPR is nonzero
+#     undef REASON [if EXPR]   decode to XD_OP_UNDEFINED with XD_UNDEF_<REASON> (always, or when EXPR holds)
+#     asm   TEMPLATE           llvm-style text used by the oracle test (tests/xlat_decode_test.py)
+#     sem   TEXT               one-line semantics / reference (ARM DDI 0100I section or ARM1176 TRM)
+#     example HEX ...          extra encodings for the test enumerator (catch-all forms random values rarely reach)
+#   foreach A/B in a1/b1 a2/b2 ... / end      textual expansion of {A} {B}; may nest
+#
+# Register fields hold 0..15; VFP register numbers are already combined (Sd = Vd:D, Dd = D:Vd).
+
+# ======================================================================================= ARM, cond = 1111
+form arm.blx_imm arm BLX_IMM
+  bits  1111 101 H:1 imm24:24
+  set   target=pc+xd_sext((imm24<<2)|(H<<1),26)
+  flags BRANCH; LINK; ISA_SWITCH
+  asm   blx {target}
+  sem   lr = addr+4; pc = target; enter Thumb (A4.1.9)
+
+form arm.pld_imm arm PLD
+  bits  1111 0101 U:1 101 Rn:4 {1111} imm12:12
+  set   mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=U; mem.pre=1; mem.offset=imm12; mem.size=1; mem.addr=xd_sel(Rn==15,xd_sel(U,pc+imm12,pc-imm12),0)
+  flags LITERAL=Rn==15
+  asm   pld {mem}
+  sem   preload hint, no architectural effect (A4.1.45)
+
+form arm.pld_reg arm PLD
+  bits  1111 0111 U:1 101 Rn:4 {1111} imm5:5 type:2 0 Rm:4
+  set   mem.base=Rn; mem.kind=XD_MEM_REG; mem.index=Rm; mem.add=U; mem.pre=1; mem.size=1; mem.ishift.type=xd_sh_type(type,imm5); mem.ishift.amount=xd_sh_amt(type,imm5)
+  asm   pld {mem}
+  sem   preload hint, no architectural effect (A4.1.45)
+
+form arm.cps arm CPS
+  bits  1111 0001 0000 imod:2 M:1 0 {0000000} A:1 I:1 F:1 0 mode:5
+  when  imod != 1 && !(imod == 0 && M == 0)
+  set   imm=(imod<<6)|(A<<2)|(I<<1)|F; imm2=xd_sel(M,mode,0xff)
+  flags USER_NOP; UNPREDICTABLE=(!M&&mode!=0)||(imod>=2&&(A|I|F)==0)||(imod<2&&(A|I|F)!=0)
+  asm   {cps}
+  sem   change processor state; no effect in User mode (A4.1.16)
+
+form arm.setend arm SETEND
+  bits  1111 0001 0000 0001 {000000} E:1 {0} 0000 {0000}
+  set   imm=E
+  asm   setend {endian}
+  sem   CPSR.E = E (A4.1.106)
+
+form arm.clrex arm CLREX
+  bits  1111 0101 0111 {1111} {1111} {0000} 0001 {1111}
+  sem   clear the local exclusive monitor (ARMv6K)
+  asm   clrex
+
+form arm.v7barrier arm UNDEFINED
+  bits  1111 0101 0111 ---- ---- ---- 01-- ----
+  undef ARMV7
+  sem   dsb/dmb/isb instructions are ARMv7 (ARMv6 uses CP15 c7)
+
+form arm.rfe arm UNDEFINED
+  bits  1111 100 P:1 U:1 0 W:1 1 Rn:4 ---- ---- ---- ----
+  undef PRIVILEGED
+  sem   rfe: UNPREDICTABLE in User mode; stopped
+
+form arm.srs arm UNDEFINED
+  bits  1111 100 P:1 U:1 1 W:1 0 ---- ---- ---- ---- ----
+  undef PRIVILEGED
+  sem   srs: UNPREDICTABLE in User mode; stopped
+
+form arm.neon_dp arm UNDEFINED
+  bits  1111 001 - ---- ---- ---- ---- ---- ----
+  undef NEON
+  sem   Advanced SIMD data processing
+
+form arm.neon_ls arm UNDEFINED
+  bits  1111 0100 ---0 ---- ---- ---- ---- ----
+  undef NEON
+  sem   Advanced SIMD element load/store
+
+form arm.v7_pli arm UNDEFINED
+  bits  1111 0100 -101 ---- ---- ---- ---- ----
+  undef ARMV7
+  sem   pli (ARMv7)
+
+form arm.cp2 arm UNDEFINED
+  bits  1111 11-- ---- ---- ---- ---- ---- ----
+  undef COPROC
+  sem   cdp2/mcr2/mrc2/ldc2/stc2/mcrr2: no such coprocessor on the guest
+
+form arm.uncond_other arm UNDEFINED
+  bits  1111 ---- ---- ---- ---- ---- ---- ----
+  undef UNALLOCATED
+  sem   unallocated unconditional space
+
+# ======================================================================================= ARM multiplies
+form arm.mul arm MUL
+  bits  cond:4 0000 000 S:1 Rd:4 {0000} Rs:4 1001 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs
+  flags S=S; UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   mul{s}{c} {rd}, {rm}, {rs}
+  sem   rd = rm * rs (low 32); S: N,Z (C unchanged on ARMv5+) (A4.1.40)
+
+form arm.mla arm MLA
+  bits  cond:4 0000 001 S:1 Rd:4 Ra:4 Rs:4 1001 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags S=S; UNPREDICTABLE=Rd==15||Rm==15||Rs==15||Ra==15
+  asm   mla{s}{c} {rd}, {rm}, {rs}, {ra}
+  sem   rd = rm * rs + ra (A4.1.34)
+
+form arm.umaal arm UMAAL
+  bits  cond:4 0000 0100 RdHi:4 RdLo:4 Rs:4 1001 Rm:4
+  set   rdhi=RdHi; rdlo=RdLo; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=RdHi==15||RdLo==15||Rm==15||Rs==15||RdHi==RdLo
+  asm   umaal{c} {rdlo}, {rdhi}, {rm}, {rs}
+  sem   rdhi:rdlo = rm * rs + rdlo + rdhi (unsigned) (A4.1.128)
+
+form arm.mls arm UNDEFINED
+  bits  cond:4 0000 0110 ---- ---- ---- 1001 ----
+  undef ARMV7
+  sem   mls (ARMv6T2/ARMv7)
+
+foreach OPC/OP in 00/UMULL 01/UMLAL 10/SMULL 11/SMLAL
+form arm.{OP} arm {OP}
+  bits  cond:4 0000 1 {OPC} S:1 RdHi:4 RdLo:4 Rs:4 1001 Rm:4
+  set   rdhi=RdHi; rdlo=RdLo; rm=Rm; rs=Rs
+  flags S=S; UNPREDICTABLE=RdHi==15||RdLo==15||Rm==15||Rs==15||RdHi==RdLo
+  asm   {op}{s}{c} {rdlo}, {rdhi}, {rm}, {rs}
+  sem   64-bit multiply (accumulate into) rdhi:rdlo (A4.1.87, A4.1.129)
+end
+
+# ======================================================================================= ARM sync
+form arm.swp arm SWP
+  bits  cond:4 0001 0 B:1 00 Rn:4 Rd:4 {0000} 1001 Rm:4
+  set   rd=Rd; rm=Rm; mem.base=Rn; mem.kind=XD_MEM_IMM; mem.pre=1; mem.add=1; mem.size=xd_sel(B,1,4)
+  flags MEM_READ; MEM_WRITE; UNPREDICTABLE=Rn==15||Rd==15||Rm==15||Rn==Rm||Rn==Rd
+  asm   swp{b}{c} {rd}, {rm}, {mem}
+  sem   tmp = mem[rn]; mem[rn] = rm; rd = tmp (B: byte, zero-extended) (A4.1.108)
+
+foreach OPC/OP/SZ in 000/STREX/4 010/STREXD/8 100/STREXB/1 110/STREXH/2
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 1 {OPC} Rn:4 Rd:4 {1111} 1001 Rt:4
+  set   rd=Rd; rm=Rt; rt2=xd_sel({SZ}==8,Rt+1,XD_REG_NONE); mem.base=Rn; mem.kind=XD_MEM_IMM; mem.pre=1; mem.add=1; mem.size={SZ}
+  flags MEM_WRITE; EXCLUSIVE; UNPREDICTABLE=Rn==15||Rd==15||Rt==15||Rd==Rn||Rd==Rt||({SZ}==8&&((Rt&1)||Rt==14))||({SZ}==8&&Rd==Rt+1)
+  asm   {op}{c} {rd}, {rm}{pair2}, {mem}
+  sem   if monitor valid for mem[rn]: store rm (STREXD: rm, rm+1), rd = 0; else rd = 1; monitor cleared (A4.1.103)
+end
+
+foreach OPC/OP/SZ in 001/LDREX/4 011/LDREXD/8 101/LDREXB/1 111/LDREXH/2
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 1 {OPC} Rn:4 Rd:4 {1111} 1001 {1111}
+  set   rd=Rd; rt2=xd_sel({SZ}==8,Rd+1,XD_REG_NONE); mem.base=Rn; mem.kind=XD_MEM_IMM; mem.pre=1; mem.add=1; mem.size={SZ}
+  flags MEM_READ; EXCLUSIVE; UNPREDICTABLE=Rn==15||Rd==15||({SZ}==8&&((Rd&1)||Rd==14))
+  asm   {op}{c} {rd}{pair}, {mem}
+  sem   rd = mem[rn] (zero-extended; LDREXD: rd, rd+1), mark monitor (address, size) (A4.1.27)
+end
+
+# ======================================================================================= ARM extra loads/stores
+foreach L/SH/OP/SZ/SG/RW in 0/01/STRH/2/0/WRITE 1/01/LDRH/2/0/READ 1/10/LDRSB/1/1/READ 1/11/LDRSH/2/1/READ 0/10/LDRD/8/0/READ 0/11/STRD/8/0/WRITE
+form arm.{OP}_t arm UNDEFINED
+  bits  cond:4 000 0 - - 1 {L} ---- ---- ---- 1 {SH} 1 ----
+  undef ARMV7
+  sem   unprivileged (T) form of {OP}: ARMv6T2/ARMv7 (UNPREDICTABLE on ARMv6)
+
+form arm.{OP}_imm arm {OP}
+  bits  cond:4 000 P:1 U:1 1 W:1 {L} Rn:4 Rd:4 ih:4 1 {SH} 1 il:4
+  set   rd=Rd; rt2=xd_sel({SZ}==8,Rd+1,XD_REG_NONE); mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=U; mem.pre=P; mem.wback=W||!P; mem.offset=(ih<<4)|il; mem.size={SZ}; mem.sign={SG}; mem.addr=xd_sel(Rn==15,xd_sel(U,pc+((ih<<4)|il),pc-((ih<<4)|il)),0)
+  flags MEM_{RW}; LITERAL=Rn==15&&P&&!W; UNPREDICTABLE=(Rd==15)||(Rn==15&&(W||!P))||((W||!P)&&(Rn==Rd||({SZ}==8&&Rn==Rd+1)))||({SZ}==8&&((Rd&1)||Rd==14))
+  asm   {op}{c} {rd}{pair}, {mem}
+  sem   {OP} with 8-bit immediate offset, pre/post-indexed (A5.3)
+
+form arm.{OP}_reg arm {OP}
+  bits  cond:4 000 P:1 U:1 0 W:1 {L} Rn:4 Rd:4 {0000} 1 {SH} 1 Rm:4
+  set   rd=Rd; rt2=xd_sel({SZ}==8,Rd+1,XD_REG_NONE); mem.base=Rn; mem.kind=XD_MEM_REG; mem.index=Rm; mem.add=U; mem.pre=P; mem.wback=W||!P; mem.size={SZ}; mem.sign={SG}; mem.ishift.type=XD_SH_LSL
+  flags MEM_{RW}; UNPREDICTABLE=(Rd==15)||(Rm==15)||(Rn==15&&(W||!P))||((W||!P)&&(Rn==Rd||({SZ}==8&&Rn==Rd+1)))||({SZ}==8&&((Rd&1)||Rd==14||Rm==Rd||Rm==Rd+1))
+  asm   {op}{c} {rd}{pair}, {mem}
+  sem   {OP} with register offset, pre/post-indexed (A5.3)
+end
+
+# ======================================================================================= ARM miscellaneous
+form arm.mrs arm MRS
+  bits  cond:4 00010 R:1 00 {1111} Rd:4 {0000} 0000 {0000}
+  set   rd=Rd; imm=R
+  flags UNPREDICTABLE=R||Rd==15
+  asm   mrs{c} {rd}, {psr}
+  sem   rd = CPSR (User mode: NZCVQ, GE, E and the mode bits read as the CPU has them) (A4.1.38)
+
+form arm.msr_reg arm MSR
+  bits  cond:4 00010 R:1 10 mask:4 {1111} {0000} 0000 Rm:4
+  set   rm=Rm; imm=mask; imm2=R
+  flags UNPREDICTABLE=R||Rm==15||mask==0
+  asm   msr{c} {msrmask}, {rm}
+  sem   CPSR fields (mask: 8 f, 4 s, 2 x, 1 c) = rm; User mode writes only NZCVQ (f), GE (s), E (x) (A4.1.39)
+
+form arm.bx arm BX
+  bits  cond:4 0001 0010 {1111} {1111} {1111} 0001 Rm:4
+  set   rm=Rm
+  flags BRANCH; INDIRECT; EXCHANGE; WRITES_PC; UNPREDICTABLE=Rm==15
+  asm   bx{c} {rm}
+  sem   pc = rm & ~1; T = rm & 1 (A4.1.10)
+
+form arm.bxj arm BXJ
+  bits  cond:4 0001 0010 {1111} {1111} {1111} 0010 Rm:4
+  set   rm=Rm
+  flags BRANCH; INDIRECT; EXCHANGE; WRITES_PC; UNPREDICTABLE=Rm==15
+  asm   bxj{c} {rm}
+  sem   as BX: Jazelle is disabled for user code (JE = 0, trivial implementation) [inferred] (A4.1.11)
+
+form arm.blx_reg arm BLX_REG
+  bits  cond:4 0001 0010 {1111} {1111} {1111} 0011 Rm:4
+  set   rm=Rm
+  flags BRANCH; INDIRECT; EXCHANGE; LINK; WRITES_PC; UNPREDICTABLE=Rm==15
+  asm   blx{c} {rm}
+  sem   lr = addr+4; pc = rm & ~1; T = rm & 1 (A4.1.9)
+
+form arm.clz arm CLZ
+  bits  cond:4 0001 0110 {1111} Rd:4 {1111} 0001 Rm:4
+  set   rd=Rd; rm=Rm
+  flags UNPREDICTABLE=Rd==15||Rm==15
+  asm   clz{c} {rd}, {rm}
+  sem   rd = count of leading zeros of rm (A4.1.13)
+
+foreach OPC/OP in 00/QADD 01/QSUB 10/QDADD 11/QDSUB
+form arm.{OP} arm {OP}
+  bits  cond:4 00010 {OPC} 0 Rn:4 Rd:4 {0000} 0101 Rm:4
+  set   rd=Rd; rm=Rm; rn=Rn
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rm==15||Rn==15
+  asm   {op}{c} {rd}, {rm}, {rn}
+  sem   saturating rd = rm +/- (rn or sat(2*rn)); Q set on saturation (A4.1.46..)
+end
+
+form arm.bkpt arm BKPT
+  bits  cond:4 0001 0010 i1:12 0111 i0:4
+  set   imm=(i1<<4)|i0
+  flags UNPREDICTABLE=cond!=14
+  asm   bkpt {imm}
+  sem   prefetch abort (debug event) (A4.1.7)
+
+form arm.smc arm UNDEFINED
+  bits  cond:4 0001 0110 ---- ---- ---- 0111 ----
+  undef PRIVILEGED
+  sem   smc: undefined in User mode (TrustZone)
+
+foreach OP/X/Y in SMLABB/0/0 SMLATB/1/0 SMLABT/0/1 SMLATT/1/1
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 0000 Rd:4 Ra:4 Rs:4 1 {Y} {X} 0 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rm==15||Rs==15||Ra==15
+  asm   {op}{c} {rd}, {rm}, {rs}, {ra}
+  sem   rd = half(rm,X) * half(rs,Y) + ra; Q on overflow of the add (A4.1.74)
+end
+
+foreach OP/Y in SMLAWB/0 SMLAWT/1
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 0010 Rd:4 Ra:4 Rs:4 1 {Y} 0 0 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rm==15||Rs==15||Ra==15
+  asm   {op}{c} {rd}, {rm}, {rs}, {ra}
+  sem   rd = (rm * half(rs,Y)) >> 16 + ra; Q on overflow (A4.1.80)
+end
+
+foreach OP/Y in SMULWB/0 SMULWT/1
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 0010 Rd:4 {0000} Rs:4 1 {Y} 1 0 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   {op}{c} {rd}, {rm}, {rs}
+  sem   rd = (rm * half(rs,Y)) >> 16 (A4.1.94)
+end
+
+foreach OP/X/Y in SMLALBB/0/0 SMLALTB/1/0 SMLALBT/0/1 SMLALTT/1/1
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 0100 RdHi:4 RdLo:4 Rs:4 1 {Y} {X} 0 Rm:4
+  set   rdhi=RdHi; rdlo=RdLo; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=RdHi==15||RdLo==15||Rm==15||Rs==15||RdHi==RdLo
+  asm   {op}{c} {rdlo}, {rdhi}, {rm}, {rs}
+  sem   rdhi:rdlo += half(rm,X) * half(rs,Y) (A4.1.77)
+end
+
+foreach OP/X/Y in SMULBB/0/0 SMULTB/1/0 SMULBT/0/1 SMULTT/1/1
+form arm.{OP} arm {OP}
+  bits  cond:4 0001 0110 Rd:4 {0000} Rs:4 1 {Y} {X} 0 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   {op}{c} {rd}, {rm}, {rs}
+  sem   rd = half(rm,X) * half(rs,Y) (A4.1.92)
+end
+
+form arm.misc_other arm UNDEFINED
+  bits  cond:4 00010 --0 ---- ---- ---- 0--- ----
+  undef UNALLOCATED
+  sem   unallocated miscellaneous instruction space
+
+form arm.hint arm HINT
+  bits  cond:4 0011 0010 0000 {1111} {0000} hint:8
+  set   imm=hint
+  asm   {hint}
+  sem   hint (0 nop, 1 yield, 2 wfe, 3 wfi, 4 sev); every hint is a no-op for user code [inferred]
+
+form arm.msr_imm arm MSR
+  bits  cond:4 0011 0 R:1 10 mask:4 {1111} rot:4 imm8:8
+  when  mask != 0 || R != 0
+  set   imm=mask; imm2=R; imm3=xd_ror(imm8,rot*2)
+  flags MSR_IMM; UNPREDICTABLE=R||mask==0
+  asm   msr{c} {msrmask}, {imm3}
+  sem   CPSR fields = immediate (imm3); User mode writes only NZCVQ, GE, E (A4.1.39)
+
+form arm.movwt arm UNDEFINED
+  bits  cond:4 0011 0-00 ---- ---- ---- ---- ----
+  undef ARMV7
+  sem   movw/movt (ARMv6T2/ARMv7)
+
+# ======================================================================================= ARM data processing
+foreach OPC/OP/KIND in 0000/AND/bin 0001/EOR/bin 0010/SUB/bin 0011/RSB/bin 0100/ADD/bin 0101/ADC/bin 0110/SBC/bin 0111/RSC/bin 1000/TST/cmp 1001/TEQ/cmp 1010/CMP/cmp 1011/CMN/cmp 1100/ORR/bin 1101/MOV/mov 1110/BIC/bin 1111/MVN/mov
+form arm.{OP}_shimm arm {OP}
+  bits  cond:4 000 {OPC} S:1 Rn:4 Rd:4 imm5:5 type:2 0 Rm:4
+  include dp_{KIND}
+  set   rm=Rm; shift.type=xd_sh_type(type,imm5); shift.amount=xd_sh_amt(type,imm5)
+  asm   {part} {rm}{sh}
+  sem   {OP} with an immediate-shifted register; S: shifter carry-out to C for logical ops (A5.1.4-A5.1.12)
+
+form arm.{OP}_shreg arm {OP}
+  bits  cond:4 000 {OPC} S:1 Rn:4 Rd:4 Rs:4 0 type:2 1 Rm:4
+  include dp_{KIND}
+  set   rm=Rm; shift.type=type+1; shift.rs=Rs
+  flags UNPREDICTABLE=Rd==15||Rn==15||Rm==15||Rs==15
+  asm   {part} {rm}{sh}
+  sem   {OP} with a register shifted by register (bottom byte of rs) (A5.1.5)
+
+form arm.{OP}_imm arm {OP}
+  bits  cond:4 001 {OPC} S:1 Rn:4 Rd:4 rot:4 imm8:8
+  include dp_{KIND}
+  set   imm=xd_ror(imm8,rot*2)
+  flags IMM_CARRY=rot!=0
+  asm   {part} {imm}
+  sem   {OP} with a rotated immediate; rot != 0 and S on a logical op: C = imm bit 31 (A5.1.3)
+end
+
+# the three operand kinds of data processing (used through `include`)
+part dp_bin
+  set   rd=Rd; rn=Rn
+  flags S=S; WRITES_PC=Rd==15; BRANCH=Rd==15; INDIRECT=Rd==15
+  undef PRIVILEGED if S&&Rd==15
+  asm   {op}{s}{c} {rd}, {rn},
+part dp_cmp
+  bits  cond:4 --- ---- 1 ---- {0000} ---- ---- ----
+  set   rn=Rn
+  flags S
+  asm   {op}{c} {rn},
+part dp_mov
+  bits  cond:4 --- ---- - {0000} ---- ---- ---- ----
+  set   rd=Rd
+  flags S=S; WRITES_PC=Rd==15; BRANCH=Rd==15; INDIRECT=Rd==15
+  undef PRIVILEGED if S&&Rd==15
+  asm   {op}{s}{c} {rd},
+
+# ======================================================================================= ARM media (ARMv6)
+foreach PO/PFX/GE in 001/S/1 010/Q/0 011/SH/0 101/U/1 110/UQ/0 111/UH/0
+foreach SO/SFX in 000/ADD16 001/ASX 010/SAX 011/SUB16 100/ADD8 111/SUB8
+form arm.{PFX}{SFX} arm {PFX}{SFX}
+  bits  cond:4 0110 0 {PO} Rn:4 Rd:4 {1111} {SO} 1 Rm:4
+  set   rd=Rd; rn=Rn; rm=Rm
+  flags SETS_GE={GE}; UNPREDICTABLE=Rd==15||Rn==15||Rm==15
+  asm   {op}{c} {rd}, {rn}, {rm}
+  sem   parallel add/subtract (A4.1 {PFX}{SFX}); S/U forms set GE
+end
+end
+
+form arm.pkhbt arm PKHBT
+  bits  cond:4 0110 1000 Rn:4 Rd:4 imm5:5 0 01 Rm:4
+  set   rd=Rd; rn=Rn; rm=Rm; shift.type=XD_SH_LSL; shift.amount=imm5
+  flags UNPREDICTABLE=Rd==15||Rn==15||Rm==15
+  asm   pkhbt{c} {rd}, {rn}, {rm}{sh}
+  sem   rd = (rm lsl imm)[31:16] : rn[15:0] (A4.1.41)
+
+form arm.pkhtb arm PKHTB
+  bits  cond:4 0110 1000 Rn:4 Rd:4 imm5:5 1 01 Rm:4
+  set   rd=Rd; rn=Rn; rm=Rm; shift.type=XD_SH_ASR; shift.amount=xd_sel(imm5==0,32,imm5)
+  flags UNPREDICTABLE=Rd==15||Rn==15||Rm==15
+  asm   pkhtb{c} {rd}, {rn}, {rm}{sh}
+  sem   rd = rn[31:16] : (rm asr imm)[15:0] (A4.1.42)
+
+form arm.ssat arm SSAT
+  bits  cond:4 0110 101 sat:5 Rd:4 imm5:5 sh:1 01 Rn:4
+  set   rd=Rd; rm=Rn; imm=sat+1; shift.type=xd_sel(sh,XD_SH_ASR,XD_SH_LSL); shift.amount=xd_sel(sh&&imm5==0,32,imm5)
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rn==15
+  asm   ssat{c} {rd}, {imm}, {rm}{sh}
+  sem   rd = signed saturate (rm shifted) to imm bits; Q on saturation (A4.1.97)
+
+form arm.usat arm USAT
+  bits  cond:4 0110 111 sat:5 Rd:4 imm5:5 sh:1 01 Rn:4
+  set   rd=Rd; rm=Rn; imm=sat; shift.type=xd_sel(sh,XD_SH_ASR,XD_SH_LSL); shift.amount=xd_sel(sh&&imm5==0,32,imm5)
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rn==15
+  asm   usat{c} {rd}, {imm}, {rm}{sh}
+  sem   rd = unsigned saturate (rm shifted) to imm bits; Q on saturation (A4.1.140)
+
+form arm.ssat16 arm SSAT16
+  bits  cond:4 0110 1010 sat:4 Rd:4 {1111} 0011 Rn:4
+  set   rd=Rd; rm=Rn; imm=sat+1
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rn==15
+  asm   ssat16{c} {rd}, {imm}, {rm}
+  sem   two signed halfword saturations (A4.1.98)
+
+form arm.usat16 arm USAT16
+  bits  cond:4 0110 1110 sat:4 Rd:4 {1111} 0011 Rn:4
+  set   rd=Rd; rm=Rn; imm=sat
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rn==15
+  asm   usat16{c} {rd}, {imm}, {rm}
+  sem   two unsigned halfword saturations (A4.1.141)
+
+foreach OPC/OPA/OPX in 000/SXTAB16/SXTB16 010/SXTAB/SXTB 011/SXTAH/SXTH 100/UXTAB16/UXTB16 110/UXTAB/UXTB 111/UXTAH/UXTH
+form arm.{OPX} arm {OPX}
+  bits  cond:4 0110 1 {OPC} 1111 Rd:4 rot:2 {00} 0111 Rm:4
+  set   rd=Rd; rm=Rm; shift.type=XD_SH_ROR; shift.amount=rot*8
+  flags UNPREDICTABLE=Rd==15||Rm==15
+  asm   {op}{c} {rd}, {rm}{sh}
+  sem   rd = extend(rm ror rot) (A4.1 {OPX})
+
+form arm.{OPA} arm {OPA}
+  bits  cond:4 0110 1 {OPC} Rn:4 Rd:4 rot:2 {00} 0111 Rm:4
+  set   rd=Rd; rn=Rn; rm=Rm; shift.type=XD_SH_ROR; shift.amount=rot*8
+  flags UNPREDICTABLE=Rd==15||Rm==15
+  asm   {op}{c} {rd}, {rn}, {rm}{sh}
+  sem   rd = rn + extend(rm ror rot) (A4.1 {OPA})
+end
+
+foreach OPC/B7/OP in 011/0/REV 011/1/REV16 111/1/REVSH
+form arm.{OP} arm {OP}
+  bits  cond:4 0110 1 {OPC} {1111} Rd:4 {1111} {B7} 011 Rm:4
+  set   rd=Rd; rm=Rm
+  flags UNPREDICTABLE=Rd==15||Rm==15
+  asm   {op}{c} {rd}, {rm}
+  sem   byte reverse (A4.1.56-58)
+end
+
+form arm.sel arm SEL
+  bits  cond:4 0110 1000 Rn:4 Rd:4 {1111} 1011 Rm:4
+  set   rd=Rd; rn=Rn; rm=Rm
+  flags UNPREDICTABLE=Rd==15||Rn==15||Rm==15
+  asm   sel{c} {rd}, {rn}, {rm}
+  sem   rd bytes from rn or rm by GE[3:0] (A4.1.62)
+
+foreach OPC/X/OPA/OPX in 00/0/SMLAD/SMUAD 00/1/SMLADX/SMUADX 01/0/SMLSD/SMUSD 01/1/SMLSDX/SMUSDX
+form arm.{OPX} arm {OPX}
+  bits  cond:4 0111 0000 Rd:4 1111 Rs:4 {OPC} {X} 1 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   {op}{c} {rd}, {rm}, {rs}
+  sem   dual 16x16 multiply, add/subtract products (A4.1 {OPX})
+
+form arm.{OPA} arm {OPA}
+  bits  cond:4 0111 0000 Rd:4 Ra:4 Rs:4 {OPC} {X} 1 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags SETS_Q; UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   {op}{c} {rd}, {rm}, {rs}, {ra}
+  sem   dual 16x16 multiply, add/subtract products, accumulate ra (A4.1 {OPA})
+end
+
+foreach OPC/X/OP in 00/0/SMLALD 00/1/SMLALDX 01/0/SMLSLD 01/1/SMLSLDX
+form arm.{OP} arm {OP}
+  bits  cond:4 0111 0100 RdHi:4 RdLo:4 Rs:4 {OPC} {X} 1 Rm:4
+  set   rdhi=RdHi; rdlo=RdLo; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=RdHi==15||RdLo==15||Rm==15||Rs==15||RdHi==RdLo
+  asm   {op}{c} {rdlo}, {rdhi}, {rm}, {rs}
+  sem   dual 16x16 multiply, 64-bit accumulate (A4.1 {OP})
+end
+
+foreach R/OPA/OPX in 0/SMMLA/SMMUL 1/SMMLAR/SMMULR
+form arm.{OPX} arm {OPX}
+  bits  cond:4 0111 0101 Rd:4 1111 Rs:4 00 {R} 1 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   {op}{c} {rd}, {rm}, {rs}
+  sem   rd = (rm * rs)[63:32] (R: rounded) (A4.1 {OPX})
+
+form arm.{OPA} arm {OPA}
+  bits  cond:4 0111 0101 Rd:4 Ra:4 Rs:4 00 {R} 1 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   {op}{c} {rd}, {rm}, {rs}, {ra}
+  sem   rd = (ra:0 + rm * rs)[63:32] (R: rounded) (A4.1 {OPA})
+end
+
+foreach R/OP in 0/SMMLS 1/SMMLSR
+form arm.{OP} arm {OP}
+  bits  cond:4 0111 0101 Rd:4 Ra:4 Rs:4 11 {R} 1 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15||Ra==15
+  asm   {op}{c} {rd}, {rm}, {rs}, {ra}
+  sem   rd = (ra:0 - rm * rs)[63:32] (R: rounded) (A4.1.89)
+end
+
+form arm.usad8 arm USAD8
+  bits  cond:4 0111 1000 Rd:4 1111 Rs:4 0001 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   usad8{c} {rd}, {rm}, {rs}
+  sem   rd = sum of |rm.byte - rs.byte| (A4.1.138)
+
+form arm.usada8 arm USADA8
+  bits  cond:4 0111 1000 Rd:4 Ra:4 Rs:4 0001 Rm:4
+  set   rd=Rd; rm=Rm; rs=Rs; ra=Ra
+  flags UNPREDICTABLE=Rd==15||Rm==15||Rs==15
+  asm   usada8{c} {rd}, {rm}, {rs}, {ra}
+  sem   rd = ra + sum of |rm.byte - rs.byte| (A4.1.139)
+
+form arm.udf arm UDF
+  bits  1110 0111 1111 i1:12 1111 i0:4
+  set   imm=(i1<<4)|i0
+  asm   udf {imm}
+  sem   permanently undefined: Undefined Instruction exception (A3.16.5)
+
+form arm.v7_bitfield arm UNDEFINED
+  bits  cond:4 0111 1-1- ---- ---- ---- -101 ----
+  undef ARMV7
+  sem   sbfx/ubfx (ARMv6T2/ARMv7)
+
+form arm.v7_bfi arm UNDEFINED
+  bits  cond:4 0111 110- ---- ---- ---- -001 ----
+  undef ARMV7
+  sem   bfc/bfi (ARMv6T2/ARMv7)
+
+form arm.media_other arm UNDEFINED
+  bits  cond:4 011- ---- ---- ---- ---- ---1 ----
+  undef UNALLOCATED
+  sem   unallocated media instruction space
+
+# ======================================================================================= ARM load/store word/byte
+foreach B/L/OP/SZ/RW in 0/0/STR/4/WRITE 0/1/LDR/4/READ 1/0/STRB/1/WRITE 1/1/LDRB/1/READ
+form arm.{OP}T_imm arm {OP}T
+  bits  cond:4 010 0 U:1 {B} 1 {L} Rn:4 Rd:4 imm12:12
+  set   rd=Rd; mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=U; mem.pre=0; mem.wback=1; mem.user=1; mem.offset=imm12; mem.size={SZ}
+  flags MEM_{RW}; UNPREDICTABLE=Rd==15||Rn==15||Rn==Rd
+  asm   {op}{c} {rd}, {mem}
+  sem   {OP} with User-mode access rights (same as {OP} post-indexed for user code) (A4.1 {OP}T)
+
+form arm.{OP}T_reg arm {OP}T
+  bits  cond:4 011 0 U:1 {B} 1 {L} Rn:4 Rd:4 imm5:5 type:2 0 Rm:4
+  set   rd=Rd; mem.base=Rn; mem.kind=XD_MEM_REG; mem.index=Rm; mem.add=U; mem.pre=0; mem.wback=1; mem.user=1; mem.size={SZ}; mem.ishift.type=xd_sh_type(type,imm5); mem.ishift.amount=xd_sh_amt(type,imm5)
+  flags MEM_{RW}; UNPREDICTABLE=Rd==15||Rn==15||Rm==15||Rn==Rd
+  asm   {op}{c} {rd}, {mem}
+  sem   {OP} with User-mode access rights, register offset (A4.1 {OP}T)
+
+form arm.{OP}_imm arm {OP}
+  bits  cond:4 010 P:1 U:1 {B} W:1 {L} Rn:4 Rd:4 imm12:12
+  set   rd=Rd; mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=U; mem.pre=P; mem.wback=W||!P; mem.offset=imm12; mem.size={SZ}; mem.addr=xd_sel(Rn==15,xd_sel(U,pc+imm12,pc-imm12),0)
+  include ls_{OP}
+  flags MEM_{RW}; LITERAL=Rn==15&&P&&!W
+  asm   {op}{c} {rd}, {mem}
+  sem   {OP} with 12-bit immediate offset, pre/post-indexed (A5.2.2-A5.2.10)
+
+form arm.{OP}_reg arm {OP}
+  bits  cond:4 011 P:1 U:1 {B} W:1 {L} Rn:4 Rd:4 imm5:5 type:2 0 Rm:4
+  set   rd=Rd; mem.base=Rn; mem.kind=XD_MEM_REG; mem.index=Rm; mem.add=U; mem.pre=P; mem.wback=W||!P; mem.size={SZ}; mem.ishift.type=xd_sh_type(type,imm5); mem.ishift.amount=xd_sh_amt(type,imm5)
+  include ls_{OP}
+  flags MEM_{RW}; UNPREDICTABLE=Rm==15
+  asm   {op}{c} {rd}, {mem}
+  sem   {OP} with scaled register offset, pre/post-indexed (A5.2.2-A5.2.10)
+end
+
+part ls_LDR
+  flags WRITES_PC=Rd==15; BRANCH=Rd==15; INDIRECT=Rd==15; EXCHANGE=Rd==15; UNPREDICTABLE=(W||!P)&&(Rn==15||Rn==Rd)
+part ls_STR
+  flags READS_PC=Rd==15; UNPREDICTABLE=(W||!P)&&(Rn==15||Rn==Rd)
+part ls_LDRB
+  flags UNPREDICTABLE=Rd==15||((W||!P)&&(Rn==15||Rn==Rd))
+part ls_STRB
+  flags UNPREDICTABLE=Rd==15||((W||!P)&&(Rn==15||Rn==Rd))
+
+# ======================================================================================= ARM load/store multiple
+form arm.ldm_user arm UNDEFINED
+  bits  cond:4 100 - - 1 - - ---- ---- ---- ---- ----
+  undef PRIVILEGED
+  sem   ldm/stm with ^ (user registers / exception return): UNPREDICTABLE in User mode; stopped
+
+form arm.ldm arm LDM
+  bits  cond:4 100 P:1 U:1 0 W:1 1 Rn:4 list:16
+  set   reglist=list; mem.base=Rn; mem.kind=XD_MEM_MULTI; mem.add=U; mem.pre=P; mem.wback=W; mem.size=4; mem.count=xd_popcount(list)
+  flags MEM_READ; WRITES_PC=(list>>15)&1; BRANCH=(list>>15)&1; INDIRECT=(list>>15)&1; EXCHANGE=(list>>15)&1; UNPREDICTABLE=Rn==15||list==0||(W&&((list>>Rn)&1))
+  asm   {ldm}{c} {mem.base}{wb}, {list}
+  sem   load list from rn (IA/IB/DA/DB); base in list with W: UNPREDICTABLE (the loaded value wins on ARM11 [inferred]); pc interworks (A4.1.20)
+
+form arm.stm arm STM
+  bits  cond:4 100 P:1 U:1 0 W:1 0 Rn:4 list:16
+  set   reglist=list; mem.base=Rn; mem.kind=XD_MEM_MULTI; mem.add=U; mem.pre=P; mem.wback=W; mem.size=4; mem.count=xd_popcount(list)
+  flags MEM_WRITE; READS_PC=(list>>15)&1; UNPREDICTABLE=Rn==15||list==0||(W&&((list>>Rn)&1)&&(list&((1<<Rn)-1)))
+  asm   {stm}{c} {mem.base}{wb}, {list}
+  sem   store list to rn; base in list with W: original base stored if it is the lowest register, else UNPREDICTABLE (A4.1.97)
+
+# ======================================================================================= ARM branches, svc
+form arm.b arm B
+  bits  cond:4 1010 imm24:24
+  set   target=pc+xd_sext(imm24<<2,26)
+  flags BRANCH
+  asm   b{c} {target}
+  sem   pc = target (A4.1.5)
+
+form arm.bl arm BL
+  bits  cond:4 1011 imm24:24
+  set   target=pc+xd_sext(imm24<<2,26)
+  flags BRANCH; LINK
+  asm   bl{c} {target}
+  sem   lr = addr+4; pc = target (A4.1.5)
+
+form arm.svc arm SVC
+  bits  cond:4 1111 imm24:24
+  set   imm=imm24
+  asm   svc{c} {imm}
+  sem   supervisor call (exec call), number in the instruction (A4.1.107)
+
+# ======================================================================================= ARM VFPv2 (cp10 single, cp11 double)
+foreach P/Q/R/S/OP in 0/0/0/0/VMLA 0/0/0/1/VMLS 0/0/1/0/VNMLS 0/0/1/1/VNMLA 0/1/0/0/VMUL 0/1/0/1/VNMUL 0/1/1/0/VADD 0/1/1/1/VSUB 1/0/0/0/VDIV
+form arm.{OP}_f32 arm {OP}
+  bits  cond:4 1110 {P} D:1 {Q} {R} Vn:4 Vd:4 1010 N:1 {S} M:1 0 Vm:4
+  set   vd=(Vd<<1)|D; vn=(Vn<<1)|N; vm=(Vm<<1)|M
+  flags VFP
+  asm   {op}{c}.f32 {vd}, {vn}, {vm}
+  sem   single-precision {OP} (C4 VFP data processing); FPSCR.LEN/STRIDE short vectors: see README doubt
+
+form arm.{OP}_f64 arm {OP}
+  bits  cond:4 1110 {P} D:1 {Q} {R} Vn:4 Vd:4 1011 N:1 {S} M:1 0 Vm:4
+  set   vd=Vd; vn=Vn; vm=Vm; vdbl=7
+  flags VFP
+  undef VFPV3 if D||N||M
+  asm   {op}{c}.f64 {vd}, {vn}, {vm}
+  sem   double-precision {OP} (C4); D/N/M = 1 names d16-d31 (VFPv3 D32)
+end
+
+foreach OPC/N/OP in 0000/0/VMOV 0000/1/VABS 0001/0/VNEG 0001/1/VSQRT 0100/0/VCMP 0100/1/VCMPE
+form arm.{OP}_f32 arm {OP}
+  bits  cond:4 1110 1 D:1 11 {OPC} Vd:4 1010 {N} 1 M:1 0 Vm:4
+  set   vd=(Vd<<1)|D; vm=(Vm<<1)|M
+  flags VFP
+  asm   {op}{c}.f32 {vd}, {vm}
+  sem   single-precision {OP} (C4); VCMP/VCMPE write FPSCR.NZCV
+
+form arm.{OP}_f64 arm {OP}
+  bits  cond:4 1110 1 D:1 11 {OPC} Vd:4 1011 {N} 1 M:1 0 Vm:4
+  set   vd=Vd; vm=Vm; vdbl=5
+  flags VFP
+  undef VFPV3 if D||M
+  asm   {op}{c}.f64 {vd}, {vm}
+  sem   double-precision {OP} (C4)
+end
+
+foreach OPC/N/OP/MN in 0101/0/VCMPZ/vcmp 0101/1/VCMPEZ/vcmpe
+form arm.{OP}_f32 arm {OP}
+  bits  cond:4 1110 1 D:1 11 {OPC} Vd:4 1010 {N} 1 {0} 0 {0000}
+  set   vd=(Vd<<1)|D
+  flags VFP
+  asm   {MN}{c}.f32 {vd}, #0
+  sem   compare with +0.0, FPSCR.NZCV (C4)
+
+form arm.{OP}_f64 arm {OP}
+  bits  cond:4 1110 1 D:1 11 {OPC} Vd:4 1011 {N} 1 {0} 0 {0000}
+  set   vd=Vd; vdbl=1
+  flags VFP
+  undef VFPV3 if D
+  asm   {MN}{c}.f64 {vd}, #0
+  sem   compare with +0.0, FPSCR.NZCV (C4)
+end
+
+form arm.vcvt_f64_f32 arm VCVT_F64_F32
+  bits  cond:4 1110 1 D:1 11 0111 Vd:4 1010 1 1 M:1 0 Vm:4
+  set   vd=Vd; vm=(Vm<<1)|M; vdbl=1
+  flags VFP
+  undef VFPV3 if D
+  asm   vcvt{c}.f64.f32 {vd}, {vm}
+  sem   dd = (double) sm (fcvtds)
+
+form arm.vcvt_f32_f64 arm VCVT_F32_F64
+  bits  cond:4 1110 1 D:1 11 0111 Vd:4 1011 1 1 M:1 0 Vm:4
+  set   vd=(Vd<<1)|D; vm=Vm; vdbl=4
+  flags VFP
+  undef VFPV3 if M
+  asm   vcvt{c}.f32.f64 {vd}, {vm}
+  sem   sd = (float) dm (fcvtsd)
+
+foreach N/OP/T in 0/VCVT_F_U32/u32 1/VCVT_F_S32/s32
+form arm.{OP}_f32 arm {OP}
+  bits  cond:4 1110 1 D:1 11 1000 Vd:4 1010 {N} 1 M:1 0 Vm:4
+  set   vd=(Vd<<1)|D; vm=(Vm<<1)|M
+  flags VFP
+  asm   vcvt{c}.f32.{T} {vd}, {vm}
+  sem   sd = (float) ({T}) sm (fuito/fsito)
+
+form arm.{OP}_f64 arm {OP}
+  bits  cond:4 1110 1 D:1 11 1000 Vd:4 1011 {N} 1 M:1 0 Vm:4
+  set   vd=Vd; vm=(Vm<<1)|M; vdbl=1
+  flags VFP
+  undef VFPV3 if D
+  asm   vcvt{c}.f64.{T} {vd}, {vm}
+  sem   dd = (double) ({T}) sm (fuitod/fsitod)
+end
+
+foreach OPC/N/OP/MN/T in 1100/0/VCVTR_U32/vcvtr/u32 1100/1/VCVT_U32/vcvt/u32 1101/0/VCVTR_S32/vcvtr/s32 1101/1/VCVT_S32/vcvt/s32
+form arm.{OP}_f32 arm {OP}
+  bits  cond:4 1110 1 D:1 11 {OPC} Vd:4 1010 {N} 1 M:1 0 Vm:4
+  set   vd=(Vd<<1)|D; vm=(Vm<<1)|M
+  flags VFP
+  asm   {MN}{c}.{T}.f32 {vd}, {vm}
+  sem   sd = ({T}) sm; r: FPSCR rounding mode, else toward zero (ftoui/ftosi)
+
+form arm.{OP}_f64 arm {OP}
+  bits  cond:4 1110 1 D:1 11 {OPC} Vd:4 1011 {N} 1 M:1 0 Vm:4
+  set   vd=(Vd<<1)|D; vm=Vm; vdbl=4
+  flags VFP
+  undef VFPV3 if M
+  asm   {MN}{c}.{T}.f64 {vd}, {vm}
+  sem   sd = ({T}) dm; r: FPSCR rounding mode, else toward zero (ftouid/ftosid)
+end
+
+form arm.vfp3_dp arm UNDEFINED
+  bits  cond:4 1110 1-11 ---- ---- 101- ---0 ----
+  undef VFPV3
+  sem   VFPv3 data processing: vmov immediate, half-precision and fixed-point vcvt, other extension opcodes
+
+form arm.vmov_rs arm VMOV_SR
+  bits  cond:4 1110 000 0 Vn:4 Rt:4 1010 N:1 {00} 1 {0000}
+  set   vn=(Vn<<1)|N; rd=Rt
+  flags VFP; UNPREDICTABLE=Rt==15
+  asm   vmov{c} {vn}, {rd}
+  sem   sn = rt (fmsr)
+
+form arm.vmov_sr arm VMOV_RS
+  bits  cond:4 1110 000 1 Vn:4 Rt:4 1010 N:1 {00} 1 {0000}
+  set   vn=(Vn<<1)|N; rd=Rt
+  flags VFP; UNPREDICTABLE=Rt==15
+  asm   vmov{c} {rd}, {vn}
+  sem   rt = sn (fmrs)
+
+foreach H/L/OP in 0/0/VMOV_DLANE_R 1/0/VMOV_DLANE_R 0/1/VMOV_R_DLANE 1/1/VMOV_R_DLANE
+form arm.{OP}{H} arm {OP}
+  bits  cond:4 1110 00 {H} {L} Vn:4 Rt:4 1011 N:1 {00} 1 {0000}
+  set   vn=Vn; vdbl=2; rd=Rt; imm={H}
+  flags VFP; UNPREDICTABLE=Rt==15
+  undef VFPV3 if N
+  asm   {vmovlane}
+  sem   VMOV.32 dn[imm] <-> rt (fmdlr/fmdhr/fmrdl/fmrdh)
+end
+
+form arm.vmsr arm VMSR
+  bits  cond:4 1110 1110 reg:4 Rt:4 1010 {000} 1 {0000}
+  set   rd=Rt; imm=reg
+  flags VFP; UNPREDICTABLE=Rt==15
+  undef PRIVILEGED if reg!=1
+  asm   vmsr{c} {fpreg}, {rd}
+  sem   FPSCR = rt (fmxr); FPSID/FPEXC writes are privileged
+
+form arm.vmrs arm VMRS
+  bits  cond:4 1110 1111 reg:4 Rt:4 1010 {000} 1 {0000}
+  set   rd=Rt; imm=reg
+  flags VFP; S=Rt==15
+  undef PRIVILEGED if reg!=1&&reg!=0
+  asm   vmrs{c} {rd}, {fpreg}
+  sem   rt = FPSCR / FPSID (fmrx); rt = 15: APSR.NZCV = FPSCR.NZCV (fmstat)
+
+foreach L/OP in 0/VMOV_DRR 1/VMOV_RRD
+form arm.{OP} arm {OP}
+  bits  cond:4 1100 010 {L} Rt2:4 Rt:4 1011 {00} M:1 1 Vm:4
+  set   rd=Rt; rn=Rt2; vm=Vm; vdbl=4
+  flags VFP; UNPREDICTABLE=Rt==15||Rt2==15||({L}&&Rt==Rt2)
+  undef VFPV3 if M
+  asm   {vmov64}
+  sem   dm <-> rt (low), rt2 (high) (fmdrr / fmrrd)
+end
+
+foreach L/OP in 0/VMOV_SSRR 1/VMOV_RRSS
+form arm.{OP} arm {OP}
+  bits  cond:4 1100 010 {L} Rt2:4 Rt:4 1010 {00} M:1 1 Vm:4
+  set   rd=Rt; rn=Rt2; vm=(Vm<<1)|M
+  flags VFP; UNPREDICTABLE=Rt==15||Rt2==15||((Vm<<1)|M)==31||({L}&&Rt==Rt2)
+  asm   {vmov64}
+  sem   sm, sm+1 <-> rt, rt2 (fmsrr / fmrrs)
+end
+
+foreach L/OP/RW in 0/VSTR/WRITE 1/VLDR/READ
+form arm.{OP}_s arm {OP}
+  bits  cond:4 1101 U:1 D:1 0 {L} Rn:4 Vd:4 1010 imm8:8
+  set   vd=(Vd<<1)|D; mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=U; mem.pre=1; mem.offset=imm8*4; mem.size=4; mem.addr=xd_sel(Rn==15,xd_sel(U,xd_align4(pc)+imm8*4,xd_align4(pc)-imm8*4),0)
+  flags VFP; MEM_{RW}; LITERAL=Rn==15
+  asm   {op}{c} {vd}, {mem}
+  sem   single-precision load/store, offset imm8*4 (flds/fsts)
+
+form arm.{OP}_d arm {OP}
+  bits  cond:4 1101 U:1 D:1 0 {L} Rn:4 Vd:4 1011 imm8:8
+  set   vd=Vd; vdbl=1; mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=U; mem.pre=1; mem.offset=imm8*4; mem.size=8; mem.addr=xd_sel(Rn==15,xd_sel(U,xd_align4(pc)+imm8*4,xd_align4(pc)-imm8*4),0)
+  flags VFP; MEM_{RW}; LITERAL=Rn==15
+  undef VFPV3 if D
+  asm   {op}{c} {vd}, {mem}
+  sem   double-precision load/store, offset imm8*4 (fldd/fstd); two word accesses on ARM11
+end
+
+foreach L/OP/RW in 0/VSTM/WRITE 1/VLDM/READ
+form arm.{OP}_s arm {OP}
+  bits  cond:4 110 P:1 U:1 D:1 W:1 {L} Rn:4 Vd:4 1010 imm8:8
+  when  (P==0&&U==1)||(P==1&&U==0&&W==1)
+  set   vd=(Vd<<1)|D; mem.base=Rn; mem.kind=XD_MEM_MULTI; mem.add=U; mem.pre=P; mem.wback=W; mem.size=4; mem.count=imm8
+  flags VFP; MEM_{RW}; UNPREDICTABLE=imm8==0||((Vd<<1)|D)+imm8>32||Rn==15
+  asm   {vldm}
+  sem   imm8 single registers from vd up, IA (P=0) or DB with writeback (fldms/fstms, vpush/vpop)
+
+form arm.{OP}_d arm {OP}
+  bits  cond:4 110 P:1 U:1 D:1 W:1 {L} Rn:4 Vd:4 1011 imm8:8
+  when  (P==0&&U==1)||(P==1&&U==0&&W==1)
+  set   vd=Vd; vdbl=1; mem.base=Rn; mem.kind=XD_MEM_MULTI; mem.add=U; mem.pre=P; mem.wback=W; mem.size=8; mem.count=imm8>>1
+  flags VFP; MEM_{RW}; FLDMX=imm8&1; UNPREDICTABLE=imm8<2||Vd+(imm8>>1)>16||Rn==15
+  undef VFPV3 if D
+  asm   {vldm}
+  sem   imm8/2 double registers (odd imm8: FLDMX/FSTMX, one extra word transferred, format unknown) (fldmd/fstmd)
+end
+
+form arm.cp15_tpidr_read arm MRC_TPIDR
+  bits  cond:4 1110 000 1 1101 Rt:4 1111 opc2:3 1 0000
+  when  opc2 == 2 || opc2 == 3
+  set   rd=Rt; imm=opc2; cp.num=15; cp.opc1=0; cp.crn=13; cp.crm=0; cp.opc2=opc2
+  flags UNPREDICTABLE=Rt==15
+  asm   mrc{c} p15, #0, {rd}, c13, c0, #{cpopc2}
+  sem   rt = TPIDRURW (opc2 2) / TPIDRURO (opc2 3), read in User mode (ARM1176 TRM 3.2.45)
+
+form arm.cp15_tpidr_write arm MCR_TPIDRURW
+  bits  cond:4 1110 000 0 1101 Rt:4 1111 010 1 0000
+  set   rd=Rt; cp.num=15; cp.opc1=0; cp.crn=13; cp.crm=0; cp.opc2=2
+  flags UNPREDICTABLE=Rt==15
+  asm   mcr{c} p15, #0, {rd}, c13, c0, #2
+  sem   TPIDRURW = rt (the only CP15 register User mode may write)
+
+foreach CRM/OPC2/CRMD/OPC2D/OP in 1010/100/10/4/DSB 1010/101/10/5/DMB 0101/100/5/4/ISB
+form arm.cp15_{OP} arm {OP}
+  bits  cond:4 1110 000 0 0111 Rt:4 1111 {OPC2} 1 {CRM}
+  set   rd=Rt; cp.num=15; cp.opc1=0; cp.crn=7; cp.crm={CRMD}; cp.opc2={OPC2D}
+  asm   mcr{c} p15, #0, {rd}, c7, c{cpcrm}, #{cpopc2}
+  sem   CP15 c7 barrier ({OP}); the value of rt is ignored (should be zero) (ARM1176 TRM 3.2.22)
+end
+
+form arm.cp15_other arm UNDEFINED
+  bits  cond:4 1110 --- - ---- ---- 1111 --- 1 ----
+  undef PRIVILEGED
+  sem   other CP15 mcr/mrc: privileged on the guest (Undefined Instruction in User mode)
+
+form arm.cp_other arm UNDEFINED
+  bits  cond:4 11-- ---- ---- ---- ---- ---- ----
+  undef COPROC
+  sem   other coprocessor instructions (cdp, ldc/stc, mcrr, cp0-9/12-14, VFP space left over)
+
+form arm.unallocated arm UNDEFINED
+  bits  ---- ---- ---- ---- ---- ---- ---- ----
+  undef UNALLOCATED
+  example e0500090 e0700090 10f00090
+  sem   anything else
+
+# ======================================================================================= Thumb-1 (16-bit)
+form thumb.mov_reg_lsl0 thumb MOV
+  bits  000 00 00000 Rm:3 Rd:3
+  set   rd=Rd; rm=Rm; shift.type=XD_SH_LSL
+  flags S
+  asm   movs {rd}, {rm}
+  sem   rd = rm, N Z set, C V unchanged (lsl #0)
+
+foreach OPC/OP in 00/LSL 01/LSR 10/ASR
+form thumb.{OP}_imm thumb MOV
+  bits  000 {OPC} imm5:5 Rm:3 Rd:3
+  set   rd=Rd; rm=Rm; shift.type=XD_SH_{OP}; shift.amount=xd_sel(imm5==0,32,imm5)
+  flags S
+  asm   movs {rd}, {rm}{sh}
+  sem   rd = rm {OP} imm (0 means 32 for lsr/asr), flags NZC (A7.1.39)
+end
+
+foreach OP/OS/I in ADD/0/0 SUB/1/0 ADD/0/1 SUB/1/1
+form thumb.{OP}3_{I} thumb {OP}
+  bits  00011 {I} {OS} x:3 Rn:3 Rd:3
+  set   rd=Rd; rn=Rn; rm=xd_sel({I},XD_REG_NONE,x); imm=xd_sel({I},x,0)
+  flags S; IMM_OPERAND={I}
+  asm   {op}s {rd}, {rn}, {op2}
+  sem   rd = rn {OP} (rm or imm3), flags NZCV
+end
+
+foreach OPC/OP/KIND in 00/MOV/mov 01/CMP/cmp 10/ADD/bin 11/SUB/bin
+form thumb.{OP}_imm8 thumb {OP}
+  bits  001 {OPC} Rd:3 imm8:8
+  set   imm=imm8
+  include t8_{KIND}
+  flags S; IMM_OPERAND
+  sem   {OP} with 8-bit immediate, flags NZCV (NZ for mov)
+end
+part t8_mov
+  set   rd=Rd
+  asm   movs {rd}, {imm}
+part t8_cmp
+  set   rn=Rd
+  asm   cmp {rn}, {imm}
+part t8_bin
+  set   rd=Rd; rn=Rd
+  asm   {op}s {rd}, {imm}
+
+foreach OPC/OP/TOP/KIND in 0000/AND/AND/bin 0001/EOR/EOR/bin 0010/LSL/MOV/shr 0011/LSR/MOV/shr 0100/ASR/MOV/shr 0101/ADC/ADC/bin 0110/SBC/SBC/bin 0111/ROR/MOV/shr 1000/TST/TST/cmp 1001/NEG/RSB/neg 1010/CMP/CMP/cmp 1011/CMN/CMN/cmp 1100/ORR/ORR/bin 1101/MUL/MUL/mul 1110/BIC/BIC/bin 1111/MVN/MVN/mov
+form thumb.alu_{OP} thumb {TOP}
+  bits  010000 {OPC} Rm:3 Rd:3
+  include ta_{KIND}
+  flags S
+  sem   {OP} on low registers, flags set (A7.1)
+end
+part ta_bin
+  set   rd=Rd; rn=Rd; rm=Rm
+  asm   {op}s {rd}, {rm}
+part ta_cmp
+  set   rn=Rd; rm=Rm
+  asm   {op} {rn}, {rm}
+part ta_mov
+  set   rd=Rd; rm=Rm
+  asm   {op}s {rd}, {rm}
+part ta_shr
+  set   rd=Rd; rm=Rd; shift.rs=Rm; shift.type=XD_SH_{OP}
+  asm   {OP}s {rd}, {shift.rs}
+part ta_neg
+  set   rd=Rd; rn=Rm; imm=0
+  flags IMM_OPERAND
+  asm   rsbs {rd}, {rn}, #0
+part ta_mul
+  set   rd=Rd; rm=Rm; rs=Rd
+  asm   muls {rd}, {rm}, {rd}
+
+form thumb.add_hi thumb ADD
+  bits  010001 00 H1:1 Rm:4 Rd3:3
+  set   rd=(H1<<3)|Rd3; rn=(H1<<3)|Rd3; rm=Rm
+  flags WRITES_PC=((H1<<3)|Rd3)==15; BRANCH=((H1<<3)|Rd3)==15; INDIRECT=((H1<<3)|Rd3)==15; UNPREDICTABLE=((H1<<3)|Rd3)==15&&Rm==15
+  asm   add {rd}, {rm}
+  sem   rd = rd + rm, flags unchanged; rd = pc: branch, bit 0 ignored, no interworking (A7.1.6); lo+lo allowed on ARMv6
+
+form thumb.cmp_hi thumb CMP
+  bits  010001 01 H1:1 Rm:4 Rn3:3
+  set   rn=(H1<<3)|Rn3; rm=Rm
+  flags S; UNPREDICTABLE=(H1==0&&Rm<8)||((H1<<3)|Rn3)==15||Rm==15
+  asm   cmp {rn}, {rm}
+  sem   flags of rn - rm (A7.1.23)
+
+form thumb.mov_hi thumb MOV
+  bits  010001 10 H1:1 Rm:4 Rd3:3
+  set   rd=(H1<<3)|Rd3; rm=Rm
+  flags WRITES_PC=((H1<<3)|Rd3)==15; BRANCH=((H1<<3)|Rd3)==15; INDIRECT=((H1<<3)|Rd3)==15
+  asm   mov {rd}, {rm}
+  sem   rd = rm, flags unchanged; rd = pc: branch, bit 0 ignored, no interworking (A7.1.42); lo-lo legal on ARMv6
+
+form thumb.bx thumb BX
+  bits  010001 11 0 Rm:4 {000}
+  set   rm=Rm; target=xd_sel(Rm==15,pc,0)
+  flags BRANCH; EXCHANGE; WRITES_PC; INDIRECT=Rm!=15; UNPREDICTABLE=Rm==15&&(addr&2)
+  asm   bx {rm}
+  sem   pc = rm & ~1, T = rm & 1; bx pc: to ARM at Align(pc, 4) (A7.1.20)
+
+form thumb.blx_reg thumb BLX_REG
+  bits  010001 11 1 Rm:4 {000}
+  set   rm=Rm
+  flags BRANCH; INDIRECT; EXCHANGE; LINK; WRITES_PC; UNPREDICTABLE=Rm==15
+  asm   blx {rm}
+  sem   lr = (addr+2)|1; pc = rm & ~1; T = rm & 1 (A7.1.19)
+
+form thumb.ldr_lit thumb LDR
+  bits  01001 Rd:3 imm8:8
+  set   rd=Rd; mem.base=15; mem.kind=XD_MEM_IMM; mem.add=1; mem.pre=1; mem.offset=imm8*4; mem.size=4; mem.addr=xd_align4(pc)+imm8*4
+  flags MEM_READ; LITERAL
+  asm   ldr {rd}, {mem}
+  sem   rd = mem32[Align(pc,4) + imm8*4] (A7.1.30)
+
+foreach OPC/OP/SZ/SG/RW in 000/STR/4/0/WRITE 001/STRH/2/0/WRITE 010/STRB/1/0/WRITE 011/LDRSB/1/1/READ 100/LDR/4/0/READ 101/LDRH/2/0/READ 110/LDRB/1/0/READ 111/LDRSH/2/1/READ
+form thumb.{OP}_reg thumb {OP}
+  bits  0101 {OPC} Rm:3 Rn:3 Rd:3
+  set   rd=Rd; mem.base=Rn; mem.index=Rm; mem.kind=XD_MEM_REG; mem.add=1; mem.pre=1; mem.size={SZ}; mem.sign={SG}; mem.ishift.type=XD_SH_LSL
+  flags MEM_{RW}
+  asm   {op} {rd}, {mem}
+  sem   {OP} [rn, rm] (A7.1)
+end
+
+foreach OPC/OP/SZ/RW in 01100/STR/4/WRITE 01101/LDR/4/READ 01110/STRB/1/WRITE 01111/LDRB/1/READ 10000/STRH/2/WRITE 10001/LDRH/2/READ
+form thumb.{OP}_imm thumb {OP}
+  bits  {OPC} imm5:5 Rn:3 Rd:3
+  set   rd=Rd; mem.base=Rn; mem.kind=XD_MEM_IMM; mem.add=1; mem.pre=1; mem.offset=imm5*{SZ}; mem.size={SZ}
+  flags MEM_{RW}
+  asm   {op} {rd}, {mem}
+  sem   {OP} [rn, #imm5*{SZ}] (A7.1)
+end
+
+foreach L/OP/RW in 0/STR/WRITE 1/LDR/READ
+form thumb.{OP}_sp thumb {OP}
+  bits  1001 {L} Rd:3 imm8:8
+  set   rd=Rd; mem.base=13; mem.kind=XD_MEM_IMM; mem.add=1; mem.pre=1; mem.offset=imm8*4; mem.size=4
+  flags MEM_{RW}
+  asm   {op} {rd}, {mem}
+  sem   {OP} [sp, #imm8*4] (A7.1)
+end
+
+form thumb.adr thumb ADR
+  bits  1010 0 Rd:3 imm8:8
+  set   rd=Rd; rn=15; imm=xd_align4(pc)+imm8*4; imm2=imm8*4
+  asm   adr {rd}, {adr}
+  sem   rd = Align(pc,4) + imm8*4 (imm is that absolute value) (A7.1.5)
+
+form thumb.add_sp_imm thumb ADD
+  bits  1010 1 Rd:3 imm8:8
+  set   rd=Rd; rn=13; imm=imm8*4
+  flags IMM_OPERAND
+  asm   add {rd}, sp, {imm}
+  sem   rd = sp + imm8*4 (A7.1.6)
+
+foreach S/OP in 0/ADD 1/SUB
+form thumb.{OP}_sp thumb {OP}
+  bits  1011 0000 {S} imm7:7
+  set   rd=13; rn=13; imm=imm7*4
+  flags IMM_OPERAND
+  asm   {op} sp, {imm}
+  sem   sp = sp {OP} imm7*4 (A7.1.8)
+end
+
+foreach OPC/OP in 00/SXTH 01/SXTB 10/UXTH 11/UXTB
+form thumb.{OP} thumb {OP}
+  bits  1011 0010 {OPC} Rm:3 Rd:3
+  set   rd=Rd; rm=Rm; shift.type=XD_SH_ROR
+  asm   {op} {rd}, {rm}
+  sem   rd = extend(rm) (ARMv6)
+end
+
+form thumb.push thumb STM
+  bits  1011 010 R:1 list:8
+  set   reglist=list|(R<<14); mem.base=13; mem.kind=XD_MEM_MULTI; mem.add=0; mem.pre=1; mem.wback=1; mem.size=4; mem.count=xd_popcount(list|(R<<14))
+  flags MEM_WRITE; UNPREDICTABLE=(list|(R<<14))==0
+  asm   push {list}
+  sem   stmdb sp!, list (+lr) (A7.1.50)
+
+form thumb.pop thumb LDM
+  bits  1011 110 P:1 list:8
+  set   reglist=list|(P<<15); mem.base=13; mem.kind=XD_MEM_MULTI; mem.add=1; mem.pre=0; mem.wback=1; mem.size=4; mem.count=xd_popcount(list|(P<<15))
+  flags MEM_READ; WRITES_PC=P; BRANCH=P; INDIRECT=P; EXCHANGE=P; UNPREDICTABLE=(list|(P<<15))==0
+  asm   pop {list}
+  sem   ldmia sp!, list (+pc, interworking on ARMv5T+) (A7.1.49)
+
+form thumb.setend thumb SETEND
+  bits  1011 0110 010 1 E:1 {000}
+  set   imm=E
+  asm   setend {endian}
+  sem   CPSR.E = E (ARMv6)
+
+form thumb.cps thumb CPS
+  bits  1011 0110 011 im:1 {0} A:1 I:1 F:1
+  set   imm=((2|im)<<6)|(A<<2)|(I<<1)|F; imm2=0xff
+  flags USER_NOP
+  asm   {cps}
+  sem   change processor state; no effect in User mode (ARMv6)
+
+foreach OPC/OP in 00/REV 01/REV16 11/REVSH
+form thumb.{OP} thumb {OP}
+  bits  1011 1010 {OPC} Rm:3 Rd:3
+  set   rd=Rd; rm=Rm
+  asm   {op} {rd}, {rm}
+  sem   byte reverse (ARMv6)
+end
+
+form thumb.bkpt thumb BKPT
+  bits  1011 1110 imm8:8
+  set   imm=imm8
+  asm   bkpt {imm}
+  sem   prefetch abort (debug event) (A7.1.16)
+
+form thumb.v7_cbz thumb UNDEFINED
+  bits  1011 -0-1 ---- ----
+  undef ARMV7
+  sem   cbz/cbnz (Thumb-2)
+
+form thumb.v7_it thumb UNDEFINED
+  bits  1011 1111 ---- ----
+  undef ARMV7
+  sem   it and 16-bit hints (Thumb-2)
+
+form thumb.misc_other thumb UNDEFINED
+  bits  1011 ---- ---- ----
+  undef UNALLOCATED
+  sem   unallocated miscellaneous Thumb space
+
+foreach L/OP/RW in 0/STM/WRITE 1/LDM/READ
+form thumb.{OP} thumb {OP}
+  bits  1100 {L} Rn:3 list:8
+  set   reglist=list; mem.base=Rn; mem.kind=XD_MEM_MULTI; mem.add=1; mem.pre=0; mem.wback=!({L}&&((list>>Rn)&1)); mem.size=4; mem.count=xd_popcount(list)
+  flags MEM_{RW}; UNPREDICTABLE=list==0||(!{L}&&((list>>Rn)&1)&&(list&((1<<Rn)-1)))
+  asm   {op} {mem.base}{wb}, {list}
+  sem   {OP}IA rn(!), list; LDM: no writeback when rn is in the list; STM: rn in list stores the original value only if lowest (A7.1.27, A7.1.57)
+end
+
+form thumb.udf thumb UDF
+  bits  1101 1110 imm8:8
+  set   imm=imm8
+  asm   udf {imm}
+  sem   permanently undefined (Undefined Instruction exception)
+
+form thumb.svc thumb SVC
+  bits  1101 1111 imm8:8
+  set   imm=imm8
+  asm   svc {imm}
+  sem   supervisor call (A7.1.69)
+
+form thumb.bcond thumb B
+  bits  1101 tc:4 imm8:8
+  set   cond=tc; target=pc+xd_sext(imm8<<1,9)
+  flags BRANCH
+  asm   b{c} {target}
+  sem   if cond: pc = target (A7.1.13)
+
+form thumb.b thumb B
+  bits  11100 imm11:11
+  set   target=pc+xd_sext(imm11<<1,12)
+  flags BRANCH
+  asm   b {target}
+  sem   pc = target (A7.1.13)
+
+form thumb.blx_suffix thumb BLX_SUFFIX
+  bits  11101 imm10:10 0
+  set   imm=imm10<<2
+  flags BRANCH; INDIRECT; LINK; ISA_SWITCH; SPLIT_BL
+  asm   blxsuffix
+  sem   lone BLX suffix: pc = (lr + imm) & ~3, lr = (addr+2)|1, enter ARM (ARM1176 executes the halves separately)
+
+form thumb.blx_suffix_odd thumb UNDEFINED
+  bits  11101 ---- ------ 1
+  undef UNALLOCATED
+  sem   BLX suffix with bit 0 set: undefined on ARMv5T/ARMv6
+
+form thumb.bl_prefix thumb BL_PREFIX
+  bits  11110 imm11:11
+  set   imm=pc+xd_sext(imm11<<12,23)
+  flags SPLIT_BL
+  asm   blprefix
+  sem   lone BL prefix: lr = pc + sext(imm11 << 12) (imm is that value); decoded only with XD_OPT_SPLIT_BL
+
+form thumb.bl_suffix thumb BL_SUFFIX
+  bits  11111 imm11:11
+  set   imm=imm11<<1
+  flags BRANCH; INDIRECT; LINK; SPLIT_BL
+  asm   blsuffix
+  sem   lone BL suffix: pc = lr + imm, lr = (addr+2)|1 (ARM1176 executes the halves separately)
+
+# ======================================================================================= Thumb pairs (first halfword in 31:16)
+form thumb32.bl thumb32 BL
+  bits  11110 hi:11 11111 lo:11
+  set   target=pc+xd_sext((hi<<12)|(lo<<1),23)
+  flags BRANCH; LINK
+  asm   bl {target}
+  sem   lr = (addr+4)|1; pc = target (A7.1.17)
+
+form thumb32.blx thumb32 BLX_IMM
+  bits  11110 hi:11 11101 lo:10 0
+  set   target=xd_align4(pc+xd_sext((hi<<12)|(lo<<2),23))
+  flags BRANCH; LINK; ISA_SWITCH
+  asm   blx {target}
+  sem   lr = (addr+4)|1; pc = Align(target, 4); enter ARM (A7.1.18)
+
+form thumb32.blx_odd thumb32 UNDEFINED
+  bits  11110 ----------- 11101 ---------- 1
+  undef UNALLOCATED
+  sem   BLX pair with bit 0 set: undefined on ARMv5T/ARMv6
+
+form thumb32.thumb2 thumb32 UNDEFINED
+  bits  111-- ----------- ----------------
+  undef THUMB2
+  sem   32-bit Thumb-2 encoding (not on ARMv6K); a 11110 prefix not followed by a suffix lands here unless XD_OPT_SPLIT_BL

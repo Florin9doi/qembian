@@ -266,6 +266,15 @@ no kernel change. Record/replay (3) is still open.
   patch list to a ROFS module) and `tools/deadspace.py MODULE` (exports/aliases no ROM module imports, not
   referenced by words or branches, relocation-free, aligned).
 
+- **`sydb fork SNAP` then `catch add` before `resume` kills QEMU** (2026-11-29, C6-00): qemu.err
+  `block/io.c:1993: bdrv_co_write_req_prepare: Assertion '!(bs->open_flags & BDRV_O_INACTIVE)'`: something wrote
+  to a drive while the incoming migration still held the block devices inactive. `fork --run` then `catch add`
+  works. Fix: arm catches without touching the drives on a paused fork, or activate the drives first.
+
+- **`sydb sis install` selects every SIS option** (2026-11-29): the N-Gage trial patch has two options writing the
+  same file ("Patch TS" / "UnPatch TS"). Worked around by editing the package (option 2's condition -> false). Wanted:
+  `sydb sis install --options 1,3` passed to sisinst's option dialog handler.
+
 ## From the 6630 camera (2026-11-27)
 - **A DMA register trace for qemu-ngage:** the camera's channel set-up (CSDP/CCR/addresses/counts) was found by
   adding a `qemu_log_mask` to the build tree's `hw/dma/omap_dma.c` for one run. A `-d trace:omap_dma*`-style switch

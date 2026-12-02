@@ -1,0 +1,21 @@
+; ECamPluginSupport.dll (808, uid3 0x1020708f): the ordinals our plug-in imports, as the original cameraplugin.dll
+; (src/recovered/ecampluginsupport/README.md "Exports"); the others ABSENT: we never call them.
+EXPORTS
+	ecampluginsupport_unused_1 @ 1 NONAME ABSENT
+	ecampluginsupport_unused_2 @ 2 NONAME ABSENT
+	ecampluginsupport_unused_3 @ 3 NONAME ABSENT
+	ecampluginsupport_unused_4 @ 4 NONAME ABSENT
+	ecampluginsupport_unused_5 @ 5 NONAME ABSENT
+	ecampluginsupport_unused_6 @ 6 NONAME ABSENT
+	ecampluginsupport_unused_7 @ 7 NONAME ABSENT
+	ecampluginsupport_unused_8 @ 8 NONAME ABSENT
+	ecampluginsupport_unused_9 @ 9 NONAME ABSENT
+	_ZN13CCameraPluginC2Ev @ 10 NONAME
+	ecampluginsupport_unused_11 @ 11 NONAME ABSENT
+	_ZN13CCameraPluginD1Ev @ 12 NONAME
+	_ZN13CCameraPluginD2Ev @ 13 NONAME
+	_ZN17CCameraInfoPluginC2Ev @ 14 NONAME
+	ecampluginsupport_unused_15 @ 15 NONAME ABSENT
+	_ZN17CCameraInfoPluginD1Ev @ 16 NONAME
+	_ZN17CCameraInfoPluginD2Ev @ 17 NONAME
+	_ZN13CCameraPlugin13CameraVersionEv @ 18 NONAME

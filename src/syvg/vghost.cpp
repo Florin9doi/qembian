@@ -36,7 +36,12 @@ void vgSetOwner(unsigned int aOwner)
 
 bool khrHostOn()
 {
-	return true;
+	/* SYVG_HOST=0: OpenVG drawn by the reference implementation on the CPU, images uploaded as textures; the host GL
+	   only composes (Nokia N9 bring-up 2026-12-02: PowerVR SGX crashed in glBindTexture inside the host fills) */
+	static int on = -1;
+	if (on < 0)
+		on = !(getenv("SYVG_HOST") && !strcmp(getenv("SYVG_HOST"), "0"));
+	return on;
 }
 
 /* run what is batched in syborg-gl; results (read-backs) land in gOut */

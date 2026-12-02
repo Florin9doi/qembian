@@ -12,6 +12,11 @@
 // ctl 2 table read by user code (AAMdaifApi ord 1/5): +4 u16 count = 0 -> every id looks up as 0.
 // Kept in ROM (XIP LDD) so any client can read it; a non-zero marker keeps it out of .bss.
 static const TUint32 KDspInfo[0x50 / 4] = { 0x4644444d /* "MDDF" marker, not read */ };
+// Hosted builds: the stand-in is part of the kernel image (above 0xC0000000, where user code may not read: the arm64
+// translator's access check refused it and the 808's AudioProcessingEngine died, bug 2026-12-01; the ARM build read it
+// only because nothing checks). The client gets a copy in the DSP window instead, at an offset no stream ring uses
+// (the rings: three 128 KB regions from 0). On the QEMU builds the table stays where it is: the driver is in the ROM.
+const TUint32 KDspInfoOffset = 0x70000;
 
 // The DSP window: one shared user-writable buffer for every "write" mapping, a shared kernel chunk over
 // physically contiguous RAM, opened in each client process and returned at that process's address. (A
@@ -45,7 +50,10 @@ static TInt EnsureWindow()
 		if (r == KErrNone)
 			r = Kern::ChunkCommitPhysical(WritableChunk, 0, KWritableSize, WindowPhys);
 		if (r == KErrNone)
+			{
 			memclr((TAny*)kaddr, KWritableSize);
+			memcpy((TAny*)(kaddr + KDspInfoOffset), KDspInfo, sizeof(KDspInfo));	// the hosted DSP info table (ctl 2)
+			}
 		else
 			{
 			if (WritableChunk)
@@ -201,6 +209,15 @@ static TInt MdaifCtl(DThread* aClient, TInt aFn, TAny* a1, TAny*, const TUint32*
 	case 2:		// {dspAddr, size, TAny** out, dir}: dir 0 = the DSP info table the client reads (ROM),
 		{		// dir 1 = a buffer the client writes (EapDsp's playback path): writable zeroed RAM
 		const TAny* p = KDspInfo;
+#ifdef __HOSTED__
+		if (w[3] != 1)
+			{
+			const TUint8* win = (const TUint8*)WritableBuffer(aClient);
+			if (!win)
+				return KErrNoMemory;
+			p = win + KDspInfoOffset;
+			}
+#endif
 		if (w[3] == 1)
 			{
 			p = WritableBuffer(aClient);

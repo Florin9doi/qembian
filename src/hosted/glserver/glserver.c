@@ -6,7 +6,7 @@
  * OpenVG run here, on the host's GPU (Mesa, surfaceless EGL), exactly as inside QEMU.
  *
  *   glserver --chan FILE [--identity FILE] [--egl-configs FILE] [--gpu-memory-mb N] [--msaa N] [--quiet]
- *            [--kms [DEVICE]] [--selftest N] [--phone-shm FILE --keys FILE]
+ *            [--kms [DEVICE]] [--selftest N] [--phone-shm FILE --keys FILE [--buttons FILE]]
  *
  * --kms: present on the machine's own panel (a phone running Linux, docs/hosted-eka2/pixel-3a-native-plan.md P1):
  * EGL on GBM instead of surfaceless, each composed screen drawn at the largest integer scale at the top of the
@@ -52,6 +52,8 @@ static int64_t now_ns(void)
 
 /* --vsync-hz N (default 60, 0: off): a request that ran an EGL window swap answers at the next vsync */
 static int VsyncHz = 60;
+static int DummySurface;                /* --dummy-surface: see syborg_gl_nosurf (syborg_gl.c) */
+static int WindowBound;                 /* --window-bound: the panel's window is every context's draw surface */
 static int QueuedSwap = 1;              /* KMS: one swap queued ahead (--swap-wait: every swap waits, as before) */
 static int64_t SwapDue;                 /* KMS: the vblank the last answered swap is for */
 static int QueuedSwapForce;             /* --queued-swap: the queued pacing without a panel (its 60 Hz grid) */
@@ -60,6 +62,17 @@ static int QueueFlips = 1;              /* KMS: a frame ready while a flip is pe
 extern uint32_t syborg_gl_presents;
 static uint32_t SeenPresents;
 static uint64_t StPaced;
+
+/* what the panel shows (panel_tick: GLCHAN_W_PANEL from the display light, GLCHAN_W_PARTIAL from the board's frame
+   buffer; sygl_panel_state, docs/research/808-idle-screen.md): lit, idle (OLED: the partial band only, the key strip
+   black and inert) or dark (DPMS off) */
+static int PanelOled;                   /* --panel oled (the host profile's panel); lcd: no idle band, dark */
+static int IdlePct = 5;                 /* --idle-brightness: the backlight while idle, percent of max_brightness */
+static const char *BacklightDir;        /* --backlight: the sysfs backlight directory (idle level); NULL: untouched */
+static int LitPct;                      /* --lit-brightness: the backlight while lit, where no light service sets it
+                                           (Nokia N9 2026-12-02: no hostbridge, the panel stayed at 0); 0: the service */
+static volatile int PanelShown = SYGL_PANEL_LIT;
+static volatile uint32_t BandMode, BandStart, BandEnd;  /* the band as last read (GLCHAN_W_PARTIAL*) */
 
 /* spin-wait hint: x86 pause, arm64 yield - this program also runs on phones (docs/hosted-eka2/pixel-3a.md) */
 static inline void cpu_pause(void)
@@ -120,6 +133,17 @@ static void bell_sleep(int i, uint32_t v, int until_eq, int64_t us)
 
 /* poll a word until it equals a value: spin a while (latency under TCG), then sleep in small steps; with bells:
    spin up to 50 us, then sleep on the bell (the board rings when it answers a callback) */
+/* one CPU (Nokia N9, 2026-12-02): a spin waiting for the board takes the only CPU from the thread it waits for, so
+   every wait sleeps at once there (the spins below were tuned on the Pixel 3a's 8 cores) */
+static int one_cpu(void)
+{
+    static int n = -1;
+    if (n < 0) {
+        n = sysconf(_SC_NPROCESSORS_ONLN) == 1;
+    }
+    return n;
+}
+
 static int wait_eq(int i, uint32_t v, int64_t timeout_ns)
 {
     int64_t t0 = now_ns();
@@ -133,7 +157,7 @@ static int wait_eq(int i, uint32_t v, int64_t timeout_ns)
                 continue;
             }
             int64_t t = now_ns();
-            if (t - t0 < 50000) {
+            if (t - t0 < (one_cpu() ? 0 : 50000)) {
                 continue;
             }
             if (timeout_ns && t - t0 > timeout_ns) {
@@ -452,17 +476,7 @@ static void publish_frame(void)
 #include <xf86drmMode.h>
 #include <gbm.h>
 
-static struct {
-    int fd;
-    uint32_t conn, crtc;
-    drmModeModeInfo mode;
-    struct gbm_device *gbm;
-    struct gbm_surface *surf;
-    struct gbm_bo *cur, *next, *queued; /* on the panel; flip pending; the newest frame waiting for that flip */
-    int set;                            /* the mode is set */
-    uint64_t flips, late, replaced, waits;  /* replaced: queued frames a newer one took the place of */
-    int64_t last_vblank_ns, period_ns;  /* the last flip's vblank (CLOCK_MONOTONIC), the panel's refresh period */
-} K = { .fd = -1 };
+#include "kms_flipq.h"            /* the panel's page-flip queue (K) */
 
 static void kms_fb_destroy(struct gbm_bo *bo, void *data)
 {
@@ -498,49 +512,6 @@ static void kms_count(int word, uint32_t v)
     }
 }
 
-static int kms_flip(struct gbm_bo *bo);
-
-static void kms_flip_done(int fd, unsigned seq, unsigned sec, unsigned usec, void *data)
-{
-    if (sec || usec) {
-        K.last_vblank_ns = (int64_t)sec * 1000000000ll + (int64_t)usec * 1000;
-    }
-    if (K.cur) {
-        gbm_surface_release_buffer(K.surf, K.cur);
-    }
-    K.cur = K.next;
-    K.next = NULL;
-    K.flips++;
-    kms_count(0xC4, (uint32_t)K.flips);
-    kms_count(0xC8, (uint32_t)K.late);
-    if (K.queued) {                     /* the newest frame that waited for this flip goes now */
-        struct gbm_bo *q = K.queued;
-        K.queued = NULL;
-        if (kms_flip(q)) {
-            gbm_surface_release_buffer(K.surf, q);
-        }
-    }
-}
-
-/* handle a finished flip; wait: until the pending one is done (at most ~one refresh) */
-static void kms_events(int wait)
-{
-    drmEventContext ev = { .version = 2, .page_flip_handler = kms_flip_done };
-    while (K.next) {
-        struct pollfd p = { K.fd, POLLIN, 0 };
-        int r = poll(&p, 1, wait ? 100 : 0);
-        if (r <= 0) {
-            if (wait) {                 /* a lost event must not stop the phone: take the flip as done */
-                K.late++;
-                fprintf(stderr, "glserver: kms: no flip event in 100 ms (%lu so far)\n", (unsigned long)K.late);
-                kms_flip_done(K.fd, 0, 0, 0, NULL);
-            }
-            return;
-        }
-        drmHandleEvent(K.fd, &ev);
-    }
-}
-
 /* syborg_gl_after_swap: the buffer just swapped onto the panel */
 static void kms_after_swap(void)
 {
@@ -563,43 +534,56 @@ static void kms_after_swap(void)
         K.cur = bo;
         return;
     }
-    kms_events(0);                      /* a flip already done: handle it (frees a buffer) */
-    if (K.next && !QueueFlips) {
-        K.waits++;
-        kms_events(1);                  /* --flip-wait: the old way, this present waits for the last vblank */
-    }
-    if (K.next) {
-        /* 2026-11-28 (design 8): a flip is pending: this frame waits as the newest (an older waiting one is
-           replaced), and kms_flip_done flips it at the vblank. Before, the server's only thread waited here up to a
-           refresh and every GL client with it. cur + next + queued + the buffer being drawn = GBM's 4. */
-        if (K.queued) {
-            gbm_surface_release_buffer(K.surf, K.queued);
-            K.replaced++;
-        }
-        K.queued = bo;
+    if (K.off) {                        /* the panel is off: the frame is not shown (its predecessor stays) */
+        gbm_surface_release_buffer(K.surf, bo);
+        K.panel_drops++;
         return;
     }
-    if (kms_flip(bo)) {
-        gbm_surface_release_buffer(K.surf, bo);
-    }
-}
-
-/* a page flip of bo (its framebuffer made on first use); 0 = flipping, K.next set */
-static int kms_flip(struct gbm_bo *bo)
-{
-    uint32_t fb = kms_fb(bo);
-    if (!fb) {
-        return -1;
-    }
-    if (drmModePageFlip(K.fd, K.crtc, fb, DRM_MODE_PAGE_FLIP_EVENT, NULL)) {
-        perror("glserver: kms: drmModePageFlip");
-        return -1;
-    }
-    K.next = bo;
-    return 0;
+    kms_queue_frame(bo);
 }
 
 static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh);
+
+
+/* the panel's power (GLCHAN_W_PANEL from the board's light model, docs/hosted-eka2/phone-services.md #1): the
+   connector's DPMS property (atomic drivers turn it into the CRTC's ACTIVE). Off: the pending flip finishes, then
+   frames are released unshown; on: the last shown frame comes back, the next swap flips as before */
+static void kms_panel(int on)
+{
+    if (K.fd < 0 || on == !K.off) {
+        return;
+    }
+    if (!on) {
+        kms_events(1);                  /* the flip in flight first: no flips on an inactive CRTC */
+        if (K.queued) {
+            gbm_surface_release_buffer(K.surf, K.queued);
+            K.queued = NULL;
+        }
+        K.panel_offs++;
+    }
+    K.off = !on;
+    if (K.dpms_prop && drmModeConnectorSetProperty(K.fd, K.conn, K.dpms_prop, on ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF)) {
+        perror("glserver: kms: DPMS");
+    }
+    if (!Quiet) {
+        fprintf(stderr, "glserver: kms: panel %s%s\n", on ? "on" : "off", K.dpms_prop ? "" : " (no DPMS property)");
+    }
+}
+
+static uint32_t kms_find_prop(uint32_t obj, uint32_t type, const char *name)
+{
+    drmModeObjectProperties *pr = drmModeObjectGetProperties(K.fd, obj, type);
+    uint32_t id = 0;
+    for (uint32_t i = 0; pr && i < pr->count_props && !id; i++) {
+        drmModePropertyRes *p = drmModeGetProperty(K.fd, pr->props[i]);
+        if (p && !strcmp(p->name, name)) {
+            id = p->prop_id;
+        }
+        drmModeFreeProperty(p);
+    }
+    drmModeFreeObjectProperties(pr);
+    return id;
+}
 
 /* the panel: the first connected connector, its preferred mode, a CRTC for it; GBM + EGL on it */
 static int kms_open(const char *dev)
@@ -653,6 +637,7 @@ static int kms_open(const char *dev)
         return -1;
     }
     K.period_ns = K.mode.vrefresh ? 1000000000ll / K.mode.vrefresh : 0;
+    K.dpms_prop = kms_find_prop(K.conn, DRM_MODE_OBJECT_CONNECTOR, "DPMS");
     K.gbm = gbm_create_device(K.fd);
     K.surf = K.gbm ? gbm_surface_create(K.gbm, K.mode.hdisplay, K.mode.vdisplay, GBM_FORMAT_XRGB8888,
                                         GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING) : NULL;
@@ -690,6 +675,15 @@ static int kms_open(const char *dev)
     drmModeFreeResources(r);
     syborg_gl_ext_dpy = dpy;
     syborg_gl_ext_cfg = cfg;
+    if (DummySurface) {     /* --dummy-surface: contexts that draw only into FBOs get a 16x16 window surface */
+        struct gbm_surface *ds = gbm_surface_create(K.gbm, 16, 16, GBM_FORMAT_XRGB8888, GBM_BO_USE_RENDERING);
+        EGLSurface es = ds ? eglCreateWindowSurface(dpy, cfg, (EGLNativeWindowType)ds, NULL) : EGL_NO_SURFACE;
+        if (es == EGL_NO_SURFACE) {
+            fprintf(stderr, "glserver: kms: --dummy-surface: no 16x16 window surface (0x%x)\n", eglGetError());
+            return -1;
+        }
+        syborg_gl_nosurf = es;
+    }
     syborg_gl_after_swap = kms_after_swap;
     syborg_gl_overlay = kms_overlay;
     if (!Quiet) {
@@ -703,39 +697,20 @@ static int kms_open(const char *dev)
    rings (the same shared file and format as tools/hosted/phone.py: src/hosted/variant/hdisplay.cpp). Touch in the
    picture -> the guest's pointer (syborg_gl_present.h: exact at any scale and guest size); touch in the key strip
    below the picture -> the device's front keys (--keys FILE: "name 0xSCAN" lines, the keymap's scan codes; the
-   strip shows call, menu, end). Buttons: Volume +/- -> volup/voldown; Power: a short press -> lock (screen and keys,
-   like a phone's power button), held 0.7 s -> power (the device's power menu). */
+   strip shows call, menu, end). Buttons (--buttons FILE: the host profile's evdev device names and codes; buttons.h):
+   Volume +/- -> volup/voldown; Power: a short press -> lock (screen and keys, like a phone's power button), held
+   0.7 s -> a press of power (the device's power menu). */
 #include <linux/input.h>
 #include <dirent.h>
 #include <pthread.h>
 
-static int KeyScan[8];                  /* scan codes: */
-enum { KK_CALL, KK_MENU, KK_END, KK_POWER, KK_LOCK, KK_VOLUP, KK_VOLDOWN, KK_N };
-static const char *const KeyNames[KK_N] = { "call", "menu", "end", "power", "lock", "volup", "voldown" };
+#include "buttons.h"
+
 static volatile int PanelW, PanelH, GuestW, GuestH;   /* written by the present hook, read by the input thread */
+static SyglTouchXf TouchXf;              /* --touch-transform swap,invx,invy: the touchscreen's axes against the panel's */
 static volatile int StripPressed = -1;   /* the strip key held (drawn lighter) */
 static volatile int KmsRedraw;           /* the input thread asks for a re-present (strip highlight) */
 static uint64_t InTouches, InKeys, InDropped;
-
-static void load_keys(const char *path)
-{
-    for (int i = 0; i < KK_N; i++) {
-        KeyScan[i] = -1;
-    }
-    FILE *f = path ? fopen(path, "r") : NULL;
-    char name[64];
-    unsigned code;
-    while (f && fscanf(f, "%63s %x%*[^\n]", name, &code) == 2) {
-        for (int i = 0; i < KK_N; i++) {
-            if (!strcmp(name, KeyNames[i])) {
-                KeyScan[i] = (int)code;
-            }
-        }
-    }
-    if (f) {
-        fclose(f);
-    }
-}
 
 static void ring_key(int k, int pressed)
 {
@@ -795,6 +770,8 @@ static void ring_ptr(int ax, int ay, int down, int edge, int slot, int cancel)
 
 #include "touch_mt.h"
 
+static char FdName[16][128];             /* the button devices' names, by poll slot */
+
 static void *input_thread(void *arg)
 {
     struct pollfd fds[16];
@@ -819,7 +796,8 @@ static void *input_thread(void *arg)
         ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys);
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs)), abs);
         int is_touch = BIT(ev, EV_ABS) && BIT(abs, ABS_X) && BIT(abs, ABS_Y) && BIT(keys, BTN_TOUCH);
-        int is_button = BIT(ev, EV_KEY) && (BIT(keys, KEY_POWER) || BIT(keys, KEY_VOLUMEUP) || BIT(keys, KEY_VOLUMEDOWN));
+        int is_button = BIT(ev, EV_KEY) && btn_device_wanted(name, BIT(keys, KEY_POWER), BIT(keys, KEY_VOLUMEUP),
+                                                             BIT(keys, KEY_VOLUMEDOWN));
         if (!is_touch && !is_button) {
             close(fd);
             continue;
@@ -855,27 +833,29 @@ static void *input_thread(void *arg)
                 fprintf(stderr, "glserver: input: touch x %d..%d, y %d..%d\n", ax.minimum, ax.maximum, ay.minimum, ay.maximum);
             }
         }
+        if (is_button && !is_touch) {
+            snprintf(FdName[nfd], sizeof(FdName[0]), "%s", name);
+        }
         fds[nfd++] = (struct pollfd){ fd, POLLIN, 0 };
     }
     if (d) {
         closedir(d);
     }
+    for (int i = 0; i < NBtn; i++) {        /* a profile name no device has: say so (a renamed driver) */
+        int found = 0;
+        for (int j = 0; j < nfd; j++) {
+            found |= !strcmp(FdName[j], Btn[i].dev);
+        }
+        if (!found) {
+            fprintf(stderr, "glserver: input: no evdev device named \"%s\" (host profile [[buttons]])\n", Btn[i].dev);
+        }
+    }
     int rx = 0, ry = 0, fdown = 0, was = 0;     /* the finger: raw position, down now, down at the last report */
     int dropped = 0;                            /* SYN_DROPPED: skip to the next report, then read the state */
     int mode = 0, key = -1;                     /* this contact: 0 none, 1 the picture, 2 the strip (key) */
-    int64_t pwr_t = 0;                          /* Power held since (ns), 0: not held */
-    int pwr_long = 0;
     for (;;) {
-        int tmo = -1;
-        if (pwr_t && !pwr_long) {
-            int64_t left = pwr_t + 700000000ll - now_ns();
-            tmo = left > 0 ? (int)(left / 1000000) + 1 : 0;
-        }
-        int r = poll(fds, nfd, tmo);
-        if (pwr_t && !pwr_long && now_ns() - pwr_t >= 700000000ll) {
-            pwr_long = 1;                       /* held: the device's power key, down until released */
-            ring_key(KK_POWER, 1);
-        }
+        int r = poll(fds, nfd, btn_timeout_ms(now_ns()));
+        btn_tick(now_ns());                     /* Power held 0.7 s: the device's power menu */
         if (r <= 0) {
             continue;
         }
@@ -921,10 +901,11 @@ static void *input_thread(void *arg)
                         if (!pw || !sw) {
                             continue;           /* nothing presented yet */
                         }
-                        SyglPlace p = sygl_place(pw, ph, sw, sh, 1);
-                        int px = sygl_axis(rx, ax.minimum, ax.maximum, pw), py = sygl_axis(ry, ay.minimum, ay.maximum, ph);
+                        SyglPlace p = sygl_place(pw, ph, sw, sh, syborg_gl_kms_fit ? 2 : 1);
+                        int px, py;
+                        sygl_touch_panel(TouchXf, rx, ax.minimum, ax.maximum, ry, ay.minimum, ay.maximum, pw, ph, &px, &py);
                         int gx, gy, in = sygl_touch(p, sw, sh, px, py, &gx, &gy);
-                        int hit = StripOn ? sygl_strip_hit(pw, ph, p, px, py) : -1;
+                        int hit = StripOn && PanelShown != SYGL_PANEL_IDLE ? sygl_strip_hit(pw, ph, p, px, py) : -1;
                         if (fdown && !was) {    /* a new contact: where it starts decides what it is */
                             key = hit;
                             mode = in ? 1 : key >= 0 ? 2 : 0;
@@ -955,24 +936,8 @@ static void *input_thread(void *arg)
                         }
                         was = fdown;
                     }
-                } else if (e->type == EV_KEY && e->value != 2) {   /* buttons; autorepeat (2) ignored */
-                    if (e->code == KEY_VOLUMEUP) {
-                        ring_key(KK_VOLUP, e->value);
-                    } else if (e->code == KEY_VOLUMEDOWN) {
-                        ring_key(KK_VOLDOWN, e->value);
-                    } else if (e->code == KEY_POWER && e->value) {
-                        pwr_t = now_ns();
-                        pwr_long = 0;
-                    } else if (e->code == KEY_POWER && pwr_t) {
-                        if (pwr_long) {
-                            ring_key(KK_POWER, 0);
-                        } else {                /* a tap: lock/unlock */
-                            ring_key(KK_LOCK, 1);
-                            ring_key(KK_LOCK, 0);
-                        }
-                        pwr_t = 0;
-                        pwr_long = 0;
-                    }
+                } else if (e->type == EV_KEY) {  /* buttons (buttons.h); autorepeat (2) ignored */
+                    btn_event(btn_lookup(FdName[i], e->code), e->value, now_ns());
                 }
             }
         }
@@ -980,7 +945,7 @@ static void *input_thread(void *arg)
     return NULL;
 }
 
-static void input_start(const char *shm, const char *keys)
+static void input_start(const char *shm, const char *keys, const char *buttons)
 {
     int fd = open(shm, O_RDWR);
     void *m = fd >= 0 ? mmap(NULL, 4 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
@@ -990,6 +955,12 @@ static void input_start(const char *shm, const char *keys)
     }
     PhoneShm = m;
     load_keys(keys);
+    if (buttons && load_buttons(buttons) < 0) {
+        fprintf(stderr, "glserver: input: cannot read %s: buttons by capability (power, volume)\n", buttons);
+    }
+    if (!Quiet && NBtn >= 0) {
+        fprintf(stderr, "glserver: input: %d buttons from %s\n", NBtn, buttons);
+    }
     pthread_t t;
     pthread_create(&t, NULL, input_thread, NULL);
 }
@@ -1004,6 +975,19 @@ static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh)
     PanelH = ph;
     GuestW = sw;
     GuestH = sh;
+    if (PanelShown == SYGL_PANEL_IDLE) {
+        /* OLED idle (the 808's big clock): only the partial band lit, everything else black, the key strip too */
+        int b[4], m[4][4];
+        int n = sygl_band_mask(pw, ph, sygl_band_rect(*pl, sw, sh, BandMode, BandStart, BandEnd, b), b, m);
+        glEnable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 1);
+        for (int i = 0; i < n; i++) {
+            glScissor(m[i][0], ph - m[i][1] - m[i][3], m[i][2], m[i][3]);  /* GL rows bottom-up */
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        return;
+    }
     int y0, h;
     if (!StripOn || !sygl_strip(pw, ph, *pl, &y0, &h)) {
         return;
@@ -1036,8 +1020,10 @@ static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh)
    the composed guest screen (scrFbo, guest resolution, before the panel's scale and the key strip) as a PPM in
    $SHOT_DIR (default /run/qembian/shot.ppm), then word 0xD0 = the request number done */
 static uint32_t ShotSeen;
+void syborg_gl_compose_screen_texture(SyborgGlState *s);
 static void kms_screenshot(SyborgGlState *s)
 {
+    syborg_gl_compose_screen_texture(s);   /* --compose-direct keeps no screen texture: the last composition once */
     const char *path = getenv("SHOT_FILE") ? getenv("SHOT_FILE") : "/run/qembian/shot.ppm";
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
     uint32_t w = s->scrW, h = s->scrH;
@@ -1125,6 +1111,12 @@ static int kms_start(SyborgGlState *s)
         return -1;
     }
     window_take(s, K.surf);             /* clears to black and sets the mode */
+    if (WindowBound && s->wsurf) {
+        /* --window-bound (Nokia N9 2026-12-02): every context draws with the panel's window bound, so a present needs
+           no surface switch. PowerVR waited ~250 ms in eglMakeCurrent onto the window each frame (composition
+           ~250 ms -> 5 ms) */
+        syborg_gl_nosurf = s->wsurf;
+    }
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     return s->wsurf ? 0 : -1;
 }
@@ -1133,11 +1125,12 @@ static int kms_start(SyborgGlState *s)
 static int kms_selftest(SyborgGlState *s, int frames)
 {
     const uint32_t W = 360, H = 640;
-    eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+    eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);   /* as the device's work (--window-bound) */
     glGenFramebuffers(1, &s->scrFbo);
     glGenTextures(1, &s->scrTex);
     glBindTexture(GL_TEXTURE_2D, s->scrTex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    tex_clamp();             /* non-power-of-two: SGX samples it black otherwise */
     glBindFramebuffer(GL_FRAMEBUFFER, s->scrFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->scrTex, 0);
     s->scrW = W;
@@ -1150,7 +1143,7 @@ static int kms_selftest(SyborgGlState *s, int frames)
     }
     int64_t t0 = now_ns();
     for (int f = 0; f < frames; f++) {
-        eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, s->ctx);
+        eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);   /* as the device's work (--window-bound) */
         glBindFramebuffer(GL_FRAMEBUFFER, s->scrFbo);
         glViewport(0, 0, W, H);
         glEnable(GL_SCISSOR_TEST);
@@ -1165,8 +1158,10 @@ static int kms_selftest(SyborgGlState *s, int frames)
         glClearColor(1, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_SCISSOR_TEST);
-        glBindTexture(GL_TEXTURE_2D, s->scrTex);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, W - 84, H - 84, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, chk);
+        if (!getenv("SELFTEST_NOSUB")) {        /* N9 SGX bring-up: an upload into the render target each frame */
+            glBindTexture(GL_TEXTURE_2D, s->scrTex);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, W - 84, H - 84, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, chk);
+        }
         present_window(s);
     }
     kms_events(1);
@@ -1280,6 +1275,9 @@ static int replay_run(SyborgGlState *s, const char *path, int loops, int fps_own
                     fprintf(stderr, "glserver: replay: %zu commands, %lu presents, %.1f s; reads served %lu, missing "
                             "%lu, failed commands %zu\n", cmds, (unsigned long)(syborg_gl_presents - pres0),
                             (t - t0) / 1e9, (unsigned long)h, (unsigned long)ms, fails);
+                    if (getenv("SYBORG_GL_STATS")) {
+                        syborg_gl_print_ops();
+                    }
                     tl = t;
                 }
             }
@@ -1293,6 +1291,12 @@ static int replay_run(SyborgGlState *s, const char *path, int loops, int fps_own
             (unsigned long)(syborg_gl_presents - pres0), sec, mark && loops ? "loop part:" : "all:",
             syborg_gl_presents - pl, lsec, lsec > 0 ? (syborg_gl_presents - pl) / lsec : 0, (unsigned long)h,
             (unsigned long)ms, fails);
+    if (getenv("REPLAY_HOLD")) {        /* the last frame stays on the panel for N seconds (tools/hosted/n9 scangrab) */
+        sleep(atoi(getenv("REPLAY_HOLD")));
+    }
+    if (getenv("SYBORG_GL_STATS")) {
+        syborg_gl_print_ops();
+    }
     g_free(in);
     g_free(rec);
     munmap((void *)m, st.st_size);
@@ -1303,9 +1307,205 @@ static int replay_run(SyborgGlState *s, const char *path, int loops, int fps_own
 /* ---- main */
 static char *slurp_arg(const char *v) { return v ? g_strdup(v) : NULL; }
 
+/* the sysfs backlight at pct percent of its max_brightness (the light service's rule: tools/hostbridge/services/
+   _hostdev.py Backlight) */
+static void backlight_pct(int pct)
+{
+    char p[512];
+    long max = 0;
+    if (!BacklightDir) {
+        return;
+    }
+    snprintf(p, sizeof(p), "%s/max_brightness", BacklightDir);
+    FILE *f = fopen(p, "r");
+    if (!f || fscanf(f, "%ld", &max) != 1 || max <= 0) {
+        fprintf(stderr, "glserver: backlight %s unreadable\n", p);
+        if (f) {
+            fclose(f);
+        }
+        return;
+    }
+    fclose(f);
+    long v = ((long)pct * max + 50) / 100;
+    v = pct > 0 && v < 1 ? 1 : v;
+    snprintf(p, sizeof(p), "%s/brightness", BacklightDir);
+    f = fopen(p, "w");
+    if (!f || fprintf(f, "%ld\n", v) < 0) {
+        fprintf(stderr, "glserver: cannot write %s\n", p);
+    }
+    if (f) {
+        fclose(f);
+    }
+}
+
+#define PANEL_DIM_DELAY_NS 500000000ll  /* a darker state applies after this (a quick off/on is no blink) */
+
+/* the panel's state from the display light (GLCHAN_W_PANEL) and the frame buffer's partial mode (GLCHAN_W_PARTIAL):
+   sygl_panel_state. A darker state waits PANEL_DIM_DELAY_NS (the 808 turns its display light off and on again within
+   15 ms during start-up, QEMU session 2026-11-29: a DPMS cycle for that would flash the panel black); a lighter one
+   applies at once. With a panel (kms): dark = DPMS off (frames released unshown); idle = DPMS on, the backlight at
+   --idle-brightness, only the band drawn and the strip black (kms_overlay); lit = the whole screen, the light
+   service sets the backlight. Without one only the words change (tests, the test VM). */
+static void panel_tick(int kms)
+{
+    static int64_t dim_since;           /* when a darker state was first wanted (0: none pending) */
+    uint32_t pw = ld(GLCHAN_W_PANEL), pm = ld(GLCHAN_W_PARTIAL);
+    uint32_t ps = ld(GLCHAN_W_PARTIAL_START), pe = ld(GLCHAN_W_PARTIAL_END);
+    if (pm != BandMode || ps != BandStart || pe != BandEnd) {
+        BandStart = ps;
+        BandEnd = pe;
+        BandMode = pm;
+#ifdef GLSERVER_KMS
+        if (PanelShown == SYGL_PANEL_IDLE) {
+            KmsRedraw = 1;              /* the band moved (every minute, burn-in): mask the shown frame again */
+        }
+#endif
+    }
+    int want = sygl_panel_state(pw == GLCHAN_PANEL_OFF, pm, PanelOled);
+    if (want == PanelShown) {
+        dim_since = 0;                  /* nothing to do, or a darker state taken back within the delay */
+        if (pw != ld(GLCHAN_W_PANEL_DONE)) {
+            st(GLCHAN_W_PANEL_DONE, pw);
+        }
+        if (!ld(GLCHAN_W_PANEL_SHOWN) && pw) {
+            st(GLCHAN_W_PANEL_SHOWN, 1 + want);
+        }
+        return;
+    }
+    if (want > PanelShown) {
+        if (!dim_since) {
+            dim_since = now_ns();
+        }
+        if (now_ns() - dim_since < PANEL_DIM_DELAY_NS) {
+            return;
+        }
+    }
+    dim_since = 0;
+    int was = PanelShown;
+    PanelShown = want;
+#ifdef GLSERVER_KMS
+    if (kms) {
+        if (want == SYGL_PANEL_DARK) {
+            kms_panel(0);
+        } else {
+            if (was == SYGL_PANEL_DARK) {
+                kms_panel(1);
+            }
+            KmsRedraw = 1;              /* the shown frame again: masked to the band, or whole with its strip */
+        }
+        if (want == SYGL_PANEL_IDLE) {
+            backlight_pct(IdlePct);
+        } else if (want == SYGL_PANEL_LIT && LitPct > 0) {
+            backlight_pct(LitPct);
+        }
+    }
+#endif
+    (void)kms;
+    (void)was;
+    if (!Quiet) {
+        static const char *nm[3] = { "lit", "idle (partial band only)", "dark" };
+        fprintf(stderr, "glserver: panel %s (light %s, partial %s %u..%u)\n", nm[want],
+                pw == GLCHAN_PANEL_OFF ? "off" : "on", pm & 1 ? "on" : "off", ps, pe);
+    }
+    st(GLCHAN_W_PANEL_DONE, pw);
+    st(GLCHAN_W_PANEL_SHOWN, 1 + want);
+}
+
+#ifdef __ANDROID__
+/* ---- android-hosted (docs/hosted-eka2/android/): this server is a thread of the app (android-hosted/app/src/main/cpp/
+   hostedgl.c), not a process. It presents into the app's SurfaceView (present=window, present_window: the screen
+   fitted to the window on the GPU, aspect kept, centred, black bars). One server serves many boots: the app asks for
+   a device reset before it starts each new phone. The app's threads only post here; the server's loop (its GL
+   thread) does the work and acknowledges. */
+#include <android/native_window.h>
+static pthread_mutex_t AndLock = PTHREAD_MUTEX_INITIALIZER;
+static void *AndWin;                    /* the window posted by the app (a reference the server takes), */
+static int AndWinPosted;                /* and whether one (or NULL: gone) waits */
+static volatile uint32_t AndWinAsked, AndWinDone, AndResetAsked, AndResetDone, AndStop;
+
+static int and_wait(volatile uint32_t *done, uint32_t want, int ms)
+{
+    for (int i = 0; i < ms && __atomic_load_n(done, __ATOMIC_ACQUIRE) != want; i++) {
+        ring_server();
+        usleep(1000);
+    }
+    return __atomic_load_n(done, __ATOMIC_ACQUIRE) == want;
+}
+
+/* the app's UI thread: a new window (w: a reference the server takes) or NULL (surfaceDestroyed). Waits until the
+   server took it: after surfaceDestroyed returns, Android may free the old window. 1 when done, 0 on a timeout */
+int glserver_android_window(void *w)
+{
+    pthread_mutex_lock(&AndLock);
+    if (AndWinPosted && AndWin) {
+        ANativeWindow_release(AndWin);  /* an older window the server never took */
+    }
+    AndWin = w;
+    AndWinPosted = 1;
+    uint32_t want = __atomic_add_fetch(&AndWinAsked, 1, __ATOMIC_ACQ_REL);
+    pthread_mutex_unlock(&AndLock);
+    return Chan ? and_wait(&AndWinDone, want, 1000) : 1;
+}
+
+/* before the app starts a new phone: the device as after a machine reset, the board's words of the channel cleared */
+int glserver_android_reset(void)
+{
+    uint32_t want = __atomic_add_fetch(&AndResetAsked, 1, __ATOMIC_ACQ_REL);
+    return Chan ? and_wait(&AndResetDone, want, 2000) : 1;
+}
+
+void glserver_android_stop(void)
+{
+    AndStop = 1;
+    ring_server();
+}
+
+static void and_poll(SyborgGlState *s)
+{
+    uint32_t a = __atomic_load_n(&AndWinAsked, __ATOMIC_ACQUIRE);
+    if (a != AndWinDone) {
+        pthread_mutex_lock(&AndLock);
+        void *w = AndWin;
+        int posted = AndWinPosted;
+        AndWin = NULL;
+        AndWinPosted = 0;
+        pthread_mutex_unlock(&AndLock);
+        if (posted) {
+            window_take(s, w);          /* drops the old surface first; clears the new one to black */
+            if (w && s->scrFbo) {
+                present_window(s);      /* the last frame again (a still screen composes nothing new) */
+            }
+            eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
+        }
+        __atomic_store_n(&AndWinDone, a, __ATOMIC_RELEASE);
+    }
+    a = __atomic_load_n(&AndResetAsked, __ATOMIC_ACQUIRE);
+    if (a != AndResetDone) {
+        syborg_gl_reset((DeviceState *)s);
+        /* the next board attaches afresh: no bells, no direct reads until it says so (hgl.cpp HostedGlAttach) */
+        static const int board_words[] = { GLCHAN_W_FEAT_BOARD, GLCHAN_W_BRD_WAITING, GLCHAN_W_AS_SEQ, GLCHAN_W_AS_PID,
+                                           GLCHAN_W_BOARD_PID, GLCHAN_W_NONCE, GLCHAN_W_NONCE_VA, GLCHAN_W_PANEL,
+                                           GLCHAN_W_PANEL_DONE };
+        for (unsigned i = 0; i < sizeof board_words / sizeof board_words[0]; i++) {
+            st(board_words[i], 0);
+        }
+        if (s->wsurf && s->wsurf != EGL_NO_SURFACE) {   /* the old phone's picture goes */
+            eglMakeCurrent(s->dpy, s->wsurf, s->wsurf, s->ctx);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            eglSwapBuffers(s->dpy, s->wsurf);
+            eglMakeCurrent(s->dpy, syborg_gl_nosurf, syborg_gl_nosurf, s->ctx);
+        }
+        fprintf(stderr, "glserver: reset for a new phone\n");
+        __atomic_store_n(&AndResetDone, a, __ATOMIC_RELEASE);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
-    const char *chan = NULL, *kms = NULL, *phone_shm = NULL, *keys_file = NULL;
+    const char *chan = NULL, *kms = NULL, *phone_shm = NULL, *keys_file = NULL, *buttons_file = NULL;
     int selftest = 0, cpu_pin = -1, same_host = 0, replay_loops = 0, replay_fps = -1;
     const char *replay = NULL;
     int scr_w = 0, scr_h = 0, msaa_1x = -1;
@@ -1335,13 +1535,30 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--selftest") && v) { selftest = atoi(v); i++; }
         else if (!strcmp(argv[i], "--phone-shm") && v) { phone_shm = v; i++; }
         else if (!strcmp(argv[i], "--keys") && v) { keys_file = v; i++; }
+        else if (!strcmp(argv[i], "--buttons") && v) { buttons_file = v; i++; }
+#ifdef GLSERVER_KMS                     /* the key strip and the touchscreen: panel only (an Android build has neither) */
         else if (!strcmp(argv[i], "--no-strip")) { StripOn = 0; }
+        else if (!strcmp(argv[i], "--fit")) { syborg_gl_kms_fit = 1; }
+        else if (!strcmp(argv[i], "--dummy-surface")) { DummySurface = 1; }
+        else if (!strcmp(argv[i], "--window-bound")) { WindowBound = 1; }
+        else if (!strcmp(argv[i], "--compose-direct")) { syborg_gl_compose_direct = 1; }
+        else if (!strcmp(argv[i], "--present-swap")) { syborg_gl_present_swap = 1; }
+        else if (!strcmp(argv[i], "--touch-transform") && v) {
+            TouchXf.swap = !!strstr(v, "swap"); TouchXf.invx = !!strstr(v, "invx"); TouchXf.invy = !!strstr(v, "invy"); i++;
+        }
+#endif
+        /* the host profile's panel (platform/hosts/<id>.toml, tools/hosted/host_panel.py): oled keeps the partial band
+           lit at --idle-brightness percent (of --backlight's max_brightness) while the display light is off */
+        else if (!strcmp(argv[i], "--panel") && v && (!strcmp(v, "oled") || !strcmp(v, "lcd"))) { PanelOled = !strcmp(v, "oled"); i++; }
+        else if (!strcmp(argv[i], "--idle-brightness") && v && atoi(v) >= 1 && atoi(v) <= 100) { IdlePct = atoi(v); i++; }
+        else if (!strcmp(argv[i], "--backlight") && v) { BacklightDir = v; i++; }
+        else if (!strcmp(argv[i], "--lit-brightness") && v) { LitPct = atoi(v); i++; }
         else if (!strcmp(argv[i], "--same-host")) { same_host = 1; }  /* bells without --kms (tests) */
         else if (!strcmp(argv[i], "--swap-wait")) { QueuedSwap = 0; }
         else if (!strcmp(argv[i], "--flip-wait")) { QueueFlips = 0; }
         else if (!strcmp(argv[i], "--queued-swap")) { QueuedSwapForce = 1; }   /* without --kms (tests) */
         else if (!strcmp(argv[i], "--cpu") && v) { cpu_pin = atoi(v); i++; }    /* -1 auto (default), -2 none */
-        else { fprintf(stderr, "usage: glserver --chan FILE [--identity F] [--egl-configs F] [--gpu-memory-mb N] [--msaa N] [--vsync-hz N] [--kms [DEV]] [--selftest N] [--phone-shm FILE] [--keys FILE] [--no-strip] [--replay JOURNAL [--replay-loop N]]\n"); return 2; }
+        else { fprintf(stderr, "usage: glserver --chan FILE [--identity F] [--egl-configs F] [--gpu-memory-mb N] [--msaa N] [--vsync-hz N] [--kms [DEV]] [--selftest N] [--phone-shm FILE] [--keys FILE] [--buttons FILE] [--no-strip] [--panel oled|lcd] [--idle-brightness PCT] [--lit-brightness PCT] [--backlight DIR] [--replay JOURNAL [--replay-loop N]]\n"); return 2; }
     }
 #ifdef GLSERVER_KMS
     if (kms && kms_open(kms)) {
@@ -1396,13 +1613,25 @@ int main(int argc, char **argv)
     }
     Chan = m;
     signal(SIGPIPE, SIG_IGN);
+    syborg_gl_keep_current = 1;         /* this thread does all GL: no release between kicks (syborg_gl.c) */
     syborg_gl_realize((DeviceState *)s, NULL);
+#ifdef __ANDROID__
+    g_free(s->present);
+    s->present = g_strdup("window");    /* into the app's window; no read-back */
+    if (!gl_init(s)) {
+        fprintf(stderr, "glserver: no GLES context on this phone's EGL display\n");
+        return 1;
+    }
+#endif
 #ifdef GLSERVER_KMS
     if (kms && kms_start(s)) {
         return 1;
     }
+    if (kms && LitPct > 0) {
+        backlight_pct(LitPct);          /* the panel starts lit: no state change sets it (--lit-brightness) */
+    }
     if (kms && phone_shm) {
-        input_start(phone_shm, keys_file);  /* its thread keeps every CPU: started before the pinning */
+        input_start(phone_shm, keys_file, buttons_file);  /* its thread keeps every CPU: started before the pinning */
     }
     if (kms && cpu_pin != -2) {
         cpu_place(cpu_pin);
@@ -1421,6 +1650,14 @@ int main(int argc, char **argv)
     int64_t last_frame = 0;
     uint32_t last_seq = 0;
     for (unsigned idle = 0;;) {
+#ifdef __ANDROID__
+        if (AndStop) {
+            st(GLCHAN_W_SERVER_UP, 0);
+            window_take(s, NULL);
+            return 0;
+        }
+        and_poll(s);
+#endif
         /* publish each composed frame as soon as it is complete (its frame-file sequence turns even and new);
            without a frame file, every 16 ms as before. 2026-11-13 (tools/ui_compare.py): the 16 ms poll plus two
            more polling stages showed about half the composed frames in the hosted window */
@@ -1455,6 +1692,7 @@ int main(int argc, char **argv)
                 present_window(s);
             }
 #endif
+            panel_tick(kms != NULL);    /* the display light and the partial band -> lit / idle / dark */
             if (bells()) {
                 /* spin ~100 us after the last request (they come in bursts), then sleep until rung: at most until
                    the next timer, 4 ms while a page flip is pending (its event frees a buffer), else 100 ms */
@@ -1462,7 +1700,7 @@ int main(int argc, char **argv)
                 if (idle == 1) {
                     spin_from = now_ns();
                 }
-                if ((idle++ & 63) != 63 || now_ns() - spin_from < 100000) {
+                if (!one_cpu() && ((idle++ & 63) != 63 || now_ns() - spin_from < 100000)) {
                     cpu_pause();
                     continue;
                 }
@@ -1578,8 +1816,8 @@ int main(int argc, char **argv)
             } else
                 next = (t / period + 1) * period;
             while ((t = now_ns()) < next) {
-                if (next - t > 200000) {
-                    struct timespec d = { 0, next - t - 150000 };
+                if (one_cpu() || next - t > 200000) {     /* one CPU: no busy tail (it would starve the board) */
+                    struct timespec d = { 0, one_cpu() ? next - t : next - t - 150000 };
                     nanosleep(&d, NULL);
                 }
             }

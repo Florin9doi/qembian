@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Nokia N9 (RM-696) as a qembian host: mainline omap3-n9.dts + display + touchscreen.
+ * Display and touch nodes follow the N950's mainline panel node (omap3-n950.dts) and the 2017 N9 patch series
+ * (Filip Matijevic, parazyd/arm-sdk extra/patches/linux-n9-patches 0004 display, 0007 touchscreen).
+ * docs/research/n9-hosted-808.md. [inferred] the N9 "Pyrenees" panel drives like the N950 "Himalaya"
+ * (both 480x864 DSI command mode, same patch timings), so it binds the himalaya entry of panel-dsi-cm.
+ */
+#include "omap3-n9.dts"
+
+&omap3_pmx_core {
+	dsi_pins: dsi-pins {
+		pinctrl-single,pins = <
+			OMAP3_CORE1_IOPAD(0x20dc, PIN_OUTPUT | MUX_MODE1) /* dsi_dx0 - data0+ */
+			OMAP3_CORE1_IOPAD(0x20de, PIN_OUTPUT | MUX_MODE1) /* dsi_dy0 - data0- */
+			OMAP3_CORE1_IOPAD(0x20e0, PIN_OUTPUT | MUX_MODE1) /* dsi_dx1 - clk+   */
+			OMAP3_CORE1_IOPAD(0x20e2, PIN_OUTPUT | MUX_MODE1) /* dsi_dy1 - clk-   */
+			OMAP3_CORE1_IOPAD(0x20e4, PIN_OUTPUT | MUX_MODE1) /* dsi_dx2 - data1+ */
+			OMAP3_CORE1_IOPAD(0x20e6, PIN_OUTPUT | MUX_MODE1) /* dsi_dy2 - data1- */
+		>;
+	};
+
+	display_pins: display-pins {
+		pinctrl-single,pins = <
+			OMAP3_CORE1_IOPAD(0x20ca, PIN_INPUT | MUX_MODE4)  /* gpio 62 - display te */
+			OMAP3_CORE1_IOPAD(0x20fe, PIN_OUTPUT | MUX_MODE4) /* gpio 87 - display reset */
+		>;
+	};
+
+	ts_pins: ts-pins {
+		pinctrl-single,pins = <
+			/* patch 0007: muxing gpmc_nbe1 to gpio_61 (TINTX) breaks the maXTouch; left as is */
+			OMAP3_CORE1_IOPAD(0x20f2, PIN_OUTPUT | MUX_MODE4) /* dss_data11.gpio_81 -> TRESX */
+		>;
+	};
+};
+
+&vaux1 {
+	regulator-always-on;	/* needed for the Atmel maXTouch (patch 0007) */
+};
+
+&vio {
+	regulator-always-on;	/* needed for the Atmel maXTouch (patch 0007) */
+};
+
+&i2c2 {
+	/* battery: no kernel drivers. The bq24153 charger (0x6b) is held off by the TWL5031 charger controller's watchdog
+	 * (CD pin) unless that is kicked; tools/hosted/n9/charge.sh (started by init) does both over i2c, as Nokia's bme
+	 * daemon did. The gauge is a bq27521 at 0x55 [verified 2026-12-02]. (The N900 values with ti,bq27200/ti,bq24150a
+	 * here gave a gauge reading 0.07 V and a charger that never left "ready".) */
+
+	touchscreen@4b {
+		compatible = "atmel,maxtouch";
+		reg = <0x4b>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_pins>;
+		interrupt-parent = <&gpio2>;
+		interrupts = <29 IRQ_TYPE_EDGE_FALLING>;	/* gpio_61 */
+		reset-gpios = <&gpio3 17 GPIO_ACTIVE_LOW>;	/* gpio_81, TRESX active low (binding example; [inferred] 2026-12-02: with active high the probe failed -121 and the chip answered once the pin was released) */
+	};
+};
+
+&dss {
+	status = "okay";
+	vdda_video-supply = <&vdac>;
+};
+
+&dsi {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&dsi_pins>;
+	vdd-supply = <&vpll2>;
+
+	port {
+		dsi_out_ep: endpoint {
+			remote-endpoint = <&lcd0_in>;
+			lanes = <2 3 4 5 0 1>;		/* N9 (patch 0004); the N950 has <2 3 0 1 4 5> */
+		};
+	};
+
+	lcd0: panel@0 {
+		compatible = "nokia,pyrenees", "nokia,himalaya", "panel-dsi-cm";
+		reg = <0>;
+		label = "lcd0";
+		pinctrl-names = "default";
+		pinctrl-0 = <&display_pins>;
+		vpnl-supply = <&vmmc2>;
+		vddi-supply = <&vio>;
+		reset-gpios = <&gpio3 23 GPIO_ACTIVE_HIGH>;	/* 87 */
+		te-gpios = <&gpio2 30 GPIO_ACTIVE_HIGH>;	/* 62 */
+		width-mm = <48>;	/* 48.240 mm */
+		height-mm = <87>;	/* 86.832 mm */
+
+		panel-timing {
+			clock-frequency = <0>;	/* calculated by dsi */
+			hback-porch = <2>;
+			hactive = <480>;
+			hfront-porch = <0>;
+			hsync-len = <2>;
+			vback-porch = <1>;
+			vactive = <864>;
+			vfront-porch = <0>;
+			vsync-len = <1>;
+			hsync-active = <0>;
+			vsync-active = <0>;
+			de-active = <1>;
+			pixelclk-active = <1>;
+		};
+
+		port {
+			lcd0_in: endpoint {
+				remote-endpoint = <&dsi_out_ep>;
+			};
+		};
+	};
+};
+
+/ {
+	/* kernel log kept in RAM across a watchdog reset; read back from /sys/fs/pstore on the next RAM boot
+	 * [doubt: NOLO and the reset keep this DDR range] */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		ramoops@bf000000 {
+			compatible = "ramoops";
+			reg = <0xbf000000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x20000>;
+		};
+	};
+};
+
+/* 1 GHz (owner 2026-12-02: the CPU ran at NOLO's 600 MHz, the 808 unusably slow). Mainline enables OPP1G only with the
+ * AM/DM37x "speed binned" fuse (CONTROL_DEVICE_STATUS bit 9); the N9's OMAP3630 reads 0x00000C40 (bit clear), yet
+ * Harmattan ran it at 1 GHz [inferred: Nokia's parts are rated for it, binned another way]. Allowed here for every part;
+ * the voltage (1.375 V) and the ABB body bias come from omap36xx.dtsi as for a binned part. */
+&cpu0_opp_table {
+	opp-1000000000 {
+		opp-supported-hw = <0xffffffff 3>;
+		/delete-property/ turbo-mode;	/* a turbo OPP is a boost frequency, off unless cpufreq boost is set */
+	};
+};
+
+/* a boot seed for the kernel's random pool (N9 2026-12-02): no hardware RNG, getrandom() blocked ~170 s after boot,
+ * and the GL server (Mesa) with it: start.sh gave up waiting. Fixed bytes, the same every boot: nothing on this RAM-boot
+ * system uses randomness for security (no keys, no network beyond the USB cable); credited by random.trust_bootloader
+ * (default on). */
+/ {
+	chosen {
+		rng-seed = [65 61 27 c3 dd a6 6e 5c 80 8e 6c 95 9d f7 22 7e f4 ba 55 f8 8c 90 ad 4b 4d 9c d5 aa 95 21 3f 0f 4a bc c5 09 bb 2d 62 71 e6 7c 83 39 d9 14 c4 07 c5 62 e7 9a 1d 3e b4 f4 18 dd 64 1a 2f 12 67 c9];
+	};
+};
+
+/* [doubt] SGX clock: it stays at the reset default 130 MHz. At 195 MHz (assigned-clocks = <&sgx_fck>, parent core_d2_ck;
+ * <&sgx_mux_fck> deferred the module for ever) the replayed 808 frames got slower (3.9 vs 5.1 per s), also with the SGX no
+ * longer power-cycling (patch 0003) and the driver's sleeps precise (patch 0005), with the GPU only ~30% busy
+ * (docs/research/n9-hosted-808.md, 2026-12-02) */
+

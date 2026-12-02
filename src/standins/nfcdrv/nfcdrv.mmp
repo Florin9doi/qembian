@@ -1,6 +1,7 @@
 // nfcdrv.ldd stand-in: the NFC chip's driver (channel "NfcDriver") with a PN544 model, no field (nfcdrv.cpp)
 #include "../../variant.mmh"
 #include <kernel/kern_ext.mmh>
+userinclude		../_shared	// boardconfig.h: nfcdrv.off
 target			VariantTarget(nfcdrv,ldd)
 linkas			nfcdrv.ldd
 targettype		ldd

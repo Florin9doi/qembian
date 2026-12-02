@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1220 920" width="1220" height="920" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>hosted-arm64: the Nokia 808 on a 64-bit host</title>
+  <style>
+    :root { --bg:#ffffff; --fg:#1d2430; --muted:#5b6575; --line:#9aa4b2;
+            --host:#eef1f5; --hostb:#c9d0da;
+            --proc:#f7f9fc; --procb:#8a96a8;
+            --nuc:#e7f0ff; --nucb:#3b6fd4;
+            --xl:#ddeaff; --xlb:#2f5fbf;
+            --low:#f2f8ec; --lowb:#5a9a3a;
+            --kern:#e6f3dd; --kernb:#4c8a2d;
+            --guest:#fff4e0; --guestb:#c98a1a;
+            --view:#fdeef4; --viewb:#c2457a;
+            --disk:#f1ecfb; --diskb:#7a55c7;
+            --acc:#d9480f; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#12161c; --fg:#e6ebf2; --muted:#a3adbb; --line:#6b7686;
+              --host:#1b212a; --hostb:#3a4553;
+              --proc:#171c24; --procb:#56657a;
+              --nuc:#16233b; --nucb:#5b8cf0;
+              --xl:#1a2a47; --xlb:#6f9bf5;
+              --low:#17241a; --lowb:#6fb04b;
+              --kern:#1c2d1d; --kernb:#73b84f;
+              --guest:#2d2414; --guestb:#e0a63a;
+              --view:#2d1822; --viewb:#e06a9c;
+              --disk:#221b33; --diskb:#9b7be0;
+              --acc:#ff7a3d; } }
+    .bg { fill: var(--bg); }
+    .t { fill: var(--fg); font-size: 14px; }
+    .tb { fill: var(--fg); font-size: 15px; font-weight: 700; }
+    .th { fill: var(--fg); font-size: 20px; font-weight: 800; }
+    .s { fill: var(--muted); font-size: 12px; }
+    .m { fill: var(--muted); font-size: 11.5px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace; }
+    .host { fill: var(--host); stroke: var(--hostb); stroke-width: 1.5; }
+    .proc { fill: var(--proc); stroke: var(--procb); stroke-width: 2; }
+    .nuc { fill: var(--nuc); stroke: var(--nucb); stroke-width: 2; }
+    .xl { fill: var(--xl); stroke: var(--xlb); stroke-width: 1.5; }
+    .low { fill: var(--low); stroke: var(--lowb); stroke-width: 2; }
+    .kern { fill: var(--kern); stroke: var(--kernb); stroke-width: 1.5; }
+    .guest { fill: var(--guest); stroke: var(--guestb); stroke-width: 1.5; }
+    .view { fill: none; stroke: var(--viewb); stroke-width: 2; stroke-dasharray: 6 4; }
+    .disk { fill: var(--disk); stroke: var(--diskb); stroke-width: 1.5; }
+    .ar { stroke: var(--line); stroke-width: 2; fill: none; stroke-linejoin: round; marker-end: url(#a); }
+    .ar2 { marker-start: url(#a); }
+    .arA { stroke: var(--acc); stroke-width: 2.2; fill: none; marker-end: url(#aA); }
+    .lbl { fill: var(--acc); font-size: 12px; font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa4b2"/></marker>
+    <marker id="aA" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d9480f"/></marker>
+  </defs>
+  <rect class="bg" x="0" y="0" width="1220" height="920" rx="18"/>
+
+  <text class="th" x="32" y="44">hosted-arm64: the Nokia 808 (Belle FP2) as one 64-bit Linux process</text>
+  <text class="s" x="32" y="66">EPL EKA2 kernel native (arm64, ILP32) · the phone's unmodified ARM32/Thumb user side through our own translator · Pixel 3a (Cortex-A55/A75)</text>
+
+  <!-- host Linux -->
+  <rect class="host" x="24" y="84" width="1172" height="812" rx="16"/>
+  <text class="tb" x="44" y="110">Linux arm64 (postmarketOS) on the Pixel 3a</text>
+  <rect class="host" x="916" y="96" width="270" height="118" rx="10"/>
+  <text class="tb" x="932" y="120">host services</text>
+  <text class="t" x="932" y="142">GL server (KMS panel, touch, keys)</text>
+  <text class="t" x="932" y="162">host bridge daemon (Wi-Fi, BT, audio,</text>
+  <text class="t" x="932" y="180">  power, light, modem state)</text>
+  <text class="s" x="932" y="202">shared-memory channels, sockets</text>
+
+  <!-- the process -->
+  <rect class="proc" x="44" y="128" width="830" height="750" rx="14"/>
+  <text class="tb" x="62" y="154">kn_efile  —  one static executable = nucleus (LP64 PIE) + kernel image (ELF32) + "NUIMAGE1"</text>
+
+  <!-- nucleus (high memory) -->
+  <rect class="nuc" x="62" y="168" width="794" height="300" rx="12"/>
+  <text class="tb" x="80" y="194">Nucleus  ·  64-bit, above 4 GB  (src/hosted/nucleus)</text>
+  <text class="t" x="80" y="216">reserves the low 4 GB · loads the kernel image at 0xD0000000 · owns every low mapping</text>
+  <text class="t" x="80" y="235">host calls (nu_table): map / unmap / protect / discard · xlat_init / run / signal / invalidate / stop / stats / flush</text>
+  <text class="t" x="80" y="254">guest view: user memory mirrored at a 4 GB-aligned base (memfd), the kernel range not mapped → the MMU checks</text>
+
+  <!-- translator inside nucleus -->
+  <rect class="xl" x="80" y="268" width="760" height="186" rx="10"/>
+  <text class="tb" x="96" y="292">Translator  (src/hosted/xlat)  ARM32/Thumb  →  arm64</text>
+  <rect class="xl" x="96" y="304" width="132" height="62" rx="8"/><text class="tb" x="108" y="328">decode</text><text class="s" x="108" y="348">arm.isa → tables</text>
+  <rect class="xl" x="246" y="304" width="132" height="62" rx="8"/><text class="tb" x="258" y="328">lift → IR</text><text class="s" x="258" y="348">traces, call traces</text>
+  <rect class="xl" x="396" y="304" width="150" height="62" rx="8"/><text class="tb" x="408" y="328">a64 emitter</text><text class="s" x="408" y="348">flags, folds, checks</text>
+  <rect class="xl" x="564" y="304" width="132" height="62" rx="8"/><text class="tb" x="576" y="328">code cache</text><text class="s" x="576" y="348">epochs, regions</text>
+  <path class="ar" d="M228,335 L244,335"/><path class="ar" d="M378,335 L394,335"/><path class="ar" d="M546,335 L562,335"/>
+  <rect class="xl" x="714" y="304" width="112" height="62" rx="8"/><text class="tb" x="726" y="328">units</text><text class="s" x="726" y="348">one per module</text>
+  <path class="ar" d="M696,335 L712,335"/>
+  <rect class="xl" x="96" y="378" width="730" height="64" rx="8"/>
+  <text class="tb" x="112" y="400">runtime (rt): dispatcher · chaining · inline caches · shadow return stack · exec fast path</text>
+  <text class="s" x="112" y="420">epochs for block lifetime · lazy fault tables (rebuilt by re-emitting) · page states for code that changes</text>
+  <text class="s" x="112" y="436">(plain / translated-read-only / volatile) · write-fault retry · exact guest faults and stops</text>
+
+  <g transform="translate(0,60)">
+  <!-- low 4 GB -->
+  <rect class="low" x="62" y="484" width="794" height="318" rx="12"/>
+  <text class="tb" x="80" y="510">The low 4 GB  ·  the Symbian machine (ILP32)</text>
+
+  <!-- kernel -->
+  <rect class="kern" x="80" y="522" width="380" height="266" rx="10"/>
+  <text class="tb" x="96" y="546">EKA2 kernel  ·  native arm64, ILP32  @ 0xD0000000</text>
+  <text class="t" x="96" y="570">nanokernel: one nanothread runs at a time,</text>
+  <text class="t" x="96" y="588">  each a Linux thread; interrupts park it (signal)</text>
+  <text class="t" x="96" y="610">memory model: user window, local window per</text>
+  <text class="t" x="96" y="628">  process, RAM code/DLL data regions, chunks</text>
+  <text class="t" x="96" y="650">kernel platform: exec calls, exceptions, guest/</text>
+  <text class="t" x="96" y="668">  interface (xg_engine = the translator)</text>
+  <text class="t" x="96" y="690">board variant + stand-in drivers (display, GL,</text>
+  <text class="t" x="96" y="708">  NVMemory C:/E:, sound, keys, touch, light, NFC)</text>
+  <text class="t" x="96" y="730">fake modem (ISI replies), host bridge client</text>
+  <text class="s" x="96" y="756">GCC 14 -mabi=ilp32, -mgeneral-regs-only, x18 reserved</text>
+  <text class="s" x="96" y="774">src/hosted/{nkern,kernel,memmodel,variant,guest}</text>
+
+  <!-- guest memory -->
+  <rect class="guest" x="480" y="522" width="360" height="266" rx="10"/>
+  <text class="tb" x="496" y="546">The 808's user side  ·  ARM32 / Thumb</text>
+  <text class="m" x="496" y="572">0x80000000  ROM (XIP, fixed): euser, avkon …</text>
+  <text class="m" x="496" y="592">0x70000000  RAM code: ROFS/C:/E: EXEs, DLLs</text>
+  <text class="m" x="496" y="612">0x78000000  RAM DLL data</text>
+  <text class="m" x="496" y="632">0x40000000  user window: chunks, stacks</text>
+  <text class="m" x="496" y="652">0x01000000  local window: per-process heaps</text>
+  <text class="m" x="496" y="672">0x00400000  EXE data</text>
+  <text class="t" x="496" y="700">unmodified phone code: never runs natively,</text>
+  <text class="t" x="496" y="718">only as its translation</text>
+  <text class="s" x="496" y="746">guest view (dashed): the same pages at</text>
+  <text class="s" x="496" y="762">guest_base + address; ≥ 0xC0000000 unmapped</text>
+
+  <!-- guest view hint -->
+  <rect class="view" x="470" y="514" width="380" height="282" rx="12" fill="none"/>
+
+  </g>
+  <!-- disk -->
+  <rect class="disk" x="916" y="250" width="270" height="148" rx="10"/>
+  <text class="tb" x="932" y="274">on disk (persistent)</text>
+  <text class="m" x="932" y="298">/var/lib/qembian-a64-xlat</text>
+  <text class="s" x="932" y="316">translation units: one file per module,</text>
+  <text class="s" x="932" y="332">relocatable, verified on load; size cap,</text>
+  <text class="s" x="932" y="348">least recently used out, boot set kept</text>
+  <text class="m" x="932" y="370">/var/lib/qembian-a64-drives</text>
+  <text class="s" x="932" y="388">the phone's C: and E: (NVPERSIST)</text>
+
+  <rect class="disk" x="916" y="410" width="270" height="110" rx="10"/>
+  <text class="tb" x="932" y="434">the phone's ROM</text>
+  <text class="m" x="932" y="458">/rom/hybrid-pixel.img (+ .rofs)</text>
+  <text class="s" x="932" y="478">808 firmware, composed; our</text>
+  <text class="s" x="932" y="494">kernel-side modules swapped in</text>
+  <text class="s" x="932" y="510">(tools/device.py build)</text>
+
+  <!-- arrows (the gap between the nucleus, bottom y 468, and the low 4 GB, top y 544; kernel and user boxes start at y 582) -->
+  <path class="arA" d="M408,582 L408,469"/>
+  <text class="lbl" x="398" y="496" text-anchor="end">kernel → nucleus: nu_call7</text>
+  <text class="s" x="398" y="512" text-anchor="end">xlat_run, map, protect, discard</text>
+  <path class="arA" d="M440,455 L440,581"/>
+  <text class="lbl" x="450" y="496">translated code → kernel:</text>
+  <text class="s" x="450" y="512">svc = xg_k_exec, faults = xg_k_exception</text>
+  <path class="arA" d="M724,582 L724,455"/>
+  <text class="lbl" x="734" y="496">translator reads</text>
+  <text class="s" x="734" y="512">guest code</text>
+  <!-- right column (boxes at x 916; the process box ends at x 874, the low 4 GB at x 856) -->
+  <path class="ar ar2" d="M875,160 L915,160"/>
+  <path class="ar ar2" d="M827,320 L915,320"/>
+  <path class="ar ar2" d="M857,640 L888,640 L888,380 L915,380"/>
+  <path class="ar" d="M915,470 L902,470 L902,700 L857,700"/>
+  <!-- legend for the right column -->
+  <text class="tb" x="932" y="566">right-hand arrows</text>
+  <text class="s" x="932" y="590">host services ⇄ process: GL channel</text>
+  <text class="s" x="932" y="606">(shared memory), host bridge sockets</text>
+  <text class="s" x="932" y="630">units ⇄ store: loaded on a miss,</text>
+  <text class="s" x="932" y="646">new translations appended</text>
+  <text class="s" x="932" y="670">drives ⇄ machine: C: and E: read and</text>
+  <text class="s" x="932" y="686">written by the NVMemory stand-in</text>
+  <text class="s" x="932" y="710">ROM → machine: mapped at 0x80000000</text>
+  <text class="s" x="932" y="726">(execute in place), ROFS read by the</text>
+  <text class="s" x="932" y="742">loader into RAM code</text>
+</svg>

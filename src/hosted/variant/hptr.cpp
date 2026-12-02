@@ -5,6 +5,7 @@
 // Samples come from the phone window's pointer ring (hdisplay.cpp, every 10 ms: the 808's 100 Hz panel rate):
 // HostedPtrPush, one entry per sample, DOWN/UP from the left-button edge. Coordinates are absolute 0..32767
 // (QEMU's input range), as exyin expects. Original work for qembian.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 
 extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*, TUint32),
@@ -12,7 +13,7 @@ extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*,
 extern void HostedRaiseIrq(TInt aIrq);
 extern void HostedLowerIrq(TInt aIrq);
 
-static const TUint32 KPtrIo = 0xC6000000u + 0x04 * 0x1000;		// KHwBaseKmiPointer
+static const TUint32 KPtrIo = HOSTED_IO_BASE + 0x04 * 0x1000;		// KHwBaseKmiPointer
 static const TInt KPtrIrq = 3;										// EIntPointer
 static const TUint32 KPtrId = 0xc51d0006u;							// SYBORG_ID_TOUCHSCREEN
 enum { KDown = 1, KUp = 2, KMove = 4, KCoalesced = 8, KCancel = 16 };

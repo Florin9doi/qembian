@@ -31,6 +31,9 @@ SRC = os.path.join(ROOT, 'src/hosted')
 OUT = os.path.join(ROOT, 'build/hosted/htest')
 QEMU = os.path.join(ROOT, 'build/hosted/qemu/install/bin/qemu-system-aarch64')
 KERNEL = os.path.join(ROOT, 'build/hosted/linux/arch/arm64/boot/Image')
+# --arch a64 (hosted-arm64, docs/hosted-eka2/arm64/): the kernel as native arm64 ILP32 code under the nucleus, in a VM
+# whose Linux cannot run 32-bit code at all (scripts/build-hosted-kernel.sh --nocompat)
+KERNEL_NOCOMPAT = os.path.join(ROOT, 'build/hosted/linux-nocompat/arch/arm64/boot/Image')
 
 EKA = os.path.join(ROOT, 'build/epocroot/sf/os/kernelhwsrv/kernel/eka')
 EINC = os.path.join(ROOT, 'build/epocroot/epoc32/include')
@@ -218,10 +221,18 @@ KERNEL_GENERIC = ['kernel/' + n for n in (
      'common/mem', 'common/heap_hybrid', 'common/debugfunction', 'common/secure', 'nkern/nk_old',
      'common/gcchelp']     # the kernel's global operator new/delete (kernel heap); ekern.mmp builds it for MARM
 
+KCPU = 'arm'           # the CPU directory of the platform layer (nkern/linux/<cpu>): arm, or a64 (--arch a64)
+# the kernel side's base (src/hosted/include/hosted_layout.h) and our image's link address; --host-arm32 lowers both
+IMAGE_BASE = '0xd0000000'
 CC32 = ['clang', '--target=armv7a-linux-gnueabihf', '-march=armv7ve', '-marm', '-mfloat-abi=soft',
         '-O2', '-g', '-fno-omit-frame-pointer', '-Wall', '-Wno-unused-parameter', '-ffreestanding', '-fno-stack-protector', '-fno-pic',
         '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-fno-exceptions',
-        '-I', os.path.join(SRC, 'rt')]
+        '-I', os.path.join(SRC, 'rt'), '-I', os.path.join(SRC, 'rt', 'arm')]
+
+
+def nk_headers():
+    """the platform layer's headers (generic and the CPU's): a change rebuilds what includes them"""
+    return glob.glob(os.path.join(NKLINUX, '*.h')) + glob.glob(os.path.join(NKLINUX, KCPU, '*.h'))
 
 
 def kernel_flags():
@@ -237,7 +248,8 @@ def kernel_flags():
             # handler and the phone's EUSER panics on its first Leave (bug 2026-11-12, kn_efile)
             '-D__SUPPORT_CPP_EXCEPTIONS__',
             ] + (['-D__CPU_HAS_CP15_THREAD_ID_REG'] if device_cpu() in THREAD_ID_CPUS else []) + [
-            '-I', os.path.join(SRC, 'include'), '-I', NKLINUX, '-I', os.path.join(EKA, 'include/nkern'), '-I', os.path.join(EKA, 'include'),
+            '-I', os.path.join(SRC, 'include'), '-I', NKLINUX, '-I', os.path.join(NKLINUX, KCPU),
+            '-I', os.path.join(EKA, 'include/nkern'), '-I', os.path.join(EKA, 'include'),
             '-I', EINC, '-I', os.path.join(EINC, 'platform')]
 
 
@@ -261,43 +273,174 @@ def newer(out, srcs):
     return not os.path.exists(out) or any(os.path.getmtime(s) > os.path.getmtime(out) for s in srcs)
 
 
-def build():
-    os.makedirs(BOUT, exist_ok=True)
-    os.makedirs(os.path.join(BOUT, 'obj'), exist_ok=True)
-    ld = tool('aarch64-suse-linux-ld', 'aarch64-linux-gnu-ld', 'ld.lld')
+# ---- hosted-arm64: the ILP32 build (GCC 14 -mabi=ilp32; clang's ELF ILP32 emits the LP64 layout). Always
+# -ffreestanding: without it <stdint.h> comes from the LP64 sysroot and uint64_t is a 4-byte `unsigned long`
+# (docs/hosted-eka2/arm64/hacks.md). No libgcc exists for ILP32: -mno-outline-atomics keeps __atomic inline.
+GCC_A64 = 'aarch64-suse-linux-gcc'
+CC_A64 = [GCC_A64, '-mabi=ilp32', '-march=armv8-a', '-mno-outline-atomics', '-O2', '-g', '-ffreestanding',
+          '-fno-stack-protector', '-fno-pic', '-fno-builtin', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+          '-fno-omit-frame-pointer', '-ffixed-x18', '-Wall', '-Wno-unused-parameter', '-Wno-misleading-indentation',
+          '-I', os.path.join(SRC, 'rt'), '-I', os.path.join(SRC, 'rt', 'a64')]
+# the nucleus: LP64 static PIE, C11 freestanding, -Werror (plan section 5.8)
+CC_NUCLEUS = [GCC_A64, '-std=c11', '-O2', '-g', '-ffreestanding', '-fPIE', '-fno-stack-protector', '-fno-builtin',
+              '-nostdlib', '-Wall', '-Wextra', '-Werror', '-mno-outline-atomics', '-ffixed-x18', '-static-pie',
+              # no FP/SIMD in nucleus (and translator) C: a kernel diversion can interrupt translated code, save only the
+              # general registers and reach the nucleus; guest d0-d15 live in v8-v23 (jit-abi.md)
+              '-mgeneral-regs-only',
+              '-Wl,--no-dynamic-linker', '-Wl,-z,noexecstack', '-Wl,-e,_start']
+
+
+# the kernel and everything linked with it: no FP/SIMD in kernel code (the diversion and exception stubs then need not
+# save it), x18 never used (the stubs branch through it: a64/ncthrd_cpu.cpp)
+CC_A64_KERNEL = CC_A64 + ['-mgeneral-regs-only', '-ffixed-x18', '-fno-exceptions']
+
+
+def kernel_flags_a64():
+    """kernel_flags() for GCC: the GCC prefix before gcce.h, no clang-only flags, -fpermissive for Symbian's
+    operator new(TUint) (GCC's ILP32 size_t is unsigned long: docs/hosted-eka2/arm64/p0-facts.md P0.1)"""
+    kf = [f for f in kernel_flags() if f != '-fdeclspec']
+    i = kf.index('-include')
+    kf[i:i] = ['-include', os.path.join(NKLINUX, 'gcc_prefix.h')]
+    return kf + ['-fpermissive']
+
+
+def combine(nucleus, image, out):
+    """one executable: [nucleus][ILP32 image][trailer "NUIMAGE1" + u64 image offset] (nucleus.c nu_find_image)"""
+    import struct
+    n = open(nucleus, 'rb').read()
+    pad = (-len(n)) % 16
+    data = n + b'\0' * pad + open(image, 'rb').read() + b'NUIMAGE1' + struct.pack('<Q', len(n) + pad)
+    if not os.path.exists(out) or open(out, 'rb').read() != data:
+        open(out, 'wb').write(data)
+        os.chmod(out, 0o755)
+
+
+def build_a64():
+    """--arch a64: the nucleus, rt/a64 and the ILP32 tests (tests/a64/t_*.c), each as nucleus + image"""
+    out = os.path.join(OUT, 'a64', DEVICE or 'generic')		# the built-in modules are the device's
+    os.makedirs(os.path.join(out, 'obj'), exist_ok=True)
+    os.makedirs(os.path.join(out, 't'), exist_ok=True)
+    ld = tool('aarch64-suse-linux-ld', 'aarch64-linux-gnu-ld')
     gcc64 = tool('aarch64-suse-linux-gcc', 'aarch64-linux-gnu-gcc')
-    objcopy = tool('aarch64-suse-linux-objcopy', 'aarch64-linux-gnu-objcopy', 'llvm-objcopy')
-    hdrs = glob.glob(os.path.join(SRC, 'rt', '*.h'))
+    ndir = os.path.join(SRC, 'nucleus')
+    nsrcs = sorted(glob.glob(os.path.join(ndir, '*.[cSh]')))
+    # the translator (src/hosted/xlat), LP64 code in the nucleus (nucleus/nu_xlat.c): every module but the evaluator
+    # HTEST_XLAT_DIR: another translator tree (a snapshot while someone changes src/hosted/xlat: git archive HEAD)
+    xdir = os.environ.get('HTEST_XLAT_DIR') or os.path.join(SRC, 'xlat')
+    xmods = ('decode', 'ir', 'helpers', 'a64', 'unit', 'rt')
+    xsrcs = [f for d in xmods for f in sorted(glob.glob(os.path.join(xdir, d, '*.[cS]')))]
+    xdeps = xsrcs + [f for d in xmods for f in glob.glob(os.path.join(xdir, d, '*.h')) + glob.glob(os.path.join(xdir, d, 'gen', '*'))] + \
+        [os.path.join(SRC, 'guest', 'guest.h')]
+    xinc = [a for d in xmods for a in ('-I', os.path.join(xdir, d))] + ['-I', os.path.join(SRC, 'guest')]
+    nucleus = os.path.join(out, 'nucleus')
+    if newer(nucleus, nsrcs + xdeps):
+        # the translator build's identity: persistent units of another build are ignored (rt/xr.h unit_build_id)
+        import hashlib
+        bid = hashlib.sha1(b''.join(open(f, 'rb').read() for f in sorted(xdeps) if os.path.isfile(f))).hexdigest()[:16]
+        run(CC_NUCLEUS + xinc + ['-DNU_XLAT_BUILD_ID=0x%sull' % bid, '-o', nucleus] + [x for x in nsrcs if not x.endswith('.h')] + xsrcs)
+    hdrs = glob.glob(os.path.join(SRC, 'rt', '*.h')) + glob.glob(os.path.join(SRC, 'rt', 'a64', '*.h')) + \
+        [os.path.join(ndir, 'nu.h')]
     rt = []
-    for s in sorted(glob.glob(os.path.join(SRC, 'rt', '*.[cS]'))):
-        o = os.path.join(BOUT, 'obj', os.path.basename(s) + '.o')
+    for s in sorted(glob.glob(os.path.join(SRC, 'rt', '*.c'))) + sorted(glob.glob(os.path.join(SRC, 'rt', 'a64', '*.[cS]'))):
+        o = os.path.join(out, 'obj', 'rt_' + os.path.relpath(s, os.path.join(SRC, 'rt')).replace('/', '_') + '.o')
         if newer(o, [s] + hdrs):
-            run(CC32 + ['-c', s, '-o', o])
+            run(CC_A64_KERNEL + ['-c', s, '-o', o])
         rt.append(o)
-    # the nanokernel
+    # the nanokernel: generic EPL sources + nkern/linux + nkern/linux/a64, with the kernel's flags made GCC's
     nk = []
+    kf = kernel_flags_a64()
+    khdrs = hdrs + nk_headers() + [os.path.join(NKLINUX, 'gcc_prefix.h')]
     if os.path.isdir(EKA):
-        khdrs = hdrs + glob.glob(os.path.join(NKLINUX, '*.h'))
-        srcs = [os.path.join(EKA, 'nkern', n + '.cpp') for n in NKERN_GENERIC] + \
-            sorted(glob.glob(os.path.join(NKLINUX, '*.cpp')))
-        for s in srcs:
-            o = os.path.join(BOUT, 'nkobj', os.path.basename(s) + '.o')
+        for src in [os.path.join(EKA, 'nkern', n + '.cpp') for n in NKERN_GENERIC] + \
+                sorted(glob.glob(os.path.join(NKLINUX, '*.cpp'))) + sorted(glob.glob(os.path.join(NKLINUX, 'a64', '*.cpp'))):
+            o = os.path.join(out, 'nkobj', os.path.relpath(src, os.path.dirname(NKLINUX) if src.startswith(NKLINUX) else EKA).replace('/', '_') + '.o')
             os.makedirs(os.path.dirname(o), exist_ok=True)
-            if newer(o, [s] + khdrs):
-                run(CC32 + kernel_flags() + ['-c', s, '-o', o])
+            if newer(o, [src] + khdrs):
+                run(CC_A64_KERNEL + kf + ['-c', src, '-o', o])
             nk.append(o)
+    tests = []
+    # the kernel layer and the kn_* tests (P3a step 4): ILP32 images combined with the nucleus
+    def link_kn(o, name, objs):
+        img = os.path.join(out, 'obj', name + '.img')
+        exe = os.path.join(out, 't', name)
+        if newer(img, [o] + objs):
+            run([ld, '-m', 'aarch64linux32', '-static', '-e', '_start', '-Ttext-segment=' + IMAGE_BASE, '-z', 'noexecstack',
+                 '-o', img, o] + objs)
+        combine(nucleus, img, exe)
+        return exe
+    if nk and os.environ.get('HTEST_A64_KERNEL', '1') != '0':
+        tests += kernel_layer(out, rt, nk, hdrs, link_kn)[1]
+    # tests: the portable ones of tests/ (no `// htest-arch: arm` first line) and tests/a64/
+    srcs = [x for x in sorted(glob.glob(os.path.join(SRC, 'tests', 't_*.c')) + glob.glob(os.path.join(SRC, 'tests', 't_*.cpp')) +
+                              glob.glob(os.path.join(SRC, 'tests', 'nk_*.cpp')))
+            if not open(x).readline().startswith('// htest-arch: arm')]
+    srcs += sorted(glob.glob(os.path.join(SRC, 'tests', 'a64', '[tn][_k]*.c')) + glob.glob(os.path.join(SRC, 'tests', 'a64', 'nk_*.cpp')))
+    for s in srcs:
+        name = os.path.splitext(os.path.basename(s))[0]
+        o = os.path.join(out, 'obj', name + '.o')
+        img = os.path.join(out, 'obj', name + '.img')
+        exe = os.path.join(out, 't', name)
+        kernel = os.path.basename(s).startswith('nk_')
+        if kernel and not nk:
+            continue
+        if newer(o, [s] + hdrs + (khdrs if kernel else [])):
+            if kernel:
+                run(CC_A64_KERNEL + kf + ['-c', s, '-o', o])
+            else:
+                run(CC_A64 + (['-x', 'c++', '-fno-rtti', '-fno-exceptions'] if s.endswith('.cpp') else []) + ['-c', s, '-o', o])
+        if newer(img, [o] + rt + (nk if kernel else [])):
+            # the image at 0xD0000000, as the 32-bit build links the kernel (outside every Symbian region)
+            run([ld, '-m', 'aarch64linux32', '-static', '-e', '_start', '-Ttext-segment=' + IMAGE_BASE, '-z', 'noexecstack',
+                 '-o', img, o] + (nk if kernel else []) + rt)
+        combine(nucleus, img, exe)
+        tests.append(exe)
+    # LP64 programs of the translator's arm64 back end (src/hosted/xlat/a64/tests/l_*.c: plain static arm64 programs, no
+    # nucleus; the translator runs LP64 in the nucleus process)
+    a64dir = os.path.join(SRC, 'xlat', 'a64')
+    stubs = sorted(glob.glob(os.path.join(a64dir, '*.S')))
+    for s in sorted(glob.glob(os.path.join(a64dir, 'tests', 'l_*.c'))):
+        exe = os.path.join(out, 't', os.path.splitext(os.path.basename(s))[0])
+        deps = [s] + stubs + glob.glob(os.path.join(a64dir, '*.h')) + [os.path.join(SRC, 'guest', 'guest.h')]
+        if newer(exe, deps):
+            run([GCC_A64, '-std=c11', '-O2', '-g', '-ffreestanding', '-nostdlib', '-static', '-fno-pie', '-no-pie',
+                 '-fno-stack-protector', '-mno-outline-atomics', '-ffixed-x18', '-Wall', '-Wextra', '-Werror',
+                 '-I', a64dir, '-o', exe, s] + stubs)
+        tests.append(exe)
+    init = os.path.join(out, 'init')
+    isrc = os.path.join(SRC, 'init', 'init.c')
+    if newer(init, [isrc]):
+        run([gcc64, '-static', '-O2', '-Wall', '-o', init, isrc])
+    return init, tests
+
+
+def kernel_layer(bout, rt, nk, hdrs, link):
+    """the kernel layer (generic EPL kernel sources + our memory model, kernel platform, test variant, built-in
+    kernel modules) and the kn_* tests, for the CPU of KCPU: arm (clang, ARM32) or a64 (GCC 14 ILP32, hosted-arm64
+    P3a). link(o, name, objs) links one kn_* test and returns its executable."""
+    a64 = KCPU == 'a64'
+    cc = CC_A64_KERNEL if a64 else CC32
+    kfl = kernel_flags_a64() if a64 else kernel_flags()
+    emul = 'aarch64linux32' if a64 else 'armelf_linux_eabi'
+    ld = tool('aarch64-suse-linux-ld', 'aarch64-linux-gnu-ld', 'ld.lld')
+    objcopy = tool('aarch64-suse-linux-objcopy', 'aarch64-linux-gnu-objcopy', 'llvm-objcopy')
     # the kernel layer: generic sources + our memory model, kernel platform and test variant
     kern = []
     kflags = ['-I', os.path.join(SRC, 'kernel/linux'), '-I', os.path.join(SRC, 'memmodel/linux'),
               '-I', os.path.join(EKA, 'include/kernel'), '-I', os.path.join(EKA, 'common'),
               '-I', os.path.join(EKA, 'include/drivers'), '-D__EXPORT_MEMCPY__']
     if nk:
-        khdrs = hdrs + glob.glob(os.path.join(NKLINUX, '*.h')) + glob.glob(os.path.join(SRC, 'kernel/linux/*.h')) + \
+        khdrs = hdrs + nk_headers() + glob.glob(os.path.join(SRC, 'kernel/linux/*.h')) + [os.path.join(SRC, 'guest', 'guest.h')] + \
             glob.glob(os.path.join(SRC, 'memmodel/linux/*.h')) + glob.glob(os.path.join(SRC, 'include/*.h')) + \
-            glob.glob(os.path.join(SRC, 'include/board/*.h')) + [os.path.join(ROOT, 'src/standins/_shared/iscpeer.inl'), os.path.join(ROOT, 'src/standins/_shared/iscrx.h'), os.path.join(ROOT, 'src/qemu-syborg/hw/arm/syborg_modem_core.h'), os.path.join(ROOT, 'src/qemu-syborg/hw/arm/syborg_ccpu.h')]
-        ksrcs = [os.path.join(EKA, n + '.cpp') for n in KERNEL_GENERIC] + \
+            glob.glob(os.path.join(SRC, 'include/board/*.h')) + [os.path.join(ROOT, 'src/standins/_shared/iscpeer.inl'), os.path.join(ROOT, 'src/standins/_shared/iscrx.h'), os.path.join(ROOT, 'src/qemu-syborg/hw/arm/syborg_modem_core.h'), os.path.join(ROOT, 'src/qemu-syborg/hw/arm/syborg_ccpu.h'), os.path.join(ROOT, 'src/qemu-syborg/hw/arm/syborg_light.h'), os.path.join(ROOT, 'src/qemu-syborg/hw/arm/syborg_hostbridge.h')]
+        # array_eabi: the ARM EABI's __cxa_vec_*/__aeabi_vec_* helpers; GCC for arm64 emits array new/delete inline and
+        # never calls them [inferred: no reference in the a64 objects], and its operator new[] address does not compile
+        # with GCC's ILP32 size_t (unsigned long) - hosted-arm64 hacks.md P3a
+        ksrcs = [os.path.join(EKA, n + '.cpp') for n in KERNEL_GENERIC if not (a64 and n == 'kernel/array_eabi')] + \
             sorted(glob.glob(os.path.join(SRC, 'memmodel/linux/*.cpp'))) + \
             sorted(glob.glob(os.path.join(SRC, 'kernel/linux/*.cpp'))) + \
+            sorted(glob.glob(os.path.join(SRC, 'kernel/linux', KCPU, '*.cpp'))) + \
+            [os.path.join(SRC, 'guest', 'guest.cpp')] + \
+            sorted(glob.glob(os.path.join(SRC, 'guest', 'native' if KCPU == 'arm' else 'xlat', '*.cpp'))) + \
             sorted(glob.glob(os.path.join(SRC, 'variant/*.cpp')))
         # built-in kernel modules (src/hosted/kernel/linux/kmodules.cpp): each defines KernelModuleEntry
         # (and CreateLogicalDevice / CreatePhysicalDevice), so each gets its own names; a generated table
@@ -314,7 +457,7 @@ def build():
             for m in msrcs:
                 kmods[m if os.path.isabs(m) else os.path.join(EKA, m)] = mname
         ksrcs += list(kmods)
-        table = os.path.join(BOUT, 'kmodules_table.cpp')
+        table = os.path.join(bout, 'kmodules_table.cpp')
         lines = ['// generated by tools/hosted/htest.py from KMODULES', '#include <e32def.h>',
                  'struct SHostedModule { const char* iName; TInt (*iEntry)(TInt); TAny* (*iFactory)(); '
                  'void (**iCtors)(); void (**iCtorsEnd)(); TUint8* iData; TUint8* iDataEnd; TUint8* iBss; TUint8* iBssEnd; };']
@@ -341,7 +484,7 @@ def build():
         ksrcs.append(table)
         modobjs = {}
         for s in ksrcs:
-            o = os.path.join(BOUT, 'kobj', s.replace(EKA + '/', '').replace(SRC + '/', '').replace('/', '_') + '.o')
+            o = os.path.join(bout, 'kobj', s.replace(EKA + '/', '').replace(SRC + '/', '').replace('/', '_') + '.o')
             if SRC_MACROS.get(s):      # per-device builds of one source (lcd_n95 vs fb): own objects
                 import hashlib
                 o = o[:-2] + '-' + hashlib.md5(' '.join(SRC_MACROS[s]).encode()).hexdigest()[:8] + '.o'
@@ -364,7 +507,7 @@ def build():
                           # board/ first: its syborg.h routes register access to the hosted I/O bus, then #include_next
                           '-I', os.path.join(SRC, 'include/board'),
                           '-I', os.path.join(ROOT, 'build/epocroot/sf/adapt/qemu/baseport/syborg/specific')]
-            if s.endswith('variant/hmodem.cpp'):
+            if s.endswith(('variant/hmodem.cpp', 'variant/hhw.cpp', 'variant/hlight.cpp', 'variant/hhostbridge.cpp')):
                 extra = extra + ['-I', MODEM_CORE_DIR, '-I', os.path.join(SRC, 'include/board')]
             if s.endswith('kernel/scodeseg.cpp'):
                 # its code segment lookups pass a tagged (odd) pointer as a DCodeSeg& and test bit 0 in the
@@ -372,7 +515,7 @@ def build():
                 # away: no code segment is ever found by address or name. Bug 2026-11-12 (kn_boot checks).
                 extra = extra + ['-O0']
             if newer(o, [s] + khdrs):
-                run(CC32 + kernel_flags() + kflags + extra + ['-c', fixed_source(s), '-o', o])
+                run(cc + kfl + kflags + extra + ['-c', fixed_source(s), '-o', o])
                 if s in kmods:
                     # its static constructors run when the kernel starts the module (as the kernel's
                     # loader runs a kernel DLL's), not before main: own section, run by HostedAddExtension
@@ -386,9 +529,9 @@ def build():
             [os.path.join(SRC, 'include/board/syborg_modem_env.h')]
         for cname in ('syborg_modem_core.c', 'syborg_ccpu.c'):
             core = os.path.join(MODEM_CORE_DIR, cname)
-            o = os.path.join(BOUT, 'kobj', cname + '.o')
+            o = os.path.join(bout, 'kobj', cname + '.o')
             if newer(o, [core] + chdrs):
-                run(CC32 + ['-x', 'c', '-std=gnu11', '-DSYBMODEM_HOSTED', '-I', MODEM_CORE_DIR,
+                run(cc + ['-x', 'c', '-std=gnu11', '-DSYBMODEM_HOSTED', '-I', MODEM_CORE_DIR,
                             '-I', os.path.join(SRC, 'include/board'), '-c', core, '-o', o])
             kern.append(o)
         # each module is a separate DLL on the phone: one partial link per module with only its entry
@@ -401,7 +544,7 @@ def build():
             out = subprocess.run([nmtool, '-u'] + objs, capture_output=True, text=True, check=True).stdout
             return {l.split()[-1] for l in out.splitlines() if l.strip() and not l.endswith(':')}
         for mname, objs in sorted(modobjs.items()):
-            mo = os.path.join(BOUT, 'kmod', mname + '.o')
+            mo = os.path.join(bout, 'kmod', mname + '.o')
             os.makedirs(os.path.dirname(mo), exist_ok=True)
             others = kern + [o for n, os_ in modobjs.items() if n != mname for o in os_]
             if newer(mo, objs) or newer(mo, others) or newer(mo, [os.path.abspath(__file__)]):
@@ -410,7 +553,7 @@ def build():
                 lds = mo + '.lds'
                 open(lds, 'w').write('SECTIONS {\n  kmoddata_%s : { *(.data .data.*) }\n'
                                      '  kmodbss_%s : { *(.bss .bss.* COMMON) }\n}\n' % (mname, mname))
-                run([ld, '-m', 'armelf_linux_eabi', '-r', '-T', lds, '-o', mo] + objs)
+                run([ld, '-m', emul, '-r', '-T', lds, '-o', mo] + objs)
                 keep = {'%s_%s' % (mname, f) for f in ('KernelModuleEntry', 'CreateLogicalDevice', 'CreatePhysicalDevice')}
                 keep |= undefined(others)
                 nm = subprocess.run([nmtool, mo], capture_output=True, text=True, check=True).stdout
@@ -423,24 +566,60 @@ def build():
                 lf = mo + '.localize'
                 open(lf, 'w').write('\n'.join(loc) + '\n')
                 run([objcopy, '--remove-section=.group', '--localize-symbols=' + lf, mo])
-        kern += [os.path.join(BOUT, 'kmod', n + '.o') for n in sorted(modobjs)]
+        kern += [os.path.join(bout, 'kmod', n + '.o') for n in sorted(modobjs)]
     tests = []
     for s in sorted(glob.glob(os.path.join(SRC, 'tests', 'kn_*.cpp'))):
         if not kern:
             continue
         name = os.path.splitext(os.path.basename(s))[0]
-        o = os.path.join(BOUT, 'obj', name + '.o')
+        o = os.path.join(bout, 'obj', name + '.o')
+        # khdrs too: the tests read kernel structures (memmodel.h). Bug 2026-12-02: kn_efile kept an old DWin32CodeSeg layout
+        # after memmodel.h gained fields, read iRamCodeRun as 0x238 and failed its query-page checks
+        if newer(o, [s] + hdrs + khdrs + glob.glob(os.path.join(SRC, 'tests', '*.h')) + [os.path.join(MODEM_CORE_DIR, h) for h in ('syborg_light.h', 'syborg_hostbridge.h')]):
+            # MODEM_CORE_DIR: the board headers shared with QEMU (syborg_light.h for kn_light)
+            run(cc + kfl + kflags + ['-I', os.path.join(SRC, 'tests'), '-I', MODEM_CORE_DIR,
+                       '-I', os.path.join(SRC, 'include/board'), '-c', s, '-o', o])
+        tests.append(link(o, name, kern + nk + rt))
+    return kern, tests
+
+
+def build():
+    os.makedirs(BOUT, exist_ok=True)
+    os.makedirs(os.path.join(BOUT, 'obj'), exist_ok=True)
+    ld = tool('aarch64-suse-linux-ld', 'aarch64-linux-gnu-ld', 'ld.lld')
+    gcc64 = tool('aarch64-suse-linux-gcc', 'aarch64-linux-gnu-gcc')
+    objcopy = tool('aarch64-suse-linux-objcopy', 'aarch64-linux-gnu-objcopy', 'llvm-objcopy')
+    hdrs = glob.glob(os.path.join(SRC, 'rt', '*.h')) + glob.glob(os.path.join(SRC, 'rt', 'arm', '*.h'))
+    rt = []
+    # the runtime: portable part + the CPU's part (rt/arm; rt/a64 is the ILP32 kernel's, build_a64)
+    for s in sorted(glob.glob(os.path.join(SRC, 'rt', '*.[cS]'))) + sorted(glob.glob(os.path.join(SRC, 'rt', 'arm', '*.[cS]'))):
+        o = os.path.join(BOUT, 'obj', os.path.relpath(s, os.path.join(SRC, 'rt')).replace('/', '_') + '.o')
+        if newer(o, [s] + hdrs):
+            run(CC32 + ['-c', s, '-o', o])
+        rt.append(o)
+    # the nanokernel
+    nk = []
+    if os.path.isdir(EKA):
+        khdrs = hdrs + nk_headers()
+        srcs = [os.path.join(EKA, 'nkern', n + '.cpp') for n in NKERN_GENERIC] + \
+            sorted(glob.glob(os.path.join(NKLINUX, '*.cpp'))) + sorted(glob.glob(os.path.join(NKLINUX, 'arm', '*.cpp')))
+        for s in srcs:
+            o = os.path.join(BOUT, 'nkobj', os.path.basename(s) + '.o')
+            os.makedirs(os.path.dirname(o), exist_ok=True)
+            if newer(o, [s] + khdrs):
+                run(CC32 + kernel_flags() + ['-c', s, '-o', o])
+            nk.append(o)
+    def link_kn(o, name, objs):
         exe = os.path.join(BOUT, 't', name)
         os.makedirs(os.path.dirname(exe), exist_ok=True)
-        if newer(o, [s] + hdrs + glob.glob(os.path.join(SRC, 'tests', '*.h'))):
-            run(CC32 + kernel_flags() + kflags + ['-I', os.path.join(SRC, 'tests'), '-c', s, '-o', o])
-        if newer(exe, [o] + rt + nk + kern):
+        if newer(exe, [o] + objs):
             # the hosted kernel's own image lives outside every Symbian region (user data 0x00400000+,
             # ROM 0x80000000+, kernel data 0xC8000000-0xC9200000): at 0xD0000000. Bug 2026-11-12: at
             # 0x10000 its .bss covered 0x00400000 and efile.exe's data area could not be mapped.
-            run([ld, '-m', 'armelf_linux_eabi', '-static', '-e', '_start', '-Ttext-segment=0xd0000000',
-                 '-o', exe, o] + kern + nk + rt)
-        tests.append(exe)
+            run([ld, '-m', 'armelf_linux_eabi', '-static', '-e', '_start', '-Ttext-segment=' + IMAGE_BASE,
+                 '-o', exe, o] + objs)
+        return exe
+    kern, tests = kernel_layer(BOUT, rt, nk, hdrs, link_kn) if nk else ([], [])
     # Symbian's standalone nanokernel suite (kerneltest/e32test/nkernsa) on the hosted platform: nk_sa
     sa = os.path.join(ROOT, 'build/epocroot/sf/os/kernelhwsrv/kerneltest/e32test/nkernsa')
     if nk and os.path.isdir(sa):
@@ -455,7 +634,7 @@ def build():
         for s in srcs:
             o = os.path.join(BOUT, 'saobj', os.path.basename(s) + '.o')
             os.makedirs(os.path.dirname(o), exist_ok=True)
-            if newer(o, [s] + hdrs + glob.glob(os.path.join(NKLINUX, '*.h'))):
+            if newer(o, [s] + hdrs + nk_headers()):
                 run(CC32 + kernel_flags() + ['-I', inc, '-I', os.path.join(EKA, 'include/kernel'),
                                              '-D__STANDALONE_NANOKERNEL__', '-c', s, '-o', o])
             objs.append(o)
@@ -473,7 +652,7 @@ def build():
         o = os.path.join(BOUT, 'obj', name + '.o')
         exe = os.path.join(BOUT, 't', name)
         os.makedirs(os.path.dirname(exe), exist_ok=True)
-        if newer(o, [s] + hdrs + glob.glob(os.path.join(NKLINUX, '*.h'))):
+        if newer(o, [s] + hdrs + nk_headers()):
             run(CC32 + kernel_flags() + ['-c', s, '-o', o])
         if newer(exe, [o] + rt + nk):
             run([ld, '-m', 'armelf_linux_eabi', '-static', '-e', '_start', '-Ttext-segment=0x10000',
@@ -565,9 +744,11 @@ def hosted_seed(src, dev):
 HOSTED_HOLD_REPLIES = ()
 
 
-def rom_setup(dev):
+def rom_setup(dev, variant=None):
     """the phone ROM for the ROM tests (nk_rom): (share dir, args text) or (None, None).
-    Only addresses go into the initramfs; the ROM itself is shared read-only over 9p from its build dir."""
+    Only addresses go into the initramfs; the ROM itself is shared read-only over 9p from its build dir.
+    variant: a ROM variant of the profile ([rom.variants.V], built by tools/device.py build --variant V) instead of
+    the default hybrid.img (the Pixel bundle: the host profile's [bundle] rom_variant)."""
     if not dev:
         return None, None
     env = dict(os.environ, SYBORG_DEVICE=dev)
@@ -581,6 +762,10 @@ def rom_setup(dev):
     # our kernel-side modules (the hosted kernel substitutes its own builds of them by name) and our
     # header (personality bits). EUSER is the phone's: its exports/stubs come from the stock index.
     flat, cj = paths.get('rom', '').strip(), paths.get('core_json', '').strip()
+    if variant:
+        img = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/device.py'), 'get',
+                              'rom.variants.%s.image' % variant], env=env, capture_output=True, text=True).stdout.strip()
+        flat = os.path.join(os.path.dirname(flat), img or 'hybrid-%s.img' % variant)
     if not (os.path.exists(flat) and os.path.exists(cj)):
         return None, None
     real = os.path.realpath(flat)
@@ -608,6 +793,16 @@ def rom_setup(dev):
         pass
     args = 'rom /rom/%s\nbase %x\nsize %x\neuser_expdir %x\nstubs %x %x\npersonality %x\n' % (
         os.path.basename(real), idx['base'], len(img), im['expdir'], lo, hi, pers)
+    # the fast exec numbers nk_rom's EUSER calls use, from the personality's exec map (sym92: F0f/F10, Belle's sym102:
+    # F0d/F0e). Bug 2026-12-01: nk_rom had the 9.2 numbers built in and failed on the 808
+    try:
+        emap = open(os.path.join(ROOT, 'personalities', name, 'exec.map')).read()
+        for nm, key in (('FastCounter', 'fastexec_fastcounter'), ('NTickCount', 'fastexec_ntickcount')):
+            m = re.search(r'^F([0-9a-fA-F]+)\s+%s\b' % nm, emap, re.M)
+            if m:
+                args += '%s %s\n' % (key, m.group(1))
+    except (OSError, NameError):
+        pass
     # the phone's RAM (profile board.ram_mb, as QEMU's -m): the kernel's default is 128 MB (bug 2026-11-28)
     ram = subprocess.run([sys.executable, os.path.join(ROOT, 'tools/device.py'), 'get', 'board.ram_mb'], env=env,
                          capture_output=True, text=True).stdout.strip()
@@ -657,7 +852,8 @@ def pack(init, tests, extra=()):
             ('init', x, open(init, 'rb').read())]
     ents += [('t/' + os.path.basename(t), x, open(t, 'rb').read()) for t in tests]
     ents += [(n, stat.S_IFREG | 0o644, data.encode()) for n, data in extra]
-    img = os.path.join(OUT, 'initramfs.cpio')
+    # --host-arm32 builds are for the N9, never the VM: their own file, so the shared VM image stays as it was
+    img = os.path.join(OUT, 'initramfs-arm32.cpio' if IMAGE_BASE != '0xd0000000' else 'initramfs.cpio')
     cpio(img, ents)
     return img
 
@@ -821,7 +1017,8 @@ def run_phone(img, a):
 
 
 def run_all(img, names, a):
-    for p, how in ((QEMU, 'scripts/build-hosted-qemu.sh'), (KERNEL, 'scripts/build-hosted-kernel.sh')):
+    for p, how in ((QEMU, 'scripts/build-hosted-qemu.sh'),
+                   (KERNEL, 'scripts/build-hosted-kernel.sh' + (' --nocompat' if a.arch == 'a64' else ''))):
         if not os.path.exists(p):
             sys.exit('htest: %s missing: run %s' % (p, how))
     configs = MATRIX if a.matrix else [(a.cpu, a.smp)]
@@ -895,8 +1092,15 @@ def main():
     ap.add_argument('--xtrace', type=int, default=0, metavar='N', help='print the first N trapped exec calls '
                     '(name them: tools/hosted/execnames.py)')
     ap.add_argument('-j', '--jobs', type=int, default=1, help='split the tests over N QEMUs run in parallel')
-    ap.add_argument('--rom', default=os.environ.get('SYBORG_DEVICE', 'nokia-n95-8gb-rm320'),
+    ap.add_argument('--rom', default=None,
                     help='device whose composed core ROM the ROM tests map (shared read-only); "" for none')
+    ap.add_argument('--arch', default='arm', choices=('arm', 'a64'),
+                    help='arm: the 32-bit kernel (the reference); a64: the ILP32 kernel under the nucleus, in a VM '
+                         'without 32-bit support (hosted-arm64)')
+    ap.add_argument('--host-arm32', action='store_true',
+                    help='for a 32-bit ARM Linux host (Nokia N9: Cortex-A8, user space below 0xBF000000): ARMv7-A '
+                         'without the divide/virtualization extensions, the kernel side at 0x90000000 '
+                         '(HOSTED_KSIDE_BASE), our image at 0xA0000000; output in build/hosted/htest/dev/<rom>-arm32')
     ap.add_argument('--matrix', action='store_true',
                     help='run on every machine config (%s) in parallel' % ', '.join('%s/smp%d' % c for c in MATRIX))
     a = ap.parse_args()
@@ -904,9 +1108,25 @@ def main():
     if a.timeout is None:
         a.timeout = 60
     global DEVICE, BOUT
+    if a.rom is None:	# arm: $SYBORG_DEVICE or the N95; a64 (hosted-arm64 is 808-only): none unless asked
+        a.rom = os.environ.get('SYBORG_DEVICE', 'nokia-n95-8gb-rm320') if a.arch == 'arm' else ''
     DEVICE = a.rom
     BOUT = os.path.join(OUT, 'dev', a.rom or 'generic')
-    init, tests = build()
+    if a.host_arm32:
+        global IMAGE_BASE
+        IMAGE_BASE = '0xa0000000'
+        CC32[CC32.index('-march=armv7ve')] = '-march=armv7-a'
+        CC32.append('-DHOSTED_KSIDE_BASE=0x90000000u')
+        CC32.append('-DHOSTED_NO_GENERIC_TIMER')     # Cortex-A8: no CNTVCT/CNTFRQ (clock_gettime instead)
+        CC32.append('-DHOSTED_DATA_NOEXEC')          # user data read/write, execute per page (memmodel.h)
+        BOUT += '-arm32'
+    if a.arch == 'a64':
+        global KERNEL, KCPU
+        KERNEL = KERNEL_NOCOMPAT
+        KCPU = 'a64'
+        init, tests = build_a64()
+    else:
+        init, tests = build()
     if a.tests:
         known = {os.path.basename(t) for t in tests}
         bad = [t for t in a.tests if t not in known]

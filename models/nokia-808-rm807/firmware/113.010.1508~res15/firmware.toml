@@ -25,6 +25,9 @@ gpu_memory_mb = 288
 
 [rom]
 code_patches = ["code-patches.txt", "res15-patches.txt"]   # the model's H-fmradio-none + this experiment's patches
+# the layout scaler and the Qt Quick helper, assembled by tools/res808/gen.py into the build dir (free ROM gap)
+blobs = [{ at = "0x80310000", built = "res/layoutscale.bin", hack = "H-808-res-layoutscale" },
+         { at = "0x80310100", built = "res/qmlscale.bin", hack = "H-808-res-qml" }]
 # (lists of unnamed tables replace the parent's: the model's swipolicy patch is repeated)
 [[rom.rofs_patches]]
 image = 1
@@ -115,12 +118,19 @@ built = "khr/libGLESv2.dll"
 hack = "H-khr"
 
 
-# H-808-res-vkb: the QML virtual keyboard with its KeypadContainer heights scaled (tools/res808/gen.py writes the
-# image into the build dir: firmware-derived, never committed); H-808-res-qml leaves its process alone
+# H-808-res-vkb: the QML virtual keyboard under H-808-res-qml's transform: its KeypadContainer QML (the height it
+# publishes for apps x K) and inputlib's window shape (x K) (tools/res808/gen.py writes the images into the build dir:
+# firmware-derived, never committed)
 [[rom.rofs_replace]]
 image = 1
 path = "sys/bin/qmltouchinput.dll"
 built = "res/qmltouchinput.dll"
+hack = "H-808-res-vkb"
+
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/inputlib.dll"
+built = "res/inputlib.dll"
 hack = "H-808-res-vkb"
 
 # H-808-res-qml: QtDeclarative.dll and the Qt Quick Components plugin with trampolines into tools/res808/qmlscale.s
@@ -137,6 +147,19 @@ path = "sys/bin/symbianplugin_1_1_3.dll"
 built = "res/symbianplugin_1_1_3.dll"
 hack = "H-808-res-qml"
 
+# H-808-res-hsdots: Xuikon's layout engine with the home screen's page-dot rect x1.5 (tools/res808/qmlscale.s
+# xndots; written into the build dir like the Qt DLLs)
+[[rom.rofs_replace]]
+image = 1
+path = "sys/bin/xn3layoutengine.dll"
+built = "res/xn3layoutengine.dll"
+hack = "H-808-res-hsdots"
+
+# H-808-res-xnlayout: the home-screen widgets' compiled Xuikon layouts (118 files) with their px values x1.5:
+# tools/res808/gen.py writes them into the build dir at their ROFS paths (firmware-derived, never committed)
+[[rom.rofs_replace]]
+built_tree = "res/xuikon"
+hack = "H-808-res-xnlayout"
 
 # the pack sizes only, no run-time scaling (the stock layout in the top-left corner):
 # tools/device.py build nokia-808-res15 --variant noscale

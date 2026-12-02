@@ -80,6 +80,7 @@ instance's `[overrides.sim]`).
 | P990i (`se-p990i`) | UIQ 3.0 | home screen (standby, Flight mode) after Language, Power menu, Setup wizard (2026-11-17) | software (PowerVR stubbed, as the P1i) | silent (as the P1i) | minimal SIM (the P1i's fake CCPU), no network | the P1i's platform and stand-ins, plus: the keypad flip as a switch (pen UI 240x320 open / softkey UI 240x256 closed, H-p990i-flip), keys from its own EKData table (5-way, jog, flip digits = numeric keypad codes, keylock 0xB1), threadpriority + camera load stand-ins; open: the softkey keys, the camera, Bluetooth (!PortHandler 4); `python3 tools/sydb/sydb.py phone p990i --fresh` (docs/devices/se-p990i/bring-up.md) |
 | 5730, N79 (`nokia-5730-rm465`, `nokia-n79-rm348`) | S60 3rd FP2 | idle, menu | software | silent (RAPIDO stream format not declared) | - | |
 | 5800 (`nokia-5800-rm356`) | S60 5th | idle, menu, touch | software | silent (format not declared) | - | |
+| C6-00 (`nokia-c6-00-rm612`) | S60 5th | idle, menu, touch | software | silent (format not declared) | - | |
 | N8 011.012 / 013.016 / 025.007 (`nokia-n8-rm596`, `-v13`, `-v25`) | Symbian^3, Anna | idle, apps | EGL/OpenVG/GLES on the host GPU, host composition | start-up tone, WAV/MP3 (RAPIDO ring on the host), key tones; no start-up tone patch | SIM, 3G registration, packet data, settings SMS stored | |
 | N8 Belle Refresh: stock, Delight 6.7, Reborn (`nokia-n8-rm596-v111`, `-delight`, `-reborn`) | Belle Refresh | idle, apps, browser | as above | as above | as above; browser over mobile data | Delight is the daily-driver firmware |
 | E6-00 (`nokia-e6-00-rm609`) | Belle Refresh | home screen with widgets after the first-boot wizard (2026-11-17) | as the N8 (host GL/VG, host composition) | - | - | 640x480 landscape, touch + QWERTY; the N8 Belle profile (docs/devices/nokia-e6-00-rm609/bring-up.md) |
@@ -119,6 +120,7 @@ Values from `models/<id>/device.toml` unless noted ([bring-up] = the device's no
 | 5730 XpressMusic | RM-465 | nokia-5730-rm465 | S60 3rd FP2 | 9.3 | sym92 (9.3 = 9.2 tables) | ARM1136 / RAPIDO (RAP3NAND) | multiple, paged, `syborg` | 128 MB (board 172 MB) |
 | N79 | RM-348 | nokia-n79-rm348 | S60 3rd FP2 | 9.3 | sym92 | ARM1136 / RAPIDO | multiple, paged, `syborg` | 128 MB |
 | 5800 XpressMusic | RM-356 | nokia-5800-rm356 | S60 5th | 9.4 | sym94 | ARM1136 / RAPIDO | multiple, paged, `syborg` | 128 MB |
+| C6-00 | RM-612 | nokia-c6-00-rm612 | S60 5th | 9.4 | sym94 | ARM1136 / RAPIDO | multiple, paged, `syborg` | 128 MB |
 | N8 | RM-596 | nokia-n8-rm596 | Symbian^3 PR1.0 | ^3 | symbian3 (our numbering + MutexWait92) | ARM1176 (ARMv6K) / RAPIDO + Broadcom BCM2727 | flexible, paged, `syborgfx` (profile key `memory_model` still says "multiple": see 4.3) | 256 MB (board 172 MB) |
 | N8 (013.016 Russia) | RM-596 | nokia-n8-rm596-v13 | Symbian^3 PR1.1 | ^3 | symbian3 | as above | as above | 256 MB |
 
@@ -132,6 +134,7 @@ Values from `models/<id>/device.toml` unless noted ([bring-up] = the device's no
 | nokia-5730-rm465 | 240x320, portrait; 320x240 on the slide states | keypad + QWERTY slide | none | RAPIDO aamdaif stand-in, silent |
 | nokia-n79-rm348 | 240x320, portrait | keypad + NaviScroll ring (no stand-in) | none | RAPIDO, silent |
 | nokia-5800-rm356 | 360x640 UI on a native-landscape panel (rotation 270) | resistive single touch (`exyin` stand-in on the Syborg pointer, `rotate = 270`), few keys | none | RAPIDO, silent; start-up tone patched out (H-startuptone-none) |
+| nokia-c6-00-rm612 | 360x640 UI on a native-landscape panel (rotation 270) | resistive single touch (`exyin`, `rotate = 270`), slide-out QWERTY (not mapped yet) | none | RAPIDO, as the 5800 |
 | nokia-n8-rm596 (+v13) | 360x640, portrait panel, Color16MAP | capacitive multitouch (Synaptics behind exyin; single touch in the stand-in), 3 keys | VideoCore replaced: our libEGL/libOpenVG (H-khr) + gcebe composition (H-gcebe), frames composed and presented on the host GPU (`[gl.host]`: msaa 8, compose host); `gl.impl = none` (no sygl patches) | RAPIDO ring model (virtual DSP clock), silent; tone patched out |
 
 ### 2.2a Hosted EKA2 (the kernel as a Linux process; `docs/hosted-eka2/`)
@@ -185,6 +188,7 @@ without a datasheet, the OSE protocol, traps).
 | nokia-5730-rm465 | 101.48.128 | 101.48.128 | L1: home screen and menu | 20.3 s seeded  | `nokiaiscdriver`+`sisadriver` modem link, `aamdaifdriver`, SEC_STATE/SIM_IND/lock-info replies, three start-up waits in a row | sydb agent on 9.3 start-up (sysstart/SSM list), audio, apps not tried. Rule: first + last -> 101.48.128 may be the only public version (200.12.87 [unverified]) |
 | nokia-n79-rm348 | 10.046, 11.049, 30.019 | 30.019 | L1: home screen and menu | 15.3 s seeded  | 5730 profile copied; SEC_STATE_RESP length (3 bytes); keypad matrix from keypad_exp.dll; NaviScroll declared missing | boot 10.046 (first) to complete first + last; sydb agent; audio; apps |
 | nokia-5800-rm356 | 11.0.008, 20.0.012, 31.0.101 | 31.0.101 | L1: home screen, menu, touch | 8.6-9 s seeded  | sym94 personality (S45 inserted, SEE..SF2), `exyin` digitiser stand-in (10 ms sampling, rotate 270), H-startuptone-none ROFS2 CenRep patch, 1 MB MDAIF buffer, F3 0x34 "all taken" | touch latency in the dialler, home-screen shortcut row, flicker in `sydb phone`, proximity sensor, sydb agent on 9.4, audio. Rule: first + last -> boot 11.0.008; the last public version (60.0.003 [unverified]) is not held |
+| nokia-c6-00-rm612 | 42.0.004 | 42.0.004 | L1: home screen, menu, touch, agent (2026-11-29) | 18.3 s seeded | profile = the 5800's (same personality, drives, display); MEDMMC instead of MEDSD | QWERTY keymap, power menu, `sydb ui` killed startup.exe during the first-boot region list (models/nokia-c6-00-rm612/README.md) |
 | nokia-n8-rm596 | 011.012 (Europe), 013.016 (Russia), 111.040.1511 (Belle Refresh, no profile yet) | 011.012 | L1 (2026-11-08): home screen, first-boot wizard, clock and Photos open, some apps hang | start-up done at ~23-30 s | `syborgfx` kernel (flexible + ARM1176), `isaaccessldd` modem link, H-khr, H-gcebe, surfacemanagerdriver, usbaudiodriver, RAPIDO ring with virtual DSP clock, H-fmradio-nosession, H-haptics-fail, H-bt-ondemand, H-startuptone-none, RI patches 0005/0006, kernel without alignment checking | haptics 1C 9E, FeedbackPlayerThread -33, radioadaptationserver, 09 13 SIM; audio to host. Next ROMs: Anna 022.014/025.007 (obtain), Belle 111.030 (obtain) and the held Belle Refresh 111.040.1511 |
 | nokia-n8-rm596-v13 | 013.016 | 013.016 | as above (L0-pending stale) | start-up done at 23.2 s | only addresses changed (EDISP user window, fmradioaudiocontrol -0x4390, gcebe imports) | same as 011.012 |
 
@@ -320,10 +324,6 @@ minimal SIM without network), with stand-ins for its LCD controller, DSP, sound 
 **Sony Ericsson P990i (UIQ 3.0, in progress).** The P1i's platform: boots to its home screen in Flight mode. Its
 keypad flip is modelled as the phone reads it (a switch: pen UI on 240x320 when open, softkey UI on the top
 240x256 when closed). `python3 tools/sydb/sydb.py phone p990i --fresh` (`docs/devices/se-p990i/bring-up.md`).
-
-**Research registry (2026-11-17).** `tools/registry.py` (and an MCP server, `tools/registry_mcp.py`) keeps what
-is known about each firmware: modules, imports, ECom plugins, components and claims with evidence
-(`docs/registry/`).
 
 **The N95 8GB on its own modem firmware (2026-11-22).** Instead of the fake modem's reply tables, the phone's
 real modem software (the loader and MCUSW from its flash files) runs on an emulated modem CPU (QEMU machine

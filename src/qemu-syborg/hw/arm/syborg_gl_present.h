@@ -3,7 +3,9 @@
  * Pure arithmetic, no GL: tests/gl_present_layout_test.py compiles it alone.
  *
  * window (Android): the largest scale that fits, aspect kept, centred, linear filtering.
- * kms (a phone's own panel, docs/hosted-eka2/pixel-3a-native-plan.md P1): the largest INTEGER scale that fits
+ * kms = 2 (glserver --fit: a panel with the guest's aspect, the Nokia N9: 360x640 -> 480x854 on 480x864): the window
+ * rule on the panel, no key strip.
+ * kms = 1 (a phone's own panel, docs/hosted-eka2/pixel-3a-native-plan.md P1): the largest INTEGER scale that fits
  * (360x640 on 1080x2220 -> 3x = 1080x1920: every guest pixel a 3x3 block, sharp), centred horizontally and
  * at the TOP of the panel; the rows below stay free (the key strip). When even 1x does not fit, it falls back
  * to the window rule (a smaller panel than the guest screen).
@@ -26,7 +28,7 @@ static inline SyglPlace sygl_place(int pw, int ph, int sw, int sh, int kms)
     if (pw <= 0 || ph <= 0 || sw <= 0 || sh <= 0) {
         return p;
     }
-    if (kms) {
+    if (kms == 1) {
         int k = pw / sw < ph / sh ? pw / sw : ph / sh;
         if (k >= 1) {
             p.scale = k;
@@ -75,6 +77,21 @@ static inline int sygl_touch(SyglPlace p, int sw, int sh, int px, int py, int *a
     *ax = sygl_unit((int)((long long)dx * sw / p.w), sw);
     *ay = sygl_unit((int)((long long)dy * sh / p.h), sh);
     return in;
+}
+
+/* the touchscreen's axes against the panel's (host profile [touch] transform, glserver --touch-transform): swap =
+   the raw X axis runs along the panel's rows (the N9's maXTouch reports 853x479 on its 480x864 portrait panel), then
+   mirror in panel coordinates. A raw point -> a panel pixel. */
+typedef struct SyglTouchXf { int swap, invx, invy; } SyglTouchXf;
+
+static inline int sygl_axis(int v, int min, int max, int pixels);
+static inline void sygl_touch_panel(SyglTouchXf t, int rx, int xmin, int xmax, int ry, int ymin, int ymax, int pw,
+                                    int ph, int *px, int *py)
+{
+    int x = t.swap ? sygl_axis(ry, ymin, ymax, pw) : sygl_axis(rx, xmin, xmax, pw);
+    int y = t.swap ? sygl_axis(rx, xmin, xmax, ph) : sygl_axis(ry, ymin, ymax, ph);
+    *px = t.invx ? pw - 1 - x : x;
+    *py = t.invy ? ph - 1 - y : y;
 }
 
 /* ---- the key strip: the panel rows below a kms picture hold the phone's front keys (the 808: Call, Menu, End),

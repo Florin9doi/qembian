@@ -7,6 +7,7 @@
 
 #define __INCLUDE_NTHREADBASE_DEFINES__
 #include "memmodel.h"
+#include "lxwin32.h"		// VirtualReserveUser (the RAM drive)
 #include <kernel/cache.h>
 #include <kernel/emi.h>
 #include <e32rom.h>
@@ -233,9 +234,13 @@ TPtr8 A::MachineConfiguration()
 	return Hosted::TheAsic->MachineConfiguration();
 	}
 
+// F32's UserSvr::ExecuteInSupervisorMode: a function of the file server's (ROM code) called by the kernel. The native
+// engine's ARM code can be called directly; a translator runs it (guest/guest.cpp HostedGuestCall). Bug 2026-12-01
+// (hosted-arm64): the arm64 kernel branched to the 808's efile.exe code (SIGBUS in the loader thread).
 TInt A::CallSupervisorFunction(TSupervisorFunction aFunction, TAny* aPtr)
 	{
-	return aFunction(aPtr);
+	extern TInt HostedGuestCall(TUint32 aFunction, TUint32 aArg);
+	return HostedGuestCall((TUint32)aFunction, (TUint32)aPtr);
 	}
 
 TInt A::SystemTimeInSecondsFrom2000(TInt& aTime)
@@ -308,7 +313,7 @@ TBool InterruptsStatus(TBool aRequest)
 // ============================================================ caches (cache.cpp): nothing to maintain
 // code written to memory then run (loader, AknIconServer's copied rasterizer): ARM hosts need the caches
 // synchronised (QEMU TCG does not, a phone does)
-EXPORT_C void Cache::IMB_Range(TLinAddr aBase, TUint aSize) { hsys(SYS_ARM_cacheflush, aBase, aBase + aSize, 0); }
+// Cache::IMB_Range: guest/guest.cpp (the engine's invalidate)
 EXPORT_C void Cache::SyncMemoryBeforeDmaWrite(TLinAddr, TUint) {}
 EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr, TUint) {}
 EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr, TUint) {}
@@ -384,32 +389,9 @@ TInt HostedIpcTrapFinish(TIpcExcTrap* aTrap, DThread* aClient)
 
 void HostedTrapRestore(TExcTrap* aTrap, TInt aResult);
 }
+// TExcTrap::Trap (both), TIpcExcTrap::Trap and HostedTrapRestore save/restore the callee-saved registers: per CPU,
+// kernel/linux/<cpu>/kplat_cpu.cpp (hosted-arm64 P1 split)
 
-__asm__(
-	".text\n .arm\n .balign 4\n"
-	".global HostedTrapRestore\n HostedTrapRestore:\n"
-	"	ldmia	r0, {r4-r11, sp, lr}\n"
-	"	mov	r0, r1\n"
-	"	bx	lr\n");
-
-EXPORT_C __NAKED__ TInt TExcTrap::Trap()
-	{
-	asm("stmia r0, {r4-r11, sp, lr}");
-	asm("ldr r1, =DefaultExcTrapHandler");
-	asm("b HostedTrapFinish");
-	}
-
-EXPORT_C __NAKED__ TInt TExcTrap::Trap(TExcTrapHandler /*aHandler*/)
-	{
-	asm("stmia r0, {r4-r11, sp, lr}");
-	asm("b HostedTrapFinish");
-	}
-
-__NAKED__ TInt TIpcExcTrap::Trap(DThread* /*aClient*/)
-	{
-	asm("stmia r0, {r4-r11, sp, lr}");
-	asm("b HostedIpcTrapFinish");
-	}
 
 // As the Win32 kernel (kernel/win32/ckernel.cpp): the exception path entered the kernel once more
 // (nanokernel exception handler); resuming at the trap leaves that level. Bug 2026-11-12: without the
@@ -645,67 +627,10 @@ extern "C" TInt KernLocalThreadDataIdOffset;
 static const TInt KernLocalThreadDataSize = 0;
 static const TInt KernLocalThreadDataIdOffset = -1;
 #endif
-TUint32 HostedUserSpMisaligned;		// user threads entered with sp mod 8 unlike the phone's kernel (kn_efile)
-extern "C" void HostedEnterUser(TLinAddr aEntry, TInt aReason, const TAny* aBlock, TInt aBlockSize, TInt aLtdSize, TUint32 aThreadId, TInt aIdOffset);
-__asm__(
-	".text\n .arm\n .balign 4\n .global HostedEnterUser\n HostedEnterUser:\n"
-	"	mov	r8, r0\n"				// entry
-	"	mov	r9, r1\n"				// reason
-	"	mov	r10, r2\n"				// block
-	"	mov	r11, r3\n"				// block size
-	"	ldr	r5, [sp]\n"				// TLocalThreadData size
-	"	ldr	r6, [sp, #4]\n"			// thread ID
-	"	ldr	r7, [sp, #8]\n"			// its offset (< 0: none)
-	"	bic	sp, sp, #7\n"
-	"	mov	r4, sp\n"				// the stack top (callee-saved: kept over the calls below)
-	"	sub	sp, sp, r5\n"				// TLocalThreadData
-	"	mov	r0, sp\n"
-	"	mcr	p15, 0, r0, c13, c0, 2\n"	// TPIDRURW -> it
-	"	mov	r1, #0\n"
-	"	mov	r2, r5\n"
-	"	bl	memset\n"
-	"	cmp	r7, #0\n"
-	"	strge	r6, [sp, r7]\n"
-	// a word below the thread data only without a user-side thread data block (ckernel.cia: with one, the
-	// creation info sits right below it). Bug 2026-11-12: always skipped a word, so on ARMv6K phones (the
-	// 808) every user stack started 4 mod 8: AAPCS varargs read 64-bit arguments from the wrong slot,
-	// SQLite's printf("%lld", 3) gave "12884901891", its schema had root page 0 and every database read as
-	// corrupt (KSqlErrCorrupt). Regression: kn_efile (user sp mod 8 at entry as the phone's kernel sets it).
-	"	cmp	r5, #0\n"
-	"	subeq	sp, sp, #4\n"
-	"	sub	sp, sp, r11\n"			// the creation info block
-	"	mov	r0, sp\n"
-	"	mov	r1, r10\n"
-	"	mov	r2, r11\n"
-	"	bl	memcpy\n"
-	// check: sp mod 8 as ckernel.cia leaves it (with thread data: top - ltd - size; without: top + 4 - size,
-	// its copy loop starts at the top word). Not 8-aligned on ARMv5 phones either; the phone's value is what counts.
-	"	sub	r0, r4, r11\n"
-	"	cmp	r5, #0\n"
-	"	addeq	r0, r0, #4\n"
-	"	subne	r0, r0, r5\n"
-	"	eor	r0, r0, sp\n"
-	"	tst	r0, #7\n"
-	"	ldrne	r0, =HostedUserSpMisaligned\n"
-	"	ldrne	r1, [r0]\n"
-	"	addne	r1, r1, #1\n"
-	"	strne	r1, [r0]\n"
-	// the stack below sp as the memory model leaves a new user stack: 0x29292929 (flexible mkernel.cpp
-	// "wipe user thread stack"), instead of the host thread's zeros/leftovers: user code that reads an
-	// uninitialised local sees what it sees on a phone. (Tried for the 808's SQL "corrupt" databases: not
-	// their cause.)
-	"	bl	HostedUserStackLo\n"			// r0 = the lowest usable address of this thread's stack, or 0
-	"	cmp	r0, #0\n"
-	"	beq	2f\n"
-	"	sub	r1, sp, #8\n"
-	"	ldr	r2, =0x29292929\n"
-	"1:	cmp	r0, r1\n"
-	"	strlo	r2, [r0], #4\n"
-	"	blo	1b\n"
-	"2:	mov	r4, r9\n"
-	"	mov	r0, #0\n mov r1, #0\n mov r2, #0\n mov r3, #0\n"
-	"	bx	r8\n"
-	"	.ltorg\n");
+// guest/guest.cpp (hosted-arm64 P2): lays out the user stack as the phone's kernel does and enters user code through
+// the machine's engine; does not return
+void HostedGuestEnterThread(DThread& aThread, TLinAddr aEntry, TInt aReason, const TAny* aBlock, TInt aBlockSize,
+                            TInt aLtdSize, TUint32 aThreadId, TInt aIdOffset);
 
 extern void HostedNameHostThread(DThread& aThread);		// kthreadname.cpp
 
@@ -737,15 +662,31 @@ void DThread::EpocThreadFunction(TAny* aParam)
 #endif
 		t.iUserThreadState = EUserThreadRunning;
 		LeaveKernel();
-		HostedEnterUser(entry, reason, &info, info.iTotalSize, KernLocalThreadDataSize, t.iId, KernLocalThreadDataIdOffset);
+		HostedGuestEnterThread(t, entry, reason, &info, info.iTotalSize, KernLocalThreadDataSize, t.iId, KernLocalThreadDataIdOffset);
 		}
 	}
 
-TInt DWin32Thread::Context(TDes8&)
+// as the ARM kernel's DArmPlatThread::Context (kernel/arm/ckernel.cpp): a TArmRegSet (r0-r15, flags, DACR) of another
+// user thread, from the guest context (guest/guest.cpp HostedGuestContext: interrupted in user code or blocked in an
+// exec). Until 2026-12-01 (hosted-arm64 P2) it returned KErrNotSupported.
+TInt HostedGuestContext(DThread& aThread, xg_context& aOut);
+TInt DWin32Thread::Context(TDes8& aDes)
 	{
+	TUint32* s = (TUint32*)aDes.Ptr();		// TArmRegSet: iR0..iR15, iFlags, iDacr
+	aDes.SetLength(18 * 4);
 	if (iThreadType!=EThreadUser || this==TheCurrentThread)
 		return KErrAccessDenied;
-	return KErrNotSupported;
+	if (iExitType != EExitPending)	// (DThread has no iExiting here) a thread that exited has no context
+		return KErrDied;
+	xg_context c;
+	TInt r = HostedGuestContext(*this, c);
+	if (r != KErrNone)
+		return r;
+	for (TInt i = 0; i < 16; ++i)
+		s[i] = c.r[i] | (i == 15 && (c.cpsr & XG_CPSR_T) ? 1 : 0);
+	s[16] = c.cpsr;
+	s[17] = 0;
+	return KErrNone;
 	}
 
 DProcess* P::NewProcess()
@@ -779,6 +720,18 @@ static TExcType ExceptionType(TUint32 aSignal)
 		}
 	}
 
+TBool HostedExcToGuest(const TWin32ExcInfo& aR, xg_context& aC);	// kernel/linux/<cpu>/kplat_cpu.cpp
+void HostedGuestToExc(const xg_context& aC, TWin32ExcInfo& aR);
+void HostedExcReport(const TWin32ExcInfo& aR, DThread* aT);			// the exception report (serial log)
+void HostedExcFaultLine(const TWin32ExcInfo& aR);					// Exc::Fault's one line
+TBool HostedGuestDeliverException(xg_context& aCtx, TInt aType, TUint32 aExcCode, TUint32 aFaultAddr, TUint32 aFaultStatus,
+                                  TLinAddr aReentry);
+// the ARM kernel's iExcCode from the signal: 0 prefetch abort, 1 data abort, 2 undefined instruction
+static TUint32 ExcCodeOf(TUint32 aSignal)
+	{
+	return aSignal == SIGILL ? 2 : 1;
+	}
+
 void Exc::Dispatch(TAny* aPtr, NThread*)
 	{
 	TWin32ExcInfo* pR=(TWin32ExcInfo*)aPtr;
@@ -797,40 +750,20 @@ void Exc::Dispatch(TAny* aPtr, NThread*)
 			{
 			pT->iFlags |= KThreadFlagLastChance;
 			NKern::UnlockSystem();
-			pR->iHandler = (TExcHandler)pT->iOwningProcess->iReentryPoint;
-			pR->iParam[0] = (TAny*)KModuleEntryReasonException;
-			pR->iParam[1] = (TAny*)&pR->iExcType;
-			return;
+			// the phone's delivery (guest/guest.cpp): the exception block on the user stack, the re-entry point
+			xg_context c;
+			if (HostedExcToGuest(*pR, c) &&
+			    HostedGuestDeliverException(c, type, ExcCodeOf(pR->iExcCode), pR->iExcDataAddress, 0,
+			                                (TLinAddr)pT->iOwningProcess->iReentryPoint))
+				{
+				HostedGuestToExc(c, *pR);
+				return;
+				}
+			NKern::LockSystem();		// no room on the user stack: panic as below
 			}
 		}
 	NKern::UnlockSystem();
-	// as the ARM kernel's exception report ("Exc n Cpsr= FAR= ... R0..", serial log)
-	Kern::Printf("Exc signal %d addr %08x pc %08x lr %08x sp %08x cpsr %08x %s", pR->iExcCode, pR->iExcDataAddress,
-	             pR->iPc, pR->iLr, pR->iSp, pR->iCpsr, (pR->iFlags & TWin32ExcInfo::EExcInKernel) ? "(kernel)" : "(user)");
-	Kern::Printf(" R0=%08x R1=%08x R2=%08x R3=%08x R4=%08x R5=%08x R6=%08x R7=%08x", pR->iR[0], pR->iR[1], pR->iR[2],
-	             pR->iR[3], pR->iR[4], pR->iR[5], pR->iR[6], pR->iR[7]);
-	Kern::Printf(" R8=%08x R9=%08x R10=%08x R11=%08x R12=%08x thread %O", pR->iR[8], pR->iR[9], pR->iR[10], pR->iR[11],
-	             pR->iR[12], pT);
-	if (pR->iFlags & TWin32ExcInfo::EExcInKernel)
-		{
-		// the hosted kernel is built with frame pointers: its call chain (symbolise against the test binary)
-		TUint32* fp = (TUint32*)pR->iR[11];
-		TUint32 f[12];
-		TInt n = 0;
-		for (; n < 12 && fp && ((TUint32)fp & 3) == 0 && (TUint32)fp > 0x1000; ++n)
-			{
-			f[n] = fp[1];		// clang ARM frame (push {fp, lr}): [fp] = previous fp, [fp+4] = return address
-			TUint32* next = (TUint32*)fp[0];
-			if (next <= fp)
-				{
-				++n;
-				break;
-				}
-			fp = next;
-			}
-		Kern::Printf(" frames: %08x %08x %08x %08x %08x %08x %08x %08x", n > 0 ? f[0] : 0, n > 1 ? f[1] : 0, n > 2 ? f[2] : 0,
-		             n > 3 ? f[3] : 0, n > 4 ? f[4] : 0, n > 5 ? f[5] : 0, n > 6 ? f[6] : 0, n > 7 ? f[7] : 0);
-		}
+	HostedExcReport(*pR, pT);		// kernel/linux/<cpu>/kplat_cpu.cpp
 	NKern::LockSystem();
 	if (pT->iFlags & (KThreadFlagSystemCritical|KThreadFlagSystemPermanent))
 		Exc::Fault(aPtr);
@@ -845,7 +778,7 @@ EXPORT_C void Exc::Fault(TAny* aPtr)
 	{
 	TWin32ExcInfo* pR=(TWin32ExcInfo*)aPtr;
 	if (pR)
-		hprintf("KERNEL EXCEPTION: signal %u addr %08x pc %08x lr %08x\n", pR->iExcCode, pR->iExcDataAddress, pR->iPc, pR->iLr);
+		HostedExcFaultLine(*pR);
 	Kern::Fault("Exception",K::ESystemException);
 	}
 
@@ -877,8 +810,12 @@ TInt TInternalRamDrive::Create()
 	if (r != KErrNone)
 		return r;
 	TUint size = PP::RamDriveMaxSize + sizeof(TRamDriveInfo);
-	TAny* m = hmmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (HMAP_FAILED(m))
+	// in the user window: the file server reads and writes the RAM drive itself (as the phone's, from its own address
+	// space). Bug 2026-12-01 (hosted-arm64): "anywhere" memory landed above 0xC0000000 on arm64 (the nucleus allocates
+	// top-down below 4 GB), where the translator's access check refuses user accesses: efile.exe died on its first
+	// RAM-drive read. Regression: kn_efile on --arch a64 (and the user-visible-memory check there).
+	TAny* m = VirtualReserveUser(size, PAGE_READWRITE);
+	if (!m || VirtualAlloc(m, size, MEM_COMMIT, PAGE_READWRITE) != m)
 		return KErrNoMemory;
 	PP::RamDriveStartAddress = (TLinAddr)m;
 	PP::RamDriveInfo = (TRamDriveInfo*)(PP::RamDriveStartAddress + PP::RamDriveMaxSize);

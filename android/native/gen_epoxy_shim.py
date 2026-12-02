@@ -4,16 +4,22 @@
 The board code (src/qemu-syborg/hw/arm, src/syvg) includes <epoxy/egl.h> and <epoxy/gl.h>: on the desktop
 libepoxy resolves every GL/EGL function. On Android the core OpenGL ES 1.1/3.2 and EGL functions are linked
 from the NDK's libGLESv1_CM/libGLESv3/libEGL; the extension functions the board calls (OES/EXT, found by
-scanning the sources) are resolved once through eglGetProcAddress by these macros.
+scanning the sources) are resolved once through eglGetProcAddress by these macros. Code that calls libepoxy's
+own names (epoxy_glClear: syborg_gl.c's GPU statistics wrappers, 2026-12-02) gets epoxy_glX -> glX.
 
   gen_epoxy_shim.py NDK_SYSROOT_INCLUDE OUT_DIR SOURCE_FILES...
 """
 import os, re, sys
 
 inc, out, srcs = sys.argv[1], sys.argv[2], sys.argv[3:]
-used = set()
+used, direct = set(), set()
+edirect = set()
 for f in srcs:
-    used |= set(re.findall(r'\b(gl[A-Z]\w*(?:OES|EXT|KHR|NV))\b', open(f, errors='replace').read()))
+    text = open(f, errors='replace').read()
+    used |= set(re.findall(r'\b(gl[A-Z]\w*(?:OES|EXT|KHR|NV))\b', text))
+    direct |= set(re.findall(r'\bepoxy_(gl[A-Z]\w*)\b', text))
+    edirect |= set(re.findall(r'\bepoxy_(egl[A-Z]\w*)\b', text))
+used |= {n for n in direct if re.search(r'(?:OES|EXT|KHR|NV)$', n)}
 pfn = {}
 for h in ('GLES/glext.h', 'GLES2/gl2ext.h'):
     for m in re.finditer(r'typedef\s+[^;]*?\(GL_APIENTRYP\s+(PFN\w+PROC)\)', open(os.path.join(inc, h)).read()):
@@ -32,6 +38,16 @@ for n in sorted(used):
               '    static %s p;' % t,
               '    if (!p) p = (%s)eglGetProcAddress("%s");' % (t, n),
               '    return p;', '}', '#define %s (syb_%s())' % (n, n)]
+lines += ['/* libepoxy\'s own names, called directly */']
+lines += ['#define epoxy_%s %s' % (n, n) for n in sorted(direct)]
+# libepoxy's epoxy_has_gl_extension (syborg_gl.c, 2026-12-02): is NAME in the current context's extension string
+lines += ['#include <string.h>',
+          'static inline int epoxy_has_gl_extension(const char *name)', '{',
+          '    const char *e = (const char *)glGetString(GL_EXTENSIONS), *p;',
+          '    size_t n = strlen(name);',
+          '    for (p = e; p && (p = strstr(p, name)); p += n) {',
+          "        if ((p == e || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0)) return 1;",
+          '    }', '    return 0;', '}']
 lines += ['', '#endif', '']
 os.makedirs(os.path.join(out, 'epoxy'), exist_ok=True)
 open(os.path.join(out, 'epoxy', 'gl.h'), 'w').write('\n'.join(lines))
@@ -45,5 +61,7 @@ open(os.path.join(out, 'epoxy', 'egl.h'), 'w').write('\n'.join([
     '    size_t n = strlen(name);',
     '    for (p = e; p && (p = strstr(p, name)); p += n) {',
     "        if ((p == e || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0)) return 1;",
-    '    }', '    return 0;', '}', '#endif', '']))
+    '    }', '    return 0;', '}']
+    + ['#define epoxy_%s %s' % (n, n) for n in sorted(edirect)]   # syborg_gl.c's own epoxy_egl names (2026-12-02)
+    + ['#endif', '']))
 print('epoxy shim: %d extension functions%s' % (len(used) - len(missing), ('; NOT in the NDK headers: ' + ' '.join(missing)) if missing else ''))

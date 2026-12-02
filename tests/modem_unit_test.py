@@ -280,6 +280,52 @@ class ModemCoreReplies(unittest.TestCase):
         self.assertEqual(out.stdout, '')
 
     # 4. SEC 08 11 -> 12: 6 bytes {05, 16, flag, 00 00 00} (section 3)
+    # pixel-identity-source / pixel-radio-addresses (2026-12-01): IMEI and the radio addresses from the board config
+    # (hosted: HOST_IMEI / HOST_WLAN_MAC / HOST_BT_ADDR first in it), parsers read in Ghidra (H-radio-addr)
+    def test_imei_from_config_and_first_key_wins(self):
+        d = self.one('1B,00,00,00', config='modem.imei=358240051111110;modem.imei=490154203237518')[3]
+        self.assertEqual(bytes(d[6:21]).decode(), '358240051111110')
+
+    def test_imei_string_length_counts_the_nul_so_star_hash_06_shows_15_digits(self):
+        # bug 2026-12-01: [sb+3] was 0x0f; the 808 TSY copies [sb+3] - 1 characters, *#06# showed 14 digits
+        d = self.one('1B,00,41', config='modem.imei=358240051111110')[3]
+        self.assertEqual(d[2:6], [0x41, 0x14, 0x00, 0x10])
+        self.assertEqual(bytes(d[6:6 + d[5] - 1]).decode(), '358240051111110')
+        self.assertEqual(d[21], 0)
+
+    def test_imei_malformed_keeps_the_default(self):
+        self.assertEqual(bytes(self.one('1B,00,00,00', config='modem.imei=1234')[3][6:21]).decode(), '490154203237518')
+
+    def test_pp_read_values_from_config_wlan_feature_on(self):
+        # bug 2026-12-01 (pixel-wlan-driver): the PP read echoed every value 0, so the 808's safeatureinfoservice
+        # turned feature 0x6d (WLAN, PP 0x108) off and WlanServer left -5 at start; [modem] product_profile sets it
+        req = '1B,29,00,01,74,00,00,10,00,00,00,02,01,08,00,00,00,23,00,00'
+        self.assertEqual(self.one(req, config='modem.pp=0108:0001')[1:],
+                         (0x2A, 0x42, [0x00, 0x01, 0x74, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x02,
+                                       0x01, 0x08, 0x00, 0x01, 0x00, 0x23, 0x00, 0x00]))
+        self.assertEqual(self.one(req)[3][10:], [0x01, 0x08, 0x00, 0x00, 0x00, 0x23, 0x00, 0x00])   # no config: 0
+        self.assertEqual(self.one(req, config='modem.pp=0108:zz01')[3][12:14], [0x00, 0x00])        # malformed: kept
+
+    def test_wlan_mac_reply_is_lsb_first_at_11(self):
+        # wlanhwinit: [9] 24, [10] status 0, [11..16] the MAC least significant byte first
+        self.assertEqual(self.one('1B,23,00,00', config='modem.wlan_mac=AA:bb:CC:01:02:03')[1:],
+                         (0x24, 0x42, [0x00, 0x03, 0x02, 0x01, 0xCC, 0xBB, 0xAA, 0x00]))
+
+    def test_bt_addr_reply_subblock_01_len_0c(self):
+        # h4plushciv2_initialisor: [10] 0, [11] nsb != 0, sb at [12] id 01 len 0C, address at sb+4..+9 LSB first
+        self.assertEqual(self.one('1B,17,01,00', config='modem.bt_addr=00:1a:7d:da:71:13')[1:],
+                         (0x18, 0x42, [0x00, 0x01, 0x01, 0x0C, 0x06, 0x00, 0x13, 0x71, 0xDA, 0x7D, 0x1A, 0x00,
+                                       0x00, 0x00]))
+
+    def test_radio_addresses_fallback_without_config(self):
+        self.assertEqual(self.one('1B,23,00,00')[3][1:7], [0x01, 0x00, 0x00, 0x4D, 0x51, 0x02])
+        self.assertEqual(self.one('1B,17,01,00')[3][6:12], [0x02, 0x00, 0x00, 0x4D, 0x51, 0x02])
+
+    def test_radio_address_malformed_falls_back(self):
+        for bad in ('aa:bb:cc:dd:ee', 'aa-bb-cc-dd-ee-ff', 'zz:bb:cc:dd:ee:ff', 'aa:bb:cc:dd:ee:ff:00'):
+            self.assertEqual(self.one('1B,23,00,00', config='modem.wlan_mac=' + bad)[3][1:7],
+                             [0x01, 0x00, 0x00, 0x4D, 0x51, 0x02], bad)
+
     def test_sec_state_resp_is_6_bytes(self):
         self.assertEqual(self.one('08,11,00,00')[1:], (0x12, 0x42, [0x05, 0x16, 0x00, 0x00, 0x00, 0x00]))
 
@@ -404,6 +450,157 @@ class GeneratedN95ReplyTable(unittest.TestCase):
         self.assertEqual(lines[('17', '0A')], '0B 0A 01 02 15 04 01 00 16 04 07 07')
         self.assertNotIn(('15', '16'), lines)            # answered by the core from the MTC state
 
+
+
+class PhoneServices(unittest.TestCase):
+    """Phone services #2 (vibra) and #3 (battery, charger) in the modem core (2026-11-29, docs/hosted-eka2/
+    phone-services.md): the vibra hook's decoding of 1C 9E (haptics packets) and 1C 67 (SA vibra), the EM replies
+    and the indication 17 21 from the host's power supply (docs/research/em-battery-808.md), with the 808's table."""
+
+    DEV = 'nokia-808-rm807'
+
+    @classmethod
+    def setUpClass(cls):
+        import isi
+        import device as devmodel
+        cls.tmp = tempfile.mkdtemp()
+        cls.exe = os.path.join(cls.tmp, 'core')
+        core = os.path.join(ROOT, 'src/qemu-syborg/hw/arm')
+        subprocess.run(['gcc', '-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-DSYBMODEM_HOSTED',
+                        '-I', core, '-I', os.path.join(ROOT, 'src/hosted/include/board'), '-o', cls.exe, HARNESS,
+                        os.path.join(core, 'syborg_ccpu.c')], check=True)
+        cls.tab = os.path.join(cls.tmp, '808.tab')
+        with open(cls.tab, 'w') as f:
+            f.write(isi.table_text(devmodel.load(cls.DEV)))
+
+    def run_core(self, *args):
+        return subprocess.run([self.exe, '', self.tab, '-1'] + list(args), capture_output=True, text=True,
+                              check=True).stdout.splitlines()
+
+    def frames(self, *args):
+        return [[int(x, 16) for x in ln.split()] for ln in self.run_core(*args) if not ln.startswith('VIBRA')]
+
+    def vibra(self, *args):
+        return [ln.split()[1:] for ln in self.run_core(*args) if ln.startswith('VIBRA')]
+
+    # ---- battery and charger
+    def bars(self, cap):
+        f = self.frames('P,%d,0,2' % cap, '17,0A,02,FF')
+        return f[-1][3:]
+
+    def test_bars_mapping_edges(self):
+        # capacity % -> 1..7 bars (sub-block 16 {07 bars}); 0 % is still one bar, over 100 clamps
+        for cap, bars in ((0, 1), (8, 1), (9, 2), (50, 4), (91, 6), (92, 7), (100, 7), (150, 7)):
+            self.assertEqual(self.bars(cap), [0x01, 0x01, 0x16, 0x04, 0x07, bars], cap)
+
+    def test_no_host_values_keep_the_table(self):
+        # H-em as before: 7/7 bars, charger 1 (none), 13 {01}, 14 {00}
+        self.assertEqual(self.frames('17,0A,03,FF')[0][3:], [0x01, 0x02, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x07])
+        self.assertEqual(self.frames('17,08,03,FF')[0][3:], [0x01, 0x02, 0x13, 0x04, 0x01, 0x00, 0x14, 0x04, 0x00, 0x00])
+        self.assertEqual(self.frames('P-', '17,0A,03,FF')[-1][3:],
+                         [0x01, 0x02, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x07])
+
+    def test_charger_and_charging_states(self):
+        # (charger online, status) at 50 %: 15 battery status ok, 13 charging status, 14 (01 = none)
+        cases = {(0, 2): (1, 1), (1, 1): (2, 0), (1, 4): (4, 0), (1, 3): (1, 0), (1, 2): (1, 0), (1, 0): (2, 0)}
+        for (online, status), (charging, none) in cases.items():
+            f = self.frames('P,50,%d,%d' % (online, status), '17,0A,01,FF', '17,08,03,FF')
+            self.assertEqual(f[-2][3:], [0x01, 0x01, 0x15, 0x04, 0x01, 0x00], (online, status))
+            self.assertEqual(f[-1][3:], [0x01, 0x02, 0x13, 0x04, charging, 0x00, 0x14, 0x04, none, 0x00], (online, status))
+
+    def test_charger_plugged_is_not_a_low_battery(self):
+        # regression 2026-11-29 (src/recovered/emadaptation): sub-block 15 is the battery status (1 ok, 2 low,
+        # 3 empty); the stopgap sent 2/3 for "charging"/"not charging", so the 808 showed battery low while charging
+        for cap, online, want in ((50, 1, 1), (10, 1, 1), (3, 1, 1), (50, 0, 1), (16, 0, 1), (15, 0, 2), (6, 0, 2),
+                                  (5, 0, 3), (0, 0, 3)):
+            f = self.frames('P,%d,%d,1' % (cap, online), '17,0A,01,FF')
+            self.assertEqual(f[-1][3:], [0x01, 0x01, 0x15, 0x04, want, 0x00], (cap, online))
+
+    def test_unknown_values_fall_back_to_the_table(self):
+        # capacity -1: the table's 7 bars and battery status 1; charger -1: the table's 13/14
+        self.assertEqual(self.frames('P,-1,1,1', '17,0A,03,FF')[-1][3:],
+                         [0x01, 0x02, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x07])
+        self.assertEqual(self.frames('P,30,-1,0', '17,0A,03,FF')[-1][3:],
+                         [0x01, 0x02, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x03])
+
+    def test_indication_on_change_to_subscribers_only(self):
+        ind = [0x17, 0x21, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x00]
+        f = self.frames('17,0A,03,FF', '17,08,03,FF', 'S,17,21', 'P,100,0,2', 'P,100,0,2', 'P,40,0,2', 'P,40,1,1')
+        f = [x for x in f if x[:2] == [0x17, 0x21]]
+        self.assertEqual(f, [
+            ind + [0x13, 0x04, 0x01, 0x00, 0x14, 0x04, 0x01, 0x00, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x07],  # 14 {01}
+            ind + [0x13, 0x04, 0x01, 0x00, 0x14, 0x04, 0x01, 0x00, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x03],
+            ind + [0x13, 0x04, 0x02, 0x00, 0x14, 0x04, 0x00, 0x00, 0x15, 0x04, 0x01, 0x00, 0x16, 0x04, 0x07, 0x03]])
+        # nobody subscribed: nothing is sent
+        self.assertEqual(self.frames('P,40,1,1', 'P,10,0,2'), [])
+
+    def test_no_indication_when_the_reply_already_told(self):
+        # the phone asked after the host's values arrived: the indication for the same values is not repeated
+        f = self.frames('S,17,21', 'P,40,1,1', '17,0A,03,FF', 'P,40,1,1')
+        self.assertEqual(sum(1 for x in f if x[:2] == [0x17, 0x21]), 1)
+
+    # ---- vibra
+    @staticmethod
+    def hap(*pkt, declared=None):
+        """a 1C 9E request (data from offset 10) carrying the haptics packet pkt"""
+        n = len(pkt) if declared is None else declared
+        total = (len(pkt) + 0x16 + 3) & ~3
+        sb = total - 12
+        d = [0x00, 0x01, 0x64, 0x00, sb >> 8, sb & 0xff, 0, 0, 0, 0, n >> 8, n & 0xff] + list(pkt)
+        d += [0] * (total - 10 - len(d))
+        return '1C,9E,' + ','.join('%02X' % b for b in d)
+
+    @staticmethod
+    def le32(v):
+        v &= 0xffffffff
+        return [v & 0xff, v >> 8 & 0xff, v >> 16 & 0xff, v >> 24]
+
+    def magsweep(self, op, dur, mag):
+        return self.hap(*([op, 0x00] + self.le32(1) + self.le32(dur) + self.le32(mag) + [0x30] + [0] * 20))
+
+    def test_magsweep_and_periodic(self):
+        self.assertEqual(self.vibra(self.magsweep(0x1C, 500, 5000)), [['on', '5000', '500', '1C', '9E', '1C']])
+        self.assertEqual(self.vibra(self.magsweep(0x1D, 200, 10000)), [['on', '10000', '200', '1C', '9E', '1D']])
+        periodic = self.hap(*([0x1E, 0x00] + self.le32(1) + self.le32(1000) + self.le32(2500) + self.le32(50) + [0] * 21))
+        self.assertEqual(self.vibra(periodic), [['on', '2500', '1000', '1C', '9E', '1E']])
+
+    def test_magsweep_edges(self):
+        self.assertEqual(self.vibra(self.magsweep(0x1C, 0x7FFFFFFF, 3000))[0][:3], ['on', '3000', '0'])  # infinite: until stopped
+        self.assertEqual(self.vibra(self.magsweep(0x1C, -1, 3000))[0][:3], ['on', '3000', '0'])
+        self.assertEqual(self.vibra(self.magsweep(0x1C, 100, 20000))[0][:3], ['on', '10000', '100'])     # clamped
+        self.assertEqual(self.vibra(self.magsweep(0x1C, 100, -5))[0][:3], ['off', '0', '100'])          # negative: nothing
+        self.assertEqual(self.vibra(self.magsweep(0x1C, 0, 5000))[0][:3], ['off', '5000', '0'])         # no duration
+        self.assertEqual(self.vibra(self.hap(0x1C, 0x00, 1, 0, 0, 0, 5, 0)), [])                        # too short
+
+    def test_ivt_play_and_stop(self):
+        # the 808's touch feedback: op 05 (play loaded effect) -> a 30 ms full pulse; op 07/08 stop
+        play = self.hap(0x05, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x35, 0x00, 0x00, 0x04)
+        self.assertEqual(self.vibra(play), [['on', '10000', '30', '1C', '9E', '05']])
+        self.assertEqual(self.vibra(self.hap(0x07, 0x00, 1, 0, 0, 0, 1, 0, 0, 0)), [['off', '0', '0', '1C', '9E', '07']])
+        self.assertEqual(self.vibra(self.hap(0x08, 0x00, 1, 0, 0, 0)), [['off', '0', '0', '1C', '9E', '08']])
+
+    def test_truncated_ivt_upload_still_pulses(self):
+        # bug 2026-11-29 (QEMU check): the first touch feedback sends op 04 with ~3.9 KB of IVT data; the guest's TX
+        # buffer cuts the message, the declared packet length exceeded it and the decoder dropped the vibration
+        req = self.hap(0x04, 0x00, 0x40, 0x0F, 0x01, 0x00, 0x00, 0x00, 0x35, 0x00, 0x00, 0x01, 0x00, declared=0x0F4B)
+        self.assertEqual(self.vibra(req), [['on', '10000', '30', '1C', '9E', '04']])
+
+    def test_non_vibra_haptics_requests(self):
+        # open/close/properties carry no vibration; malformed packets (length 0 or 1) neither; the reply stays the table's
+        out = self.run_core(self.hap(0x12, 0x00, 1, 0, 0, 0), self.hap(0x10, 0x00, 1, 0, 0, 0, 5, 0, 0, 0, 1, 4, 0x10, 0x27, 0, 0),
+                            self.hap(declared=0), self.hap(0x12, declared=1))
+        self.assertFalse([ln for ln in out if ln.startswith('VIBRA')])
+        self.assertEqual(len(out), 4)
+        self.assertTrue(all(ln.startswith('1C 9F 42 00 01 64') for ln in out))
+
+    def test_sa_vibra_1c67(self):
+        # savibraservice: {40, intensity, command 1 start / 3 change / 4 stop} -> 1C 68 {00} (OK)
+        out = self.run_core('1C,67,40,32,01', '1C,67,40,E2,03', '1C,67,40,00,04', '1C,67,40,00,01', '1C,67,41,32,01',
+                            '1C,67,40,32,02', '1C,67,40,7F,01')
+        self.assertEqual([ln.split()[1:4] for ln in out if ln.startswith('VIBRA')],
+                         [['on', '5000', '0'], ['on', '3000', '0'], ['off', '0', '0'], ['off', '0', '0'],
+                          ['on', '10000', '0']])
+        self.assertEqual([ln for ln in out if not ln.startswith('VIBRA')], ['1C 68 42 00 00'] * 7)
 
 
 class ModemCoreLink(unittest.TestCase):
@@ -667,6 +864,122 @@ class ModemCoreLink(unittest.TestCase):
         out, _ = self.run_core_ch('@1,24', 'S,1C,37', '@2,24', 'S,15,C0',
                                   '<1B,6C,00,1C,06,00,00,3A,00,37,00,00', '<1B,6C,00,15,06,00,00,00,00,C0,01,03')
         self.assertEqual(out, ['h1 1C 37 00 00 00', 'h2 15 C0 00 01 03'])
+
+class HostModemState(unittest.TestCase):
+    """H-modemstate (2026-12-01, docs/hostbridge/modemstate.md): the host's SIM/radio (hostbridge `modemstate` service ->
+    the modemstate file -> hook radio_state) drives the start-up answers SAServer reads on channel 35 (UICC 8C 03/05/0B,
+    MTC 15 02/16) and the TSY's PIN check (8C 09), with the 808's table. Flows verified on the 808 in QEMU."""
+
+    DEV = 'nokia-808-rm807'
+    PIN_REQ = '8C,09,11,01,00,00,00,01,08,0C,00,02,04,%s,00,00,00'     # as the 808's TSY sends it [V log]
+
+    @classmethod
+    def setUpClass(cls):
+        import isi
+        import device as devmodel
+        cls.tmp = tempfile.mkdtemp()
+        cls.exe = os.path.join(cls.tmp, 'core')
+        core = os.path.join(ROOT, 'src/qemu-syborg/hw/arm')
+        subprocess.run(['gcc', '-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-DSYBMODEM_HOSTED',
+                        '-I', core, '-I', os.path.join(ROOT, 'src/hosted/include/board'), '-o', cls.exe, HARNESS,
+                        os.path.join(core, 'syborg_ccpu.c')], check=True)
+        cls.tab = os.path.join(cls.tmp, '808.tab')
+        with open(cls.tab, 'w') as f:
+            f.write(isi.table_text(devmodel.load(cls.DEV)))
+
+    def run_core(self, *args, config='harness.inds=1'):
+        return subprocess.run([self.exe, config, self.tab, '-1'] + list(args), capture_output=True, text=True,
+                              check=True).stdout.splitlines()
+
+    def frames(self, *args, **kw):
+        return [[int(x, 16) for x in ln.split()] for ln in self.run_core(*args, **kw) if not ln.startswith('RADIO')]
+
+    @staticmethod
+    def pin(code):
+        return HostModemState.PIN_REQ % ','.join('%02X' % ord(c) for c in code)
+
+    def card(self, f):
+        """the card status of the 8C 04 answer in frames f"""
+        return [x[-1] for x in f if x[:2] == [0x8C, 0x04]]
+
+    def test_no_file_keeps_board_config(self):
+        self.assertEqual(self.card(self.frames('8C,03,C5,00')), [0x23], 'no host state, no [sim]: no card (table)')
+        self.assertEqual(self.card(self.frames('8C,03,C5,00', config='harness.inds=1;sim.present=1')), [0x21])
+
+    def test_host_absent_overrides_config_sim(self):
+        f = self.frames('R=sim=absent', '8C,03,C5,00', '53,00,00', config='harness.inds=1;sim.present=1')
+        self.assertEqual(self.card(f), [0x23])
+        self.assertFalse([x for x in f if x[0] == 0x53], '53 00 unanswered without a card (as before)')
+
+    def test_host_present_without_config_sim(self):
+        f = self.frames('R=sim=present', 'S,8C,05', '8C,03,C5,00', '53,00,00')
+        self.assertEqual(self.card(f), [0x21])
+        self.assertIn([0x8C, 0x05, 0x00, 0xC4, 0, 0, 0, 2, 0], f, 'CARD_IND C4 to the subscriber')
+        self.assertIn([0x53, 0x01, 0x42, 0x00, 0x00], f, 'security state 53 01 {00}')
+
+    def test_pin_at_boot(self):
+        f = self.frames('R=sim=pin;pin=2468', '8C,03,C5,00', '8C,09,17,00', self.pin('1111'), self.pin('2468'),
+                        'S,8C,0B', '8C,09,17,00')
+        self.assertIn([0x8C, 0x0B, 0x00, 0x81, 0x01, 0x00, 0x40, 0, 0], f, 'PIN_IND 81 required after the card status')
+        info = [x for x in f if x[:4] == [0x8C, 0x0A, 0x42, 0x17]]
+        self.assertEqual([x[13:16] for x in info], [[0x40, 3, 10], [0x40, 3, 10]], 'PIN1 enabled, tries back to 3')
+        v = [x for x in f if x[:4] == [0x8C, 0x0A, 0x42, 0x11]]
+        self.assertEqual(v[0][4], 0x01, 'wrong PIN fails')
+        self.assertEqual(v[0][-2:], [0x63, 0xC2], 'SW 63 C2: two tries left (the 808 shows "Code error")')
+        self.assertEqual(v[1][4], 0x00, 'right PIN')
+        self.assertIn([0x8C, 0x0B, 0x00, 0x84, 0x01, 0x00, 0x40, 0, 0], f, 'PIN_IND 84 verified (SAServer then asks 53 00)')
+
+    def test_pin_blocked_then_puk(self):
+        f = self.frames('R=sim=pin', '8C,03,C5,00', self.pin('0000'), self.pin('0000'), self.pin('0000'), '8C,09,17,00',
+                        self.pin('1234'),
+                        '8C,09,12,01,00,00,00,02,0A,0C,01,08,31,32,33,34,35,36,37,38,08,0C,01,01,04,39,39,39,39,00,00,00')
+        v = [x for x in f if x[:4] == [0x8C, 0x0A, 0x42, 0x11]]
+        self.assertEqual([x[-2:] for x in v], [[0x63, 0xC2], [0x63, 0xC1], [0x69, 0x83], [0x69, 0x83]],
+                         'the third wrong PIN blocks; the right PIN no longer helps')
+        self.assertIn([0x8C, 0x0B, 0x00, 0x82, 0x01, 0x00, 0x40, 0, 0], f, 'PIN_IND 82 blocked (the phone asks the PUK)')
+        info = [x for x in f if x[:4] == [0x8C, 0x0A, 0x42, 0x17]]
+        self.assertEqual(info[0][14], 0, "PIN_INFO: 0 tries")
+        u = [x for x in f if x[:4] == [0x8C, 0x0A, 0x42, 0x12]]
+        self.assertEqual(u[0][4], 0x00, 'default PUK 12345678 unblocks')
+
+    def test_puk_state_at_boot(self):
+        f = self.frames('R=sim=puk', '8C,03,C5,00')
+        self.assertIn([0x8C, 0x0B, 0x00, 0x82, 0x01, 0x00, 0x40, 0, 0], f)
+
+    def test_runtime_removal_and_insertion(self):
+        f = self.frames('R=sim=present', 'S,8C,05', '8C,03,C5,00', 'R=sim=absent', 'R=sim=absent', 'R=sim=present')
+        inds = [x[3] for x in f if x[:2] == [0x8C, 0x05]]
+        self.assertEqual(inds, [0xC4, 0xC8, 0xC4], 'ready (start-up), removed (once), ready again')
+
+    def test_change_before_card_asked_sends_nothing(self):
+        self.assertEqual(self.frames('S,8C,05', 'R=sim=present', 'R=sim=absent'), [],
+                         'the phone has not asked for the card yet: its start-up request gets the state')
+
+    def test_host_pin_given_elsewhere(self):
+        f = self.frames('R=sim=pin', 'S,8C,0B', '8C,03,C5,00', 'R=sim=present')
+        self.assertEqual([x[3] for x in f if x[:2] == [0x8C, 0x0B]], [0x81, 0x84])
+
+    def test_airplane(self):
+        out = self.run_core('R=airplane=1', '15,02,00,00', '15,16,00,00', '15,01,01,00', '15,02,00,00', '15,01,0A,00',
+                            config='harness.radio=1')
+        self.assertEqual(out[0], '15 65 42 0A 0A 00 00', 'host airplane before the phone asked: RF_INACTIVE')
+        self.assertEqual(out[1], '15 C0 00 0A 03')
+        self.assertEqual(out[2], '15 79 42 00 00', 'RF status off')
+        self.assertEqual(out[3:5], ['RADIO airplane 0', '15 64 42 00 00'], 'the phone asks NORMAL: the host hears it')
+        self.assertEqual(out[5], '15 65 42 01 01 00 00', "then the phone's own request stands")
+        self.assertEqual(out[7], 'RADIO airplane 1')
+
+    def test_radio_line_needs_flag(self):
+        """regression (2026-12-01): the harness printed RADIO lines for every MTC_STATE_REQ, and
+        test_mtc_rf_status_off_when_rf_inactive could not parse them"""
+        self.assertNotIn('RADIO airplane 1', self.run_core('15,01,0A,00', config=''))
+
+    def test_parse(self):
+        f = self.frames('R=# comment;sim = pin ;airplane=on;pin=99999999', '15,02,00,00', '8C,09,17,00')
+        self.assertEqual(f[0][3:5], [0x0A, 0x0A])
+        self.assertEqual(self.frames('R=sim=bogus', '8C,03,C5,00', config='harness.inds=1;sim.present=1')[0][-1], 0x21,
+                         'an unknown value is no host state')
+
 
 if __name__ == '__main__':
     unittest.main()

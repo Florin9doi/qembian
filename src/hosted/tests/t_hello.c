@@ -11,7 +11,7 @@ int main(int argc, char **argv) {
 	HCHECK(!strcmp(buf, "-5 7 abc 00000012 s -1234567890123"), "printf: '%s'", buf);
 	hsnprintf(buf, sizeof buf, "[%.*s|%.2s|%5s]", 3, "abcdef", "xyz", "ab");
 	HCHECK(!strcmp(buf, "[abc|xy|   ab]"), "printf precision: '%s'", buf);
-	uint32_t sp; __asm__("mov %0, sp" : "=r"(sp));
+	uint32_t sp = (uint32_t)__builtin_frame_address(0);
 	htest_note("stack at %p, code at %p", (void *)sp, (void *)main);
 	return htest_done();
 }

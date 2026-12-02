@@ -100,8 +100,9 @@ def main():
     path = os.path.join(d, 'gl.chan')
     open(path, 'wb').truncate(BYTES)
     frames = path + '.frames'
+    errlog = path + '.err'        # SYBORG_GL_CHECK_ERR: the server names each command that leaves a GL error
     srv = subprocess.Popen([os.path.join(ROOT, 'build/hosted/glserver/glserver'), '--chan', path, '--frame-file', frames],
-                           stderr=subprocess.PIPE, text=True)
+                           stderr=open(errlog, 'w'), env=dict(os.environ, SYBORG_GL_CHECK_ERR='1'))
     c = Chan(path)
     t0 = time.time()
     while c.get('UP') != 1 and time.time() - t0 < 10:
@@ -254,6 +255,14 @@ def main():
                [1, 6, 0xB001, 4, 4, 2 | 8] +                                  # SURF 0xB001 4x4: not adoptable
                [16, 6, 0xB000, 0, 0, 4], 64)                                  # TEXREAD the 4x4 target
     check(px == [red] * 16, 'SYGL_SURF_ADOPT not possible (another size): the device copies the image in')
+    # bug 2026-12-02 (Nokia N9, PowerVR SGX530): the hand-back into a texture key never uploaded swapped a name from
+    # glGenTextures that was never bound into the surface's framebuffer; GLES 2 says that is no texture object
+    # (PowerVR: GL_INVALID_OPERATION, Mesa took it), the old colour stayed attached, the next bind of it crashed
+    px = batch([8, 3, 5, 1, 6, 0xC001, 8, 4, 2] +                             # SURF 0xC001 8x4 stencil
+               [10, 9, 0xC001, 0xff00ff00, 1, 3, 1, 2, 2] +                    # VG_CLEAR 2x2 green at 3,1
+               [12, 5, 0xC001, 0xC000, 1] + [2, 3, 0xC001] +                  # SURF2TEX into a fresh key, SURF_FREE
+               [16, 6, 0xC000, 0, 0, 4])                                      # TEXREAD the texture
+    check([px[i] for i in (11, 12, 19, 20)] == [green] * 4, 'SURF2TEX hand-back into a fresh texture key: the drawing')
     # bug 2026-11-28 (Pixel 3a): eglChooseConfig took 20-30 ms a call: syvg_egl.cpp attribs() read the attribute list
     # 4 bytes per guest read, each a memory round trip. Now in page-bounded pieces: one read for a short list, and a
     # list whose EGL_NONE is the last word before an unreadable page still reads.
@@ -303,6 +312,9 @@ def main():
     except subprocess.TimeoutExpired:
         srv.kill()
         check(False, 'the server exits when the channel is cleared')
+    errs = [l for l in open(errlog) if 'GL error' in l]
+    print(''.join(errs[:10]), end='')
+    check(not [l for l in errs if 'after op c ' in l], 'SURF2TEX leaves no GL error (a never-bound name attached)')
     print('glserver_test: %s' % ('PASS' if not fails else '%d FAILED' % fails))
     return 1 if fails else 0
 

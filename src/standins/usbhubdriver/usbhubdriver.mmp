@@ -1,0 +1,12 @@
+// USBHUBDRIVER.LDD stand-in (see usbhubdriver.cpp): USB host hub driver, no device on the bus
+#include "../../variant.mmh"
+#include <kernel/kern_ext.mmh>
+target			VariantTarget(usbhubdriver,ldd)
+linkas			usbhubdriver.ldd
+targettype		ldd
+sourcepath		.
+source			usbhubdriver.cpp
+noexportlibrary
+vendorid		0x70000001
+capability		all
+userinclude		../_shared	// src/standins/_shared: tablestub.h

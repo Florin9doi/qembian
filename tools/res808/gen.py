@@ -16,7 +16,7 @@ stock 113.010.1508 with its own device id nokia-808-NAME, the screen NUM/2^SHIFT
   (firmware-derived, never committed) and put into ROFS by [[rom.rofs_replace]].
 Reads the extracted firmware of nokia-808-rm807 (tools/device.py paths). Needs llvm-mc and llvm-objcopy.
 """
-import json, os, re, struct, subprocess, sys, tempfile
+import json, os, re, shutil, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -25,6 +25,7 @@ import rofs                                      # noqa: E402
 
 FW = '113.010.1508'
 SCALER_AT = 0x80310000
+SCALER_BUILT = 'res/layoutscale.bin'    # the assembled scaler, a [[rom.blobs]] entry (build dir)
 HOOKS = ((0x81780de6, 0, 'window'), (0x817812b2, 1, 'text'))   # MirrorValues helpers (Ghidra, fw 113.010.1508)
 PACK_DLLS = (('10283389.dll', 0x817a2480, 1669436), ('10285d7b.dll', 0x81939e40, 86536))
 COMMENT = '// QHD Portrait TOUCH'
@@ -50,10 +51,13 @@ def e32_crc(b):
     return zlib.crc32(b, 0xffffffff) ^ 0xffffffff         # Mem::Crc32: CRC-32 table, init 0, no final xor
 
 
-# H-808-res-vkb: the QML virtual keyboard (qmltouchinput.dll, Qt Quick 1.0 compiled in as Qt resources) has its
-# height hard-coded in KeypadContainer: portrait 312 (Vietnamese 377), landscape 190 (236), candidate pane 45 px;
-# key positions are on a design grid that ButtonGroup (C++) maps onto that size and key labels size relative to the
-# key, so scaling these numbers scales the keyboard. Width already follows the screen.
+# H-808-res-vkb: the QML virtual keyboard (qmltouchinput.dll, Qt Quick 1.0 compiled in as Qt resources) runs in
+# peninputserver under H-808-res-qml's transform like any QML view (its 360x640 canvas drawn x K). Two values cross
+# from its logical px to native ones:
+# - KeypadContainer's logicalVkbHeight ("used for application layout size calculation": qmltouchinput's C++
+#   publishes it in P&S KPSUidAknFep 0x100056de key 5, apps shrink their area by it): x K in its QML;
+# - the window shape (inputlib export 597, from the items' scene rects): qmlscale.s "shape".
+# touchInputSettings.screenDimensions() (landscapeMode, preview panes) is already logical: 640x360 / 360x640 at res30.
 # H-808-res-fonts: Avkon's font metrics table (CdlFontInst_qhd_touch metricsArray in 10283389.dll: 50 records of
 # {font id, category, height px, weight, posture, flag}; the logical fonts EAknLogicalFontPrimaryFont etc. map to
 # its last 6 records). Every height is scaled: logical fonts, legacy font ids, and what follows them (Qt's default font).
@@ -62,13 +66,18 @@ FONT_TABLE, FONT_RECORDS = 0x817fe8cc, 50
 VKB_DLL = 'sys/bin/qmltouchinput.dll'
 VKB_BUILT = 'res/qmltouchinput.dll'                    # under the device's build dir (firmware-derived: never in git)
 VKB_MARK = b'property int maxPtKeyboardHeight'
-VKB_EDITS = [(b'vietnameseHeight ? 377 : 312', 'vietnameseHeight ? %d : %d', (377, 312)),
-             (b'vietnameseHeight ? 236 : 190', 'vietnameseHeight ? %d : %d', (236, 190)),
-             (b'? 45 : 0', '? %d : 0', (45,))]
+VKB_HEIGHT = b'visible ? logicalCandPaneHeight + (landscapeMode ? maxLsKeyboardHeight : maxPtKeyboardHeight)'
+
+
+def vkb_qml(text, num, shift):
+    """KeypadContainer's QML with the H-808-res-vkb edits (K = num / 2^shift)"""
+    k = '%g' % (num / (1 << shift))
+    assert text.count(VKB_HEIGHT) == 1
+    return text.replace(VKB_HEIGHT, ('visible ? %s * (%s)' % (k, VKB_HEIGHT[10:].decode())).encode())
 
 
 def vkb_patch(raw, num, shift):
-    """qmltouchinput.dll (as stored in ROFS) -> an uncompressed E32 image with KeypadContainer's heights scaled"""
+    """qmltouchinput.dll (as stored in ROFS) -> an uncompressed E32 image with KeypadContainer's QML edited"""
     import re as _re, zlib
     sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import e32load
@@ -88,10 +97,7 @@ def vkb_patch(raw, num, shift):
         zlen = len(img[i:i + 400000]) - len(zo.unused_data)
         qlen, ulen = struct.unpack_from('>II', img, i - 8)   # Qt resource: BE length (4 + zlib), BE uncompressed size
         assert qlen == zlen + 4 and ulen == len(text), (qlen, zlen, ulen, len(text))
-        new = text
-        for old, fmt, vals in VKB_EDITS:
-            assert old in new, old
-            new = new.replace(old, (fmt % tuple(scaled(v, num, shift) for v in vals)).encode())
+        new = vkb_qml(text, num, shift)
         z = zlib.compress(new, 9)
         assert len(z) <= zlen, 'recompressed QML larger than its slot'
         struct.pack_into('>II', img, i - 8, len(z) + 4, len(new))
@@ -113,23 +119,76 @@ def vkb_patch(raw, num, shift):
 # from Avkon layouts are divided back. Offsets: Ghidra over the ROFS images of firmware 113.010.1508, code offsets
 # from the module's code base.
 QML_AT = 0x80310100
+QML_BLOB = 'res/qmlscale.bin'           # the assembled helper, a [[rom.blobs]] entry (build dir)
 QML_DECL = 'sys/bin/qtdeclarative.dll'
 QML_PLUGIN = 'sys/bin/symbianplugin_1_1_3.dll'
-XN_DLL = 'sys/bin/xn3layoutengine.dll'      # H-808-res-widgetpx
-# H-808-res-widgetpx is OFF (2026-11-29): Xuikon's px values are a mix. Scaling every px conversion x K makes the
-# widget text right (the clock digits match the stock 808) but the home screen hands Xuikon some sizes it already took
-# from Avkon's (scaled) layout as px, so the widget slots grew x K again (one oversized clock box). Scaling only font
-# sizes (export 219) made text larger than its 1x px boxes (shortcut labels clipped, clock digits gone). True: write
-# the patched xn3layoutengine.dll and its rofs_replace (docs/research/808-resolution-experiments.md).
-WIDGET_PX = False
+XN_DLL = 'sys/bin/xn3layoutengine.dll'      # H-808-res-hsdots
+QML_INPUT = 'sys/bin/inputlib.dll'      # the QML input views' window shape (H-808-res-vkb)
+# (H-808-res-widgetpx, 2026-11-29, removed: x K at Xuikon's two px unit conversions also scaled the widget slot sizes
+# the home screen writes at run time from Avkon's already scaled layout; H-808-res-xnlayout scales the layout files.)
+
+# H-808-res-xnlayout: the home-screen widgets' own px, scaled in their compiled Xuikon layouts instead
+# (private/200159c0/install/<widget>/xuikon/<language>/<name>.o<language>, one per language, ROFS1/2). A layout is
+# a string table (u16 count; per string u16 length, TCardinality header, bytes; the element and property names and
+# string values) and a DOM whose property records are <u16 name> 03 <u32 value count> <u8 CSS primitive type>
+# <value>; a px value (CSS_PX, type 5) is an IEEE double. Only the widgets' own numbers live there (their element
+# boxes, padding, fonts, borders); the slot sizes the home screen sets at run time from Avkon's (already scaled)
+# layout do not, which is what made the code-level H-808-res-widgetpx scale them twice.
+XN_LAYOUT_RE = re.compile(r'private/200159c0/install/[^/]+/xuikon/\d+/[^/]+\.o\d{4}$', re.I)
+XN_LAYOUT_BUILT = 'res/xuikon'          # + the ROFS path, lower case (build dir, firmware-derived)
+XN_LENGTH_PROPS = {
+    'width', 'height', 'left', 'top', 'right', 'bottom', 'max-height', 'max-width', 'min-height', 'min-width',
+    'font-size', 'line-height', 'border-width', 'border-top', 'border-bottom', 'border-left', 'border-right',
+    'padding-left', 'padding-right', 'padding-top', 'padding-bottom', 'padding-up', 'padding-down',
+    'margin-left', 'margin-right', 'margin-top', 'margin-bottom',
+    'editor-margin-left', 'editor-margin-right', 'editor-margin-top', 'editor-margin-bottom',
+    '_s60-scrollbar-width'}
+
+
+def xuikon_strings(d):
+    """(strings, end offset) of a compiled Xuikon layout's string table"""
+    i = d.index(b'\x07\x00\x1exmluiml') - 2       # the table's first string is "xmluiml"
+    n, = struct.unpack_from('<H', d, i)
+    p, out = i + 2, []
+    for _ in range(n):
+        ln, = struct.unpack_from('<H', d, p)
+        p += 2 + (2 if d[p + 2] & 1 else 1)           # TCardinality: 1 byte, or 2 (low bit set)
+        out.append(d[p:p + ln].decode('latin-1'))
+        p += ln
+    return out, p
+
+
+def xuikon_scale(d, num, shift):
+    """(layout with every single px value of a length property x num/2^shift, number of values scaled)"""
+    s, end = xuikon_strings(d)
+    out, n = bytearray(d), 0
+    for m in re.finditer(rb'(?=(..)\x03\x01\x00\x00\x00\x05)', d[end:], re.S):
+        o = end + m.start()
+        name, = struct.unpack_from('<H', d, o)
+        if name < len(s) and s[name] in XN_LENGTH_PROPS:
+            v, = struct.unpack_from('<d', d, o + 8)
+            struct.pack_into('<d', out, o + 8, v * num / (1 << shift))
+            n += 1
+    return bytes(out), n
+
+
+def xuikon_layouts(ps):
+    """[(ROFS image number, path, bytes)] of every compiled widget layout"""
+    out = []
+    for i, rimg in enumerate(ps['rofs'] if isinstance(ps['rofs'], list) else ps['rofs'].split()):
+        data = open(rimg, 'rb').read()
+        rb, ents = rofs.files(data)
+        for o, sz, p in ents:
+            if XN_LAYOUT_RE.match(p) and 0 <= o - rb < len(data):
+                out.append((i + 1, p, data[o - rb:o - rb + sz]))
+    return out
 # comments above the model's rofs_replace entries repeated in the overlay (first entry of each hack)
 BASE_NOTES = {'H-808-pixel-id': '''# H-808-pixel-id (owner, 2026-11-28): the phone calls itself a Google Pixel 3a, type "sargo" (*#0000#, About, user
 # agent, USB, Bluetooth name): the version/product text files read by SysUtil, sysversioninfo and the BT defaults
 # (docs/research/808-pixel-identity.md). Our files in models/nokia-808-rm807/pixel/.
 '''}
 QML_BUILT = {QML_DECL: 'res/QtDeclarative.dll', QML_PLUGIN: 'res/symbianplugin_1_1_3.dll',
-             XN_DLL: 'res/xn3layoutengine.dll'}
-D2IZ_ORD = 8                 # dfpaeabi.dll __aeabi_d2iz
+             XN_DLL: 'res/xn3layoutengine.dll', QML_INPUT: 'res/inputlib.dll'}
 QML_DEFS = {
     'RET_OFF': 0x7d199,      # QDeclarativeView::resizeEvent (export 142): return of its call of QGraphicsView::resizeEvent
     'IAT_RESIZE': 0x285c,    # import word of QGraphicsView::resizeEvent (its stub "ldr pc,[pc,#-4]" at 0x2858)
@@ -144,14 +203,12 @@ QML_DEFS = {
     'SR_RET': 0x7d405,       # QDeclarativeView::setRootObject (export 145): return of its rootObjectSize call
     'W1_RET': 0x7ce93,       # QDeclarativeViewPrivate::updateSize: returns of its two QWidget::width() calls
     'W2_RET': 0x7cea7,
+    'SHAPE_RET': 0xd1b,      # inputlib export 597: return of its "bl 0x12b08" (append a scene rect to the shape list)
+    'SHAPE_APPEND': 0x12b09,     # that callee (Thumb)
 }
 I2D_ORD = 41                 # dfpaeabi.dll __aeabi_i2d
 I2F_ORD = 42                 # dfpaeabi.dll __aeabi_i2f
-SECUREID_ORD = 1854          # euser.dll RProcess::SecureId() const
-# processes left at Qt's own behaviour: peninputserver (the QML virtual keyboard resizes its native window from QML
-# numbers through its Avkon pen-input layout: under the transform it shrank to nothing; H-808-res-vkb scales its
-# numbers instead)
-QML_SKIP_SID = 0x10281855
+FMUL_ORD = 37                # dfpaeabi.dll __aeabi_fmul
 
 
 def thumb_b(at, to):
@@ -165,7 +222,7 @@ def thumb_bl(at, to):
 
 def qml_code_patches(sym):
     """{module: [(code offset, old bytes, new bytes, what)]} for the RAM-loaded (ROFS) modules: QtDeclarative, the
-    Qt Quick Components plugin and (WIDGET_PX) Xuikon's layout engine"""
+    Qt Quick Components plugin, inputlib and Xuikon's layout engine"""
     q, s, h = sym['qml'] | 1, sym['screen'] | 1, sym['hdiv'] | 1
     decl = [
         # QWidget::width()/height() copies at 0xaa40c/0xaa418 (only caller: QDeclarativeViewPrivate::updateSize) and
@@ -195,13 +252,21 @@ def qml_code_patches(sym):
     xn = [
         # export 140: no ROM module imports it or an alias at its address (export 53 shares its address with the
         # imported 52: the home screen crashed), nothing in the DLL calls it or points to it -> trampoline
-        (0x12170, bytes.fromhex('f8b504000f000800'), struct.pack('<HHI', 0x4b00, 0x4718, sym['xnpx'] | 1),
-         'unused export 140 -> "ldr r3,[pc,#0]; bx r3; .word xnpx"'),
-        # the vertical and horizontal unit conversions: their px / number case's __aeabi_d2iz -> xnpx (x K)
-        (0x126a8, bytes.fromhex('edf7b2ee'), thumb_bl(0x126a8, 0x12170), 'vertical px: blx d2iz -> bl trampoline'),
-        (0x127e0, bytes.fromhex('edf716ee'), thumb_bl(0x127e0, 0x12170), 'horizontal px: blx d2iz -> bl trampoline'),
+        (0x12170, bytes.fromhex('f8b504000f000800'), struct.pack('<HHI', 0x4b00, 0x4718, sym['xndots'] | 1),
+         'unused export 140 -> "ldr r3,[pc,#0]; bx r3; .word xndots"'),
+        # CXnBackgroundManager size change: "subs r0,#70; subs r1,r1,r5" -> "bl trampoline; b +0x2a62c" (the page
+        # dots' rect x K, stored by xndots)
+        (0x2a61a, bytes.fromhex('4638491b0490'), thumb_bl(0x2a61a, 0x12170) + thumb_b(0x2a61e, 0x2a62c),
+         'page dots rect (x = w/2 - 70, y = toolbar - 15, 140 x 15) -> bl xndots; b past the stores'),
     ]
-    return {QML_DECL: decl, QML_PLUGIN: plug, XN_DLL: xn}
+    inp = [
+        # the languageName() locale warning text becomes a trampoline (first byte NUL: an empty warning)
+        (0xa188, b'InputSetting', b'\0\0\0\0' + struct.pack('<HHI', 0x4b00, 0x4718, sym['shape'] | 1),
+         'languageName warning text -> "ldr r3,[pc,#0]; bx r3; .word shape"'),
+        (0xd16, bytes.fromhex('11f0f7fe'), thumb_bl(0xd16, 0xa18c),
+         'export 597 (window shape): bl append(list, sceneBoundingRect) -> bl shape trampoline'),
+    ]
+    return {QML_DECL: decl, QML_PLUGIN: plug, XN_DLL: xn, QML_INPUT: inp}
 
 
 def e32_code_patch(raw, patches):
@@ -227,11 +292,11 @@ def e32_code_patch(raw, patches):
     return bytes(img)
 
 
-def assemble_qml(num, shift, i2d, secureid, i2f, d2iz):
+def assemble_qml(num, shift, i2d, fmul, i2f):
     """(bytes, {symbol: address}) of tools/res808/qmlscale.s at QML_AT"""
     src = os.path.join(ROOT, 'tools', 'res808', 'qmlscale.s')
     fk = struct.unpack('<I', struct.pack('<f', num / (1 << shift)))[0]
-    defs = dict(QML_DEFS, NUM=num, SHIFT=shift, FK=fk, I2D=i2d, I2F=i2f, D2IZ=d2iz, SECUREID=secureid, SKIP_SID=QML_SKIP_SID)
+    defs = dict(QML_DEFS, NUM=num, SHIFT=shift, FK=fk, I2D=i2d, I2F=i2f, FMUL=fmul)
     with tempfile.TemporaryDirectory() as d:
         o, b = os.path.join(d, 'q.o'), os.path.join(d, 'q.bin')
         cmd = ['llvm-mc', '-triple=thumbv6-none-eabi', '-filetype=obj', src, '-o', o]
@@ -383,21 +448,19 @@ def main():
         new = struct.pack('<HHHI', 0x2100 | t, 0x4a00, 0x4710, SCALER_AT | 1)
         L.append('0x%08x  %s  %s   # AknLayout2scalable.dll MirrorValues(%s line) -> scale  [H-808-res-layoutscale]'
                  % (addr, core[addr - base:addr - base + len(new)].hex(), new.hex(), kind))
-    L.append('0x%08x  %s  %s   # scale (layoutscale.s NUM=%d SHIFT=%d, %d bytes) in the free ROM gap  [H-808-res-layoutscale]'
-             % (SCALER_AT, '00' * len(sc), sc.hex(), num, shift, len(sc)))
+    L.append('# scale (layoutscale.s NUM=%d SHIFT=%d, %d bytes) at 0x%08x in the free ROM gap: [[rom.blobs]] %s'
+             % (num, shift, len(sc), SCALER_AT, SCALER_BUILT))
     core_files = {f['path'].lower(): f for f in json.load(open(ps['core_json']))['files']}
     dfp = core_files['sys/bin/dfpaeabi.dll']['image']
     i2d = struct.unpack_from('<I', core, dfp['expdir'] - base + 4 * (I2D_ORD - 1))[0]
-    eus = core_files['sys/bin/euser.dll']['image']
-    secureid = struct.unpack_from('<I', core, eus['expdir'] - base + 4 * (SECUREID_ORD - 1))[0]
+    fmul = struct.unpack_from('<I', core, dfp['expdir'] - base + 4 * (FMUL_ORD - 1))[0]
     i2f = struct.unpack_from('<I', core, dfp['expdir'] - base + 4 * (I2F_ORD - 1))[0]
-    d2iz = struct.unpack_from('<I', core, dfp['expdir'] - base + 4 * (D2IZ_ORD - 1))[0]
-    qc, qsym = assemble_qml(num, shift, i2d, secureid, i2f, d2iz)
+    qc, qsym = assemble_qml(num, shift, i2d, fmul, i2f)
     assert QML_AT >= SCALER_AT + len(sc)
-    L += ['', '# H-808-res-qml: Qt Quick views at native density (tools/res808/qmlscale.s; reached from the patched',
-          '# QtDeclarative.dll and symbianplugin_1_1_3.dll that this overlay puts into ROFS)',
-          '0x%08x  %s  %s   # qml/screen/hdiv (qmlscale.s, %d bytes) in the free ROM gap  [H-808-res-qml]'
-          % (QML_AT, '00' * len(qc), qc.hex(), len(qc))]
+    L += ['', '# H-808-res-qml: Qt Quick views at native density (tools/res808/qmlscale.s, %d bytes at 0x%08x in the free'
+          % (len(qc), QML_AT),
+          '# ROM gap: [[rom.blobs]] %s; reached from the patched QtDeclarative.dll, symbianplugin_1_1_3.dll and' % QML_BLOB,
+          '# inputlib.dll that this overlay puts into ROFS)']
     open(os.path.join(out, pf), 'w').write('\n'.join(L) + '\n')
 
     T = '''# Generated by tools/res808/gen.py {name} {num} {shift} -- do not edit.
@@ -427,6 +490,9 @@ gpu_memory_mb = {gpumem}
 
 [rom]
 code_patches = ["code-patches.txt", "{pf}"]   # the model's H-fmradio-none + this experiment's patches
+# the layout scaler and the Qt Quick helper, assembled by tools/res808/gen.py into the build dir (free ROM gap)
+blobs = [{{ at = "0x{sat:08x}", built = "{sbuilt}", hack = "H-808-res-layoutscale" }},
+         {{ at = "0x{qat:08x}", built = "{qbuilt}", hack = "H-808-res-qml" }}]
 # (lists of unnamed tables replace the parent's: the model's swipolicy patch is repeated)
 [[rom.rofs_patches]]
 image = 1
@@ -448,12 +514,19 @@ hack = "H-808-res-wsini"
 {heaps}
 # (lists of unnamed tables replace the parent's: the model's rofs_replace entries are repeated first)
 {basereplace}
-# H-808-res-vkb: the QML virtual keyboard with its KeypadContainer heights scaled (tools/res808/gen.py writes the
-# image into the build dir: firmware-derived, never committed); H-808-res-qml leaves its process alone
+# H-808-res-vkb: the QML virtual keyboard under H-808-res-qml's transform: its KeypadContainer QML (the height it
+# publishes for apps x K) and inputlib's window shape (x K) (tools/res808/gen.py writes the images into the build dir:
+# firmware-derived, never committed)
 [[rom.rofs_replace]]
 image = 1
 path = "{vkbdll}"
 built = "{vkbbuilt}"
+hack = "H-808-res-vkb"
+
+[[rom.rofs_replace]]
+image = 1
+path = "{qinput}"
+built = "{qinputbuilt}"
 hack = "H-808-res-vkb"
 
 # H-808-res-qml: QtDeclarative.dll and the Qt Quick Components plugin with trampolines into tools/res808/qmlscale.s
@@ -471,22 +544,28 @@ built = "{qplugbuilt}"
 hack = "H-808-res-qml"
 
 {widget}
+{xnlayout}
 # the pack sizes only, no run-time scaling (the stock layout in the top-left corner):
 # tools/device.py build nokia-808-{name} --variant noscale
 [rom.variants.noscale]
 omit_patches = ["H-808-res-layoutscale"]
 '''
     import datetime
-    open(os.path.join(out, 'firmware.toml'), 'w').write(T.format(
-        name=name, num=num, shift=shift, fw=FW, w=w, h=h, f=('%g' % (num / (1 << shift))), pitch=w * 4, pf=pf, gpumem=(128 * num * num) >> (2 * shift), vkbdll=VKB_DLL, vkbbuilt=VKB_BUILT, qdecl=QML_DECL, qdeclbuilt=QML_BUILT[QML_DECL], qplug=QML_PLUGIN, qplugbuilt=QML_BUILT[QML_PLUGIN], widget=('''# H-808-res-widgetpx: Xuikon's layout engine with every px value x%g (widget boxes, margins, fonts;
-# tools/res808/qmlscale.s xnpx)
+    xnl = xuikon_layouts(ps)
+    xnlayout = ('# H-808-res-xnlayout: the home-screen widgets\' compiled Xuikon layouts (%d files) with their px values x%g:\n'
+                '# tools/res808/gen.py writes them into the build dir at their ROFS paths (firmware-derived, never committed)\n'
+                '[[rom.rofs_replace]]\nbuilt_tree = "%s"\nhack = "H-808-res-xnlayout"\n'
+                % (len(xnl), num / (1 << shift), XN_LAYOUT_BUILT))
+    open(os.path.join(out, 'firmware.toml'), 'w').write(T.format(xnlayout=xnlayout, sat=SCALER_AT, sbuilt=SCALER_BUILT,
+        qat=QML_AT, qbuilt=QML_BLOB, 
+        name=name, num=num, shift=shift, fw=FW, w=w, h=h, f=('%g' % (num / (1 << shift))), pitch=w * 4, pf=pf, gpumem=(128 * num * num) >> (2 * shift), vkbdll=VKB_DLL, vkbbuilt=VKB_BUILT, qdecl=QML_DECL, qdeclbuilt=QML_BUILT[QML_DECL], qplug=QML_PLUGIN, qplugbuilt=QML_BUILT[QML_PLUGIN], qinput=QML_INPUT, qinputbuilt=QML_BUILT[QML_INPUT], widget='''# H-808-res-hsdots: Xuikon's layout engine with the home screen's page-dot rect x%g (tools/res808/qmlscale.s
+# xndots; written into the build dir like the Qt DLLs)
 [[rom.rofs_replace]]
 image = 1
 path = "%s"
 built = "%s"
-hack = "H-808-res-widgetpx"
-
-''' % (num / (1 << shift), XN_DLL, QML_BUILT[XN_DLL])) if WIDGET_PX else '', basereplace=''.join(
+hack = "H-808-res-hsdots"
+''' % (num / (1 << shift), XN_DLL, QML_BUILT[XN_DLL]), basereplace=''.join(
             BASE_NOTES.get(r.get('hack'), '') * (r is [x for x in device.get(prof, 'rom.rofs_replace', [])
                                                       if x.get('hack') == r.get('hack')][0]) +
             '[[rom.rofs_replace]]\n' + ''.join('%s = %s\n' % (k, json.dumps(v)) for k, v in r.items()) + '\n'
@@ -510,12 +589,25 @@ hack = "H-808-res-heap"
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     open(dst, 'wb').write(vkb_patch(rofs_raw(ps, VKB_DLL), num, shift))
     for mod, patches in qml_code_patches(qsym).items():
-        if mod == XN_DLL and not WIDGET_PX:
-            continue
         dst = os.path.join(vdir, QML_BUILT[mod])
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         open(dst, 'wb').write(e32_code_patch(rofs_raw(ps, mod), patches))
-    print('%s: %dx%d, %d pack sizes, scaler %d bytes -> %s' % (name, w, h, n, len(sc), os.path.relpath(out, ROOT)))
+    for rel, code in ((SCALER_BUILT, sc), (QML_BLOB, qc)):
+        dst = os.path.join(vdir, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        open(dst, 'wb').write(code)
+    xtop = os.path.join(vdir, XN_LAYOUT_BUILT)
+    if os.path.isdir(xtop):
+        shutil.rmtree(xtop)             # built_tree replaces every file in it: nothing stale
+    nv = 0
+    for _, pth, data in xnl:
+        dst = os.path.join(vdir, XN_LAYOUT_BUILT, pth.lower())
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        new, k = xuikon_scale(data, num, shift)
+        open(dst, 'wb').write(new)
+        nv += k
+    print('%s: %dx%d, %d pack sizes, scaler %d bytes, %d widget layouts (%d px values) -> %s' % (
+        name, w, h, n, len(sc), len(xnl), nv, os.path.relpath(out, ROOT)))
 
 
 if __name__ == '__main__':

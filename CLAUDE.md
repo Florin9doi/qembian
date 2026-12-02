@@ -83,6 +83,15 @@ Read `docs/devices.md` (schema, layering) before touching `models/`, `src/standi
   instance in `tools/instance.py list`, or `run-gui.sh`, which boots one): clone it
   (`tools/instance.py clone NAME NAME-test`) or use a `--session build/sydb-<name>` session.
 
+## Doubts and guesses
+
+Every guess, unverified reading or open question in research or bridge work is written where it lives with a marker:
+`[inferred]` (a best guess, with the reason) or `[doubt]` (an open question to check later), in the code comment, the
+README's "Open doubts" section or the research doc. Nothing stays only in an agent's report or a chat. Turning a
+marker into `[verified]` (with evidence) closes the doubt. `src/recovered/_shared/inc` holds the interface headers our
+adaptation modules build against, and `tools/recovered/build.py` builds those modules into a ROM
+(`[[rom.recovered]]` entries of a profile).
+
 ## EKA1 phones (N-Gage, N-Gage QD, 7650, 6600, 3230, 7610, 6670, 6260, 6630, N70, N72, 9210, 9500, 7710, P800, P900, P910i): their own kernel, separate boards
 
 Symbian 6.1-7.0s phones run their own EKA1 kernel on QEMU boards in `src/qemu-ngage/` (built by

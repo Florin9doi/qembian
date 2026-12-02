@@ -1,3 +1,4 @@
+// htest-arch: arm (the ARM TLS registers (TPIDRURO/URW))
 // t_tls: the thread ID registers. EKA2 (ARMv6K+, flexible model: N8) keeps the current thread's
 // local data pointer in TPIDRURO (c13,c0,3, user read-only: on Linux set with the ARM set_tls call)
 // and user code may use TPIDRURW (c13,c0,2). Both must be per thread and survive switches and signals.

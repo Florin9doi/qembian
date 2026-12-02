@@ -34,3 +34,10 @@ role = "uda"
 glob = "RM-807_*_U11.01_*.uda.fpsx"
 drive = "C"
 optional = true
+
+# ROM variant "recovered" (docs/recovered.md): the stock ROM with recovered modules in place of the firmware's own
+# (src/recovered/<m>, tools/recovered/build.py MODULE --device nokia-808-rm807 --variant recovered, then
+# tools/device.py build nokia-808-rm807 --variant recovered -> hybrid-recovered.img). The default ROM is unchanged.
+[rom.variants.recovered]
+image = "hybrid-recovered.img"
+recovered = [{ module = "AknLayout2scalable.dll", at = "0x80320000", src = "aknlayout2scalable", hack = "H-808-recovered-aknlayout2scalable" }]

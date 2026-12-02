@@ -1,0 +1,27 @@
+// rawhwdevice.dll's ECom registration (ours, the 808's own values: build/roms/nokia-808-rm807/*/ecom.json). The 808's ROM
+// keeps its registration in Private/10009d8f/ecom-0-0.spi, so the ROM build does not need this file; it is for a
+// phone without that SPI entry (C:\resource\plugins\rawhwdevice.rsc next to the DLL).
+#include <ecom/registryinfo.rh>
+
+RESOURCE REGISTRY_INFO r_registry
+	{
+	dll_uid = 0x102065A6;
+	interfaces =
+		{
+		INTERFACE_INFO
+			{
+			interface_uid = 0x101F4AA8;
+			implementations =
+				{
+				IMPLEMENTATION_INFO
+					{
+					implementation_uid = 0x1020659D;
+					version_no = 1;
+					display_name = "PCM16 -> PCM16 Codec";
+					default_data = "P16, P16";
+					opaque_data = "";
+					}
+				};
+			}
+		};
+	}

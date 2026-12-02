@@ -171,7 +171,7 @@ static void syborg_sensor_init(Object *obj)
     s->v[0] = 0;
     s->v[1] = 1000;          /* held upright, portrait */
     s->v[2] = 0;
-    memory_region_init_io(&s->iomem, obj, &syborg_sensor_ops, s, "syborg-sensor", 0x1000);
+    memory_region_init_io(&s->iomem, obj, &syborg_sensor_ops, s, "syborg-sensor", 0x800);  /* +0x800: syborg-light */
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
 }
 

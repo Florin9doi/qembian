@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Experiment (2026-12-02): the N9 board with the N950's DSI lane order. With the N9 patch order <2 3 4 5 0 1> the
+ * panel answers DCS reads (revision fe.91.96) but no frame completes ("Framedone not received").
+ * [verified] 2026-12-02: worse with this order: "Failed to receive BTA", so the N9 order <2 3 4 5 0 1> is right. */
+#include "omap3-n9-qembian.dts"
+
+&dsi_out_ep {
+	lanes = <2 3 0 1 4 5>;
+};

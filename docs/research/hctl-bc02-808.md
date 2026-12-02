@@ -11,6 +11,11 @@ removal. BC02.LDD was inspected only to confirm it is an ordinary EKA2 LDD; its 
 > and §14.4 are what matter; §11-§16 (the LDD's internal completion pump) go beyond what a replacement PDD needs
 > and are not required reading. The registry contract `hctl-bc02-transport` was re-synced from these sections.
 
+> **2026-12-01:** the whole HCTL is now recovered (src/recovered/h4plushciv2_hctl, README: the four interfaces CoreHCI
+> needs, the receive/transmit contract, the H4+ bring-up) and replaced above the BC02 boundary (docs/hostbridge/bt.md,
+> H-bt-hostbridge). Correction: the observer at receiver+0x30 is the type-8 vendor-packet observer (vendor interface
+> 0x102797AC slot 3), not "a second upper object".
+
 ## 1. Binary identity
 
 | | |

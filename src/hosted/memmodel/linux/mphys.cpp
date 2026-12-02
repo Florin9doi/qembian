@@ -27,7 +27,7 @@ TInt HostedMapPhysicalFile(TPhysAddr aPhys, const char* aPath)
 	TInt fd = hsys(SYS_openat, -100, aPath, 0, 0);
 	if (fd < 0)
 		return fd;
-	TUint32 size = hsys(19 /* lseek */, fd, 0, 2 /* SEEK_END */);
+	TUint32 size = (TUint32)hlseek(fd, 0, 2 /* SEEK_END */);
 	if ((TInt)size <= 0)
 		{
 		hsys(SYS_close, fd);

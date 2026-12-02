@@ -55,6 +55,8 @@ volatile TUint32 HostedExeDataSwitches;	// count of EXE data switches (tests che
 
 void MM::Init1()
 	{
+	if (hgetenv_hex("DATAEXEC", 0))
+		HostedUserDataProt = PROT_READ | PROT_WRITE | PROT_EXEC;
 	TheScheduler.SetProcessHandler((TLinAddr)DoProcessSwitch);
 	}
 void MM::Wait()
@@ -201,7 +203,7 @@ void MM::DoProcessSwitch(TAny* aAddressSpace)
 			// pages: nothing to copy out). Not populated: MAP_POPULATE made each map cost more than copying 64 KB
 			// out and in under TCG (808 home page 2: 18.7% in hmmap vs 13% copying)
 			TInt bytes = (codeSeg->iRealDataSize + codeSeg->iRealBssSize + 0xfff) & ~0xfff;
-			TAny* m = hmmap((TAny*)(codeSeg->iDataDest & ~0xfffu), bytes, PROT_READ | PROT_WRITE,
+			TAny* m = hmmap((TAny*)(codeSeg->iDataDest & ~0xfffu), bytes, KUserDataProt,
 			                MAP_SHARED | MAP_FIXED, procData.iFd, 0);
 			__NK_ASSERT_ALWAYS((TLinAddr)m == (codeSeg->iDataDest & ~0xfffu));
 			++HostedWsdMaps;
@@ -267,7 +269,7 @@ static TBool LiveExeWindow(TLinAddr aBase, TInt aSize)
 	if (aSize <= LiveExeMapped)
 		return ETrue;
 	TInt size = (aSize + 0xffff) & ~0xffff;
-	TAny* m = hmmap((TAny*)(aBase + LiveExeMapped), size - LiveExeMapped, PROT_READ | PROT_WRITE,
+	TAny* m = hmmap((TAny*)(aBase + LiveExeMapped), size - LiveExeMapped, KUserDataProt,
 	                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 	if ((TLinAddr)m != aBase + LiveExeMapped)
 		return EFalse;
@@ -290,7 +292,7 @@ void MM::ExeDataSwitch(DWin32Process* aProcess)
 		}
 	if (aProcess->iExeDataSize >= ExeMapMin())
 		{
-		TAny* m = hmmap((TAny*)LiveExeBase, aProcess->iExeDataSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+		TAny* m = hmmap((TAny*)LiveExeBase, aProcess->iExeDataSize, KUserDataProt, MAP_SHARED | MAP_FIXED,
 		                aProcess->iExeDataFd, 0);
 		__NK_ASSERT_ALWAYS((TLinAddr)m == LiveExeBase);
 		LiveExeShared = Max(LiveExeShared, aProcess->iExeDataSize);	// what must turn anonymous again later
@@ -302,7 +304,7 @@ void MM::ExeDataSwitch(DWin32Process* aProcess)
 			{
 			// a file's pages are still there: anonymous memory again before a copy lands on them (it would
 			// write into that process's data)
-			TAny* m = hmmap((TAny*)LiveExeBase, LiveExeShared, PROT_READ | PROT_WRITE,
+			TAny* m = hmmap((TAny*)LiveExeBase, LiveExeShared, KUserDataProt,
 			                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 			__NK_ASSERT_ALWAYS((TLinAddr)m == LiveExeBase);
 			LiveExeShared = 0;
@@ -594,4 +596,10 @@ EXPORT_C TInt Cache::SyncPhysicalMemoryAfterDmaRead(TPhysAddr* , TUint , TUint ,
 	{
 	CHECK_PRECONDITIONS(MASK_THREAD_STANDARD,"Cache::SyncPhysicalMemoryAfterDmaRead");
 	return KErrNotSupported;
+	}
+
+// No demand paging on the hosted kernel: a DDemandPagingLock never holds memory. GCC emits the class's inline
+// destructor (hence a reference to Free) in klib/dbase.cpp; clang did not (hosted-arm64 P3a, the a64 kernel layer).
+EXPORT_C void DDemandPagingLock::Free()
+	{
 	}

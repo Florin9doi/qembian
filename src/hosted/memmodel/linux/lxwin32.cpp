@@ -7,8 +7,24 @@ static TUint8 PageState[1u << (32 - KPageShift)];		// 0 free, 1 reserved, 2 comm
 static TUint32 ReservedSize[1u << (32 - KPageShift)] __attribute__((section(".bss.lxwin32")));
 static volatile TInt Lock;
 
-static void Take() { while (__atomic_exchange_n(&Lock, 1, __ATOMIC_ACQUIRE)) hsys(SYS_sched_yield); }
-static void Give() { __atomic_store_n(&Lock, 0, __ATOMIC_RELEASE); }
+// Held with the asynchronous signals blocked: the hosted kernel preempts a thread by parking it in a signal handler, and
+// a thread parked holding this spin lock never runs again while the next nanothread spins on it (the same deadlock
+// froze the 808's translated boot in the nucleus's map lock, bug 2026-12-01). The fault signals stay open.
+static TUint64 SavedMask;
+static void Take()
+	{
+	TUint64 block = ~((1ull << (4 - 1)) | (1ull << (5 - 1)) | (1ull << (7 - 1)) | (1ull << (8 - 1)) | (1ull << (11 - 1))), old = 0;
+	hsys(SYS_rt_sigprocmask, 0 /* SIG_BLOCK */, &block, &old, 8);
+	while (__atomic_exchange_n(&Lock, 1, __ATOMIC_ACQUIRE))
+		hsys(SYS_sched_yield);
+	SavedMask = old;
+	}
+static void Give()
+	{
+	TUint64 old = SavedMask;
+	__atomic_store_n(&Lock, 0, __ATOMIC_RELEASE);
+	hsys(SYS_rt_sigprocmask, 2 /* SIG_SETMASK */, &old, 0, 8);
+	}
 
 static void SetState(TUint32 aBase, TUint32 aSize, TUint8 aState)
 	{
@@ -26,6 +42,8 @@ static int Prot(DWORD aProtect)
 	default: return PROT_READ | PROT_WRITE;
 		}
 	}
+
+void HostedGuestMemChanged(TLinAddr aBase, TUint aSize);	// guest/guest.cpp: the translator drops what it made there
 
 LPVOID VirtualAlloc(LPVOID aAddr, SIZE_T aSize, DWORD aType, DWORD aProtect)
 	{
@@ -52,7 +70,9 @@ LPVOID VirtualAlloc(LPVOID aAddr, SIZE_T aSize, DWORD aType, DWORD aProtect)
 		TBool ok = 1;
 		for (TUint32 p = base >> KPageShift, e = (base + size) >> KPageShift; p < e; ++p)
 			if (!PageState[p]) ok = 0;			// must be reserved first
-		if (ok && hsys(SYS_mprotect, base, size, Prot(aProtect)) == 0)
+		if (ok)
+			HostedGuestMemChanged(base, size);		// committing resets the protection the translator may have taken
+		if (ok && hprotect(base, size, Prot(aProtect)) == 0)
 			{
 			SetState(base, size, 2);
 			r = aAddr;
@@ -93,7 +113,7 @@ LPVOID VirtualReserveUser(SIZE_T aSize, DWORD aProtect)
 			break;
 			}
 		if (!HMAP_FAILED(m))
-			hsys(91 /* munmap */, m, size);		// an old kernel placed it elsewhere: not ours
+			hmunmap(m, size);		// an old kernel placed it elsewhere: not ours
 		a += 0x10000;
 		tried += 0x10000;
 		}
@@ -131,13 +151,15 @@ TBool VirtualFree(LPVOID aAddr, SIZE_T aSize, DWORD aType)
 	if (aType & MEM_DECOMMIT)
 		{
 		TUint32 size = ((TUint32)aAddr + aSize + 0xfff - base) & ~0xfffu;
-		hsys(220 /* madvise */, base, size, 4 /* MADV_DONTNEED: zero on next commit */);
-		ok = hsys(SYS_mprotect, base, size, 0) == 0;
+		HostedGuestMemChanged(base, size);
+		hdiscard(base, size);				// zero on next commit
+		ok = hprotect(base, size, 0) == 0;
 		SetState(base, size, 1);
 		}
 	else if (aType & MEM_RELEASE)
 		{
 		TUint32 size = ReservedSize[base >> KPageShift];
+		HostedGuestMemChanged(base, size);
 		if (size && hmunmap((void*)base, size) == 0)
 			{
 			SetState(base, size, 0);
@@ -159,4 +181,10 @@ SIZE_T VirtualQuery(LPVOID aAddr, MEMORY_BASIC_INFORMATION* aInfo, SIZE_T)
 	aInfo->RegionSize = (e - p) << KPageShift;
 	aInfo->State = s == 2 ? MEM_COMMIT : s == 1 ? MEM_RESERVE : MEM_FREE;
 	return sizeof(*aInfo);
+	}
+
+// committed through VirtualAlloc (user-window chunks, user stacks): xg_k_query_page (mquery.cpp)
+TBool HostedVirtualCommitted(TLinAddr aAddr)
+	{
+	return PageState[aAddr >> KPageShift] == 2;
 	}

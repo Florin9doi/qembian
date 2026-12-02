@@ -51,13 +51,48 @@ static TThunk ModuleEntryThunk(TInt aModule)
 	return Thunks[aModule];
 	}
 
+// the guest's page rights of this segment's code and static data (mquery.cpp: a table, so the translator's queries
+// never take the code segment mutex): registered once the addresses are known, dropped with the segment
+void HostedSegRights(TLinAddr aBase, TUint32 aSize, TBool aCode, TInt aDelta);
+void DWin32CodeSeg::SetGuestRights()
+	{
+	if (iRam && iRamCodeRun && !(iGuestRights & 1))
+		{
+		HostedSegRights(iRamCodeRun, iRamMapSize, ETrue, 1);
+		iGuestRights |= 1;
+		}
+	if (iDataDest && (iRealDataSize + iRealBssSize) && !(iGuestRights & 2))
+		{
+		HostedSegRights(iDataDest, iRealDataSize + iRealBssSize, EFalse, 1);
+		iGuestRights |= 2;
+		}
+	}
+
+static void RamRegionsFree(TLinAddr aCode, TInt aCodeSize, TLinAddr aData, TInt aDataSize);	// below
+
 DWin32CodeSeg::~DWin32CodeSeg()
 	{
 	__KTRACE_OPT(KDLL,Kern::Printf("DWin32CodeSeg::Destruct %C", this));
+	if (iGuestRights & 1)
+		HostedSegRights(iRamCodeRun, iRamMapSize, ETrue, -1);
+	if (iGuestRights & 2)
+		HostedSegRights(iDataDest, iRealDataSize + iRealBssSize, EFalse, -1);
+	iGuestRights = 0;
+	// the code and DLL-data pages go back to their regions (after the engine dropped what it made there: below)
+	TBool giveBack = iRam && iRamCodeRun;
 	extern void HostedModuleUnloaded(TInt aModule);
 	if (iModule >= 0)
 		HostedModuleUnloaded(iModule);
+	extern void HostedGuestCodeUnloaded(TLinAddr aBase, TUint aSize);
+	if (iRam && iRamCodeRun)
+		{
+		extern void HostedCodeIdentityRemove(TLinAddr aBase);
+		HostedCodeIdentityRemove(iRamCodeRun);
+		HostedGuestCodeUnloaded(iRamCodeRun, iRamMapSize);	// before the pages can be reused
+		}
 	K::TheKernelProcess->UnmapCodeSeg(this);
+	if (giveBack)
+		RamRegionsFree(iRamCodeRun, iRamMapSize, iRegionData, iRegionDataSize);
 	Kern::Free(iDataCopy);
 	DCodeSeg::Destruct();
 	}
@@ -68,7 +103,7 @@ static TBool MapFixedRw(TLinAddr aBase, TInt aSize)
 	TLinAddr a = aBase & ~0xfffu, end = (aBase + aSize + 0xfff) & ~0xfffu;
 	for (; a < end; a += 0x1000)
 		{
-		TAny* m = hmmap((TAny*)a, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+		TAny* m = hmmap((TAny*)a, 0x1000, KUserDataProt, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 		if ((TLinAddr)m != a && (TInt)(TLinAddr)m != -17 /* EEXIST: ours already */)
 			return EFalse;
 		}
@@ -83,11 +118,26 @@ static const TLinAddr KRamCodeBase = 0x70000000u, KRamCodeSize = 0x08000000u;		/
 // reservation and the first process switch faulted the kernel (808 DEVAGENT.EXE). 0x7ff00000+: exec trampolines.
 // Regression: kn_efile on the 808 (the switch copies ROM DLL data).
 static const TLinAddr KDllDataBase = 0x78000000u, KDllDataSize = 0x06000000u;
-static TLinAddr RamCodeTop, DllDataTop;		// bump allocation (address space is not reused yet)
+// The two regions are allocated page by page and given back when a segment goes away. Bug 2026-12-02 (Pixel, 808
+// translated): a bump allocator that never freed (the region would run out after enough app launches). Where a module
+// lands no longer matters to the translator: its persistent units are relocatable (P4b; the placement hint that
+// reloaded modules at their old addresses is gone).
+struct SRegionMap
+	{
+	TLinAddr iBase;
+	TUint32 iPages;
+	TUint32 iCursor;		// first-fit starts here (wraps)
+	TUint8* iUsed;			// one byte per page
+	};
+static TUint8 RamCodeUsed[0x08000000u >> 12], DllDataUsed[0x06000000u >> 12];
+static SRegionMap RamCodeMap = { 0x70000000u, 0x08000000u >> 12, 0, RamCodeUsed };
+static SRegionMap DllDataMap = { 0x78000000u, 0x06000000u >> 12, 0, DllDataUsed };
+static TBool RegionsReady;
+
 
 static TBool ReserveRegions()
 	{
-	if (RamCodeTop)
+	if (RegionsReady)
 		return ETrue;
 	TAny* c = hmmap((TAny*)KRamCodeBase, KRamCodeSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 	TAny* d = hmmap((TAny*)KDllDataBase, KDllDataSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
@@ -96,22 +146,79 @@ static TBool ReserveRegions()
 		Kern::Printf("HOSTED: RAM code/DLL data regions %08x/%08x not free", KRamCodeBase, KDllDataBase);
 		return EFalse;
 		}
-	RamCodeTop = KRamCodeBase;
-	DllDataTop = KDllDataBase;
+	RegionsReady = ETrue;
 	return ETrue;
 	}
 
-// a page-rounded range of a region, made accessible; 0 when the region is full
-static TLinAddr RegionAlloc(TLinAddr& aTop, TLinAddr aEnd, TInt aSize, TInt aProt)
+static TBool RangeFree(const SRegionMap& aR, TUint32 aFirst, TUint32 aN)
 	{
-	TUint32 size = (aSize + 0xfff) & ~0xfffu;
-	if (!size || aTop + size > aEnd || aTop + size < aTop)
+	if (aFirst + aN > aR.iPages || aFirst + aN < aFirst)
+		return EFalse;
+	for (TUint32 p = aFirst; p < aFirst + aN; ++p)
+		if (aR.iUsed[p])
+			return EFalse;
+	return ETrue;
+	}
+
+// a page-rounded range of a region, made accessible: at aHint if that is free, else first fit; 0 when full
+static TLinAddr RegionAlloc(SRegionMap& aR, TInt aSize, TInt aProt, TLinAddr aHint)
+	{
+	TUint32 n = ((TUint32)aSize + 0xfff) >> 12;
+	if (!n || n > aR.iPages)
 		return 0;
-	TLinAddr a = aTop;
-	if (hsys(SYS_mprotect, a, size, aProt) != 0)
+	TUint32 first = 0xffffffffu;
+	NKern::Lock();			// the maps: allocation (DCodeSeg mutex) and freeing (segment destruction) may race
+	if (aHint && aHint - aR.iBase < (aR.iPages << 12) && RangeFree(aR, (aHint - aR.iBase) >> 12, n))
+		first = (aHint - aR.iBase) >> 12;
+	for (TUint32 k = 0; first == 0xffffffffu && k < aR.iPages; )
+		{
+		TUint32 p = (aR.iCursor + k) % aR.iPages;
+		if (p + n <= aR.iPages && RangeFree(aR, p, n))
+			first = p;
+		else
+			++k;
+		}
+	if (first == 0xffffffffu)
+		{
+		NKern::Unlock();
 		return 0;
-	aTop += size;
+		}
+	for (TUint32 p = first; p < first + n; ++p)
+		aR.iUsed[p] = 1;
+	aR.iCursor = (first + n) % aR.iPages;
+	NKern::Unlock();
+	TLinAddr a = aR.iBase + (first << 12);
+	if (hprotect(a, n << 12, aProt) != 0)
+		{
+		NKern::Lock();
+		for (TUint32 p = first; p < first + n; ++p)
+			aR.iUsed[p] = 0;
+		NKern::Unlock();
+		return 0;
+		}
 	return a;
+	}
+
+// back to the region: no access, zero contents (the next module there starts clean), the pages free
+static void RegionFree(SRegionMap& aR, TLinAddr aAddr, TInt aSize)
+	{
+	TUint32 n = ((TUint32)aSize + 0xfff) >> 12;
+	if (!aAddr || !n || aAddr - aR.iBase >= (aR.iPages << 12))
+		return;
+	// a fresh mapping, not only a protection change: large DLL data is mapped from each process's memory file
+	// (iWsdMap), and the next module placed here must not write into that file
+	hmmap((TAny*)aAddr, n << 12, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+	NKern::Lock();
+	for (TUint32 p = (aAddr - aR.iBase) >> 12, e = p + n; p < e && p < aR.iPages; ++p)
+		aR.iUsed[p] = 0;
+	NKern::Unlock();
+	}
+
+static void RamRegionsFree(TLinAddr aCode, TInt aCodeSize, TLinAddr aData, TInt aDataSize)
+	{
+	RegionFree(RamCodeMap, aCode, aCodeSize);
+	if (aData)
+		RegionFree(DllDataMap, aData, aDataSize);
 	}
 
 TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, TBool aExe)
@@ -136,9 +243,11 @@ TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, T
 	TInt map = aInfo.iCodeSize + aInfo.iDataSize;
 	TInt total = aInfo.iDataSize + aInfo.iBssSize;
 	if (ok)
-		code = RegionAlloc(RamCodeTop, KRamCodeBase + KRamCodeSize, map, PROT_READ | PROT_WRITE | PROT_EXEC);
+		code = RegionAlloc(RamCodeMap, map, PROT_READ | PROT_WRITE | PROT_EXEC, 0);
 	if (code && total && !aExe)
-		data = RegionAlloc(DllDataTop, KDllDataBase + KDllDataSize, total, PROT_READ | PROT_WRITE);
+		data = RegionAlloc(DllDataMap, total, PROT_READ | PROT_WRITE, 0);
+	iRegionData = data;
+	iRegionDataSize = data ? total : 0;
 	DCodeSeg::Signal();
 	if (!code || (total && !aExe && !data))
 		return KErrNoMemory;
@@ -165,6 +274,7 @@ TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, T
 	iRealBssSize = aInfo.iBssSize;
 	iDataDest = iRamDataRun;
 	iBssDest = iRamDataRun + aInfo.iDataSize;
+	SetGuestRights();
 	iRamExportDirCount = aInfo.iExportDirCount;
 	// as DEpocCodeSeg::DoCreate (pcodeseg.cpp): the loader's offsets become run addresses
 	aInfo.iFileEntryPoint += code;
@@ -236,6 +346,7 @@ TInt DWin32CodeSeg::DoCreate(TCodeSegCreateInfo& aInfo, DProcess* aProcess)
 	iRealBssSize = h.iBssSize;
 	iDataDest = h.iDataBssLinearBase;
 	iBssDest = h.iDataBssLinearBase + h.iDataSize;
+	SetGuestRights();
 	// the create info from the ROM image, as the phone memory model's DEpocCodeSeg::DoCreate (XIP).
 	// Bug 2026-11-12: a loader-created EXE (EStart.exe) kept a zero data load address and the kernel
 	// copied its .data from address 0 (kn_efile: second process).
@@ -359,8 +470,24 @@ TInt DWin32CodeSeg::Loaded(TCodeSegCreateInfo& aInfo)
 			}
 		if (iExeProcess && iExeCodeSeg == this && iExeProcess->iExeDataFd >= 0 && iRealDataSize)
 			memcpy((TAny*)(iExeProcess->iExeDataAlias + (iRamDataRun - iExeProcess->iExeDataBase)), iDataCopy, iRealDataSize);
-		hsys(SYS_ARM_cacheflush, iRamCodeRun, iRamCodeRun + iRamMapSize, 0);
-		hsys(SYS_mprotect, iRamCodeRun, (iRamMapSize + 0xfff) & ~0xfffu, PROT_READ | PROT_EXEC);
+		// its identity for the translator's persistent cache: the relocated code as it now is (mquery.cpp)
+		// the identity of the FILE (P4b relocatable units): full name, UIDs, module version, section sizes
+		extern void HostedCodeIdentityAdd(TLinAddr aBase, TUint32 aSize, TLinAddr aDataBase, TUint32 aDataSize,
+		                                  const TUint8* aKey, TInt aKeyLen);
+		TUint8 key[256 + 64];
+		TInt n = 0;
+		if (iFileName)
+			for (TInt i = 0; i < iFileName->Length() && n < 256; ++i)
+				key[n++] = (TUint8)((*iFileName)[i] | 0x20);		// case-insensitive (Symbian file names)
+		TUint32 words[] = { iUids.iUid[0].iUid, iUids.iUid[1].iUid, iUids.iUid[2].iUid, iModuleVersion, (TUint32)iRamCodeSize,
+		                    (TUint32)iRamTextSize, (TUint32)iRealDataSize, (TUint32)iRealBssSize };
+		memcpy(key + n, words, sizeof(words));
+		n += sizeof(words);
+		HostedCodeIdentityAdd(iRamCodeRun, iRamCodeSize, iDataDest, iRealDataSize + iRealBssSize, key, n);
+		// the engine learns of the new code (native: an I-cache flush; the translator: drops what it had there)
+		extern void HostedGuestCodeLoaded(TLinAddr aBase, TUint aSize);
+		HostedGuestCodeLoaded(iRamCodeRun, iRamMapSize);
+		hprotect(iRamCodeRun, (iRamMapSize + 0xfff) & ~0xfffu, PROT_READ | PROT_EXEC);
 		// the SYBCODE line (where each RAM-loaded image lives: tools/syb_sym.py, catch dumps) comes from the generic
 		// DCodeSeg::Loaded (scodeseg.cpp, patch kernelhwsrv 0007) now that GetMemoryInfo answers
 		ArmCodeProbes();

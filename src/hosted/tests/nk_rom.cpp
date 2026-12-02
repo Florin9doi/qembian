@@ -1,3 +1,4 @@
+// htest-arch: arm (runs the phone ROM's ARM code)
 // nk_rom: unmodified Nokia ROM code running natively in a hosted EKA2 process.
 // The phone's composed core ROM (shared read-only over 9p by htest --rom, never in the repo) is loaded
 // at its link address 0x80000000; EUSER exports are found through the ROM's own export directory by
@@ -15,9 +16,12 @@ extern volatile TUint32 HostedExecTraps;
 static TUint32 Base, Size, ExpDir, StubLo, StubHi;
 static char RomPath[128];
 
+// the personality's fast exec numbers (htest from personalities/<p>/exec.map; sym92's when not given)
+static TUint32 FastCounterNo = 0x0f, NTickCountNo = 0x10;
+
 static TBool ReadArgs()
 	{
-	char buf[512];
+	static char buf[4096];
 	TInt fd = hsys(SYS_openat, -100, "/t/nk_rom.args", 0, 0);
 	if (fd < 0)
 		return EFalse;
@@ -41,6 +45,8 @@ static TBool ReadArgs()
 		else if (!strcmp(p, "size")) Size = x;
 		else if (!strcmp(p, "euser_expdir")) ExpDir = x;
 		else if (!strcmp(p, "stubs")) { StubLo = x; StubHi = y; }
+		else if (!strcmp(p, "fastexec_fastcounter")) FastCounterNo = x;
+		else if (!strcmp(p, "fastexec_ntickcount")) NTickCountNo = x;
 		*e = save;
 		p = *e ? e + 1 : e;
 		}
@@ -104,8 +110,8 @@ static void UserFn(TAny*)
 	HCHECK(len == 6, "Nokia User::StringLength(\"hosted\") = %d", len);
 	HCHECK(cmp < 0 && same == 0, "Nokia Mem::Compare: %d (hosted < hostile), %d (equal)", cmp, same);
 	HCHECK(tick == 0x7100c, "Nokia User::TickCount() -> slow exec 5 -> our Dispatch -> %x", tick);
-	HCHECK(ntick == 4242, "Nokia User::NTickCount() -> fast exec 0x10 -> %u", ntick);
-	HCHECK(fc == 0x1234567, "Nokia User::FastCounter() -> fast exec 0x0f -> %x", fc);
+	HCHECK(ntick == 4242, "Nokia User::NTickCount() -> fast exec %x -> %u", NTickCountNo, ntick);
+	HCHECK(fc == 0x1234567, "Nokia User::FastCounter() -> fast exec %x -> %x", FastCounterNo, fc);
 	HCHECK(traps == 3, "three execs trapped from EUSER's own stubs (%u)", traps);
 	NKern::FSSignal(&Done);
 	}
@@ -141,8 +147,8 @@ int main(int, char**)
 
 	Fast.iCount = 0x11;
 	for (TInt i = 0; i < 0x10; ++i) Fast.iFn[i] = (TLinAddr)&InvalidExec;
-	Fast.iFn[0x0f - 1] = (TLinAddr)&FastCounterExec;
-	Fast.iFn[0x10 - 1] = (TLinAddr)&NTickCountExec;
+	Fast.iFn[FastCounterNo - 1] = (TLinAddr)&FastCounterExec;
+	Fast.iFn[NTickCountNo - 1] = (TLinAddr)&NTickCountExec;
 	Slow.iCount = 6;
 	Slow.iInvalid = (TLinAddr)&InvalidExec;
 	for (TInt i = 0; i < 6; ++i) Slow.iE[i].iFunction = (TLinAddr)&InvalidExec;

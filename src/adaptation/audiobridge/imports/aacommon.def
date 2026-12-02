@@ -1,0 +1,36 @@
+EXPORTS
+	aacommon_unused_1 @ 1 NONAME ABSENT
+	aacommon_unused_2 @ 2 NONAME ABSENT
+	aacommon_unused_3 @ 3 NONAME ABSENT
+	aacommon_unused_4 @ 4 NONAME ABSENT
+	aacommon_unused_5 @ 5 NONAME ABSENT
+	aacommon_unused_6 @ 6 NONAME ABSENT
+	aacommon_unused_7 @ 7 NONAME ABSENT
+	aacommon_unused_8 @ 8 NONAME ABSENT
+	aacommon_unused_9 @ 9 NONAME ABSENT
+	aacommon_unused_10 @ 10 NONAME ABSENT
+	aacommon_unused_11 @ 11 NONAME ABSENT
+	aacommon_unused_12 @ 12 NONAME ABSENT
+	aacommon_unused_13 @ 13 NONAME ABSENT
+	aacommon_unused_14 @ 14 NONAME ABSENT
+	aacommon_unused_15 @ 15 NONAME ABSENT
+	AacSetSampleRate @ 16 NONAME
+	AacSetChannels @ 17 NONAME
+	aacommon_unused_18 @ 18 NONAME ABSENT
+	AacSetMode @ 19 NONAME
+	aacommon_unused_20 @ 20 NONAME ABSENT
+	AacSetDirection @ 21 NONAME
+	aacommon_unused_22 @ 22 NONAME ABSENT
+	aacommon_unused_23 @ 23 NONAME ABSENT
+	AacParamsCtor @ 24 NONAME
+	aacommon_unused_25 @ 25 NONAME ABSENT
+	aacommon_unused_26 @ 26 NONAME ABSENT
+	aacommon_unused_27 @ 27 NONAME ABSENT
+	AacSampleRate @ 28 NONAME
+	AacChannels @ 29 NONAME
+	aacommon_unused_30 @ 30 NONAME ABSENT
+	aacommon_unused_31 @ 31 NONAME ABSENT
+	aacommon_unused_32 @ 32 NONAME ABSENT
+	aacommon_unused_33 @ 33 NONAME ABSENT
+	aacommon_unused_34 @ 34 NONAME ABSENT
+	AacBytesPerSample @ 35 NONAME

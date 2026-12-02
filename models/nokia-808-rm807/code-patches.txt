@@ -10,7 +10,10 @@
 # +0x126 ConstructL "beq ok" after Connect -> "b ok": keep the unconnected session instead of leaving;
 # +0x422 its only send helper "push; blx RSessionBase::DoSendReceive; pop" -> "movs r0,#4; mvns r0,r0;
 # bx lr": every radio audio control returns KErrNotSupported (a send on the null handle would panic the
-# audio server KERN-EXEC 0). The radio server still starts and dies on its own, as on the N8.
+# audio server KERN-EXEC 0). On the 808 the radio server itself is also left out of the ROM (2026-12-01, bug
+# fmradio-server-death: it started at ~8.5 s of every boot from this DLL's Connect and died KERN-EXEC 3 in its radio
+# HAL): model.toml [rom] omit_files, so RProcess::Create fails KErrNotFound and the first patch keeps the session
+# (tests/fmradio_server_death_test.py). [doubt] the 701 shares this file and still starts and loses the server.
 fmradioaudiocontrol.dll+0x126  0bd0  0be0   # fmradioaudiocontrol.dll+0x126 ConstructL: connect failure not fatal  [H-fmradio-none]
 fmradioaudiocontrol.dll+0x422  10b5fff7  0420c043   # fmradioaudiocontrol.dll+0x422 send helper -> KErrNotSupported  [H-fmradio-none]
 fmradioaudiocontrol.dll+0x426  70ee  7047   # (continued: bx lr)  [H-fmradio-none]

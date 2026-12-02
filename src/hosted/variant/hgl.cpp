@@ -9,6 +9,7 @@
 // User mode never maps this page (DPlatChunkHw refuses modelled device pages for user mappings): the guest's
 // GL clients kick through the kernel (d_display ctl 0x7f12), which writes PID/FLAGS/KICK here.
 // Original work for qembian.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 #include <board/syborg_glchan.h>
 #include <assp.h>
@@ -17,7 +18,7 @@ extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*,
                            void (*aWrite)(TAny*, TUint32, TUint32), TAny* aCtx);
 extern TLinAddr HostedPhysicalToLinear(TPhysAddr aPhys, TUint32 aSize);
 
-static const TUint32 KGlIo = 0xC6000000u + 0x0f * 0x1000;	// KHwBaseGl (d_display)
+static const TUint32 KGlIo = HOSTED_IO_BASE + 0x0f * 0x1000;	// KHwBaseGl (d_display)
 static volatile TUint32* Chan;
 static volatile TInt ServeLock;
 static volatile TInt HelperTid;
@@ -138,14 +139,13 @@ static inline void RingServer()
 	}
 TUint32 HostedGlHelperSleeps;				// GLSTAT: the helper's futex sleeps
 
-struct SIov { TAny* iBase; TUint32 iLen; };
 static TUint8 Bounce[0x10000];			// write callbacks: the BAR -> here -> guest memory (ServeLock held)
 
 // copy within this process, safely: process_vm_readv/writev on ourselves returns EFAULT for a bad address
 static TInt SelfCopy(TAny* aDst, const TAny* aSrc, TUint32 aLen)
 	{
-	SIov local = { aDst, aLen }, remote = { (TAny*)aSrc, aLen };
-	TInt r = hsys(376 /* process_vm_readv */, hgetpid(), &local, 1, &remote, 1, 0);
+	hiovec local = hiov(aDst, aLen), remote = hiov((TAny*)aSrc, aLen);		// the process's own iovec layout (rt)
+	TInt r = hsys(SYS_process_vm_readv, hgetpid(), &local, 1, &remote, 1, 0);
 	return r == (TInt)aLen ? KErrNone : KErrBadDescriptor;
 	}
 
@@ -569,6 +569,17 @@ TBool HostedGlFrame(TUint32& aSeq, TInt& aW, TInt& aH, const TUint32*& aPixels)
 	}
 
 TUint32 HostedGlFrameSeq() { return Chan ? Ld(GLCHAN_W_FRAME_SEQ) : 0; }
+
+// the panel's power for the GL server (syborg_glchan.h GLCHAN_W_PANEL; hlight.cpp): with --kms it blanks the
+// panel. EFalse: no GL channel (a framebuffer phone, a run without --gl), nothing to ask
+TBool HostedGlPanelPower(TBool aOn)
+	{
+	if (!Chan)
+		return EFalse;
+	St(GLCHAN_W_PANEL, aOn ? GLCHAN_PANEL_ON : GLCHAN_PANEL_OFF);
+	RingServer();
+	return ETrue;
+	}
 
 // attach the device to the channel at aPath (the ivshmem BAR's sysfs file); the server must be up
 TInt HostedGlAttach(const char* aPath)

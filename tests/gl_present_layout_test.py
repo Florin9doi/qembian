@@ -30,6 +30,8 @@ CASES = [
     ((320, 480, 360, 640, 1), (25, 0, 270, 480, 0, 0), 'panel smaller than the guest: window fit (height-limited), linear'),
     ((1080, 2220, 360, 640, 0), (0, 150, 1080, 1920, 0, 0), 'window rule: fractional fit, centred vertically'),
     ((1920, 1080, 360, 640, 0), (656, 0, 607, 1080, 0, 0), 'window rule: portrait guest in a landscape window'),
+    ((480, 864, 360, 640, 2), (0, 5, 480, 853, 0, 0), 'kms fit (glserver --fit, Nokia N9): 4/3, full width, centred, linear, no strip'),
+    ((480, 864, 640, 360, 2), (0, 297, 480, 270, 0, 0), 'kms fit: landscape guest on the N9 panel'),
     ((0, 2220, 360, 640, 1), (0, 0, 0, 0, 0, 0), 'zero panel width: nothing'),
     ((1080, 2220, 0, 640, 1), (0, 0, 0, 0, 0, 0), 'zero guest width: nothing'),
 ]

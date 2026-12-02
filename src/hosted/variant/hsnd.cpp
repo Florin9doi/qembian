@@ -7,6 +7,7 @@
 // never moved, the start-up tone stopped after 140 buffers and Startup never finished (no idle screen).
 // Original work for qembian.
 
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 
 extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*, TUint32),
@@ -14,7 +15,7 @@ extern TInt HostedIoAttach(TUint32 aBase, TUint32 aSize, TUint32 (*aRead)(TAny*,
 extern void HostedRaiseIrq(TInt aIrq);
 extern void HostedLowerIrq(TInt aIrq);
 
-static const TUint32 KSndIo = 0xC6000000u + 0x0e * 0x1000;	// KHwSVPAudioDevice
+static const TUint32 KSndIo = HOSTED_IO_BASE + 0x0e * 0x1000;	// KHwSVPAudioDevice
 static const TInt KSndIrq = 13;
 static const TInt KSlots = 16;
 static const TUint32 KId = 0xc51d0012u;

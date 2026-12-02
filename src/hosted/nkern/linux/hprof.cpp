@@ -2,6 +2,7 @@
 // process CPU time (user and system); the handler records the interrupted pc. HostedProfileReport prints
 // the split by region and the hottest addresses (symbolise with tools/hosted/profsym.py). Original work
 // for qembian.
+#include "hosted_layout.h"
 #include "nk_priv.h"
 
 static const TInt KMaxSamples = 1 << 20;
@@ -15,8 +16,8 @@ static void ProfHandler(int, hsiginfo*, hucontext* aUc)
 	TInt i = __atomic_fetch_add(&SampleCount, 1, __ATOMIC_RELAXED);
 	if (i < KMaxSamples)
 		{
-		Samples[i] = aUc->mc.pc | ((aUc->mc.cpsr >> 5) & 1);		// bit 0: Thumb
-		Callers[i] = aUc->mc.lr;
+		Samples[i] = LxCtxPc(aUc) | (LxCtxThumb(aUc) ? 1 : 0);		// bit 0: Thumb
+		Callers[i] = LxCtxLr(aUc);
 		SLxThread* t = LxSelf();
 		Threads[i] = t ? (TUint32)t->iNThread : 0;
 		}
@@ -30,8 +31,7 @@ void HostedProfileStart()
 	if (HMAP_FAILED(Samples) || HMAP_FAILED(Callers) || HMAP_FAILED(Threads))
 		return;
 	hsigaction(27 /* SIGPROF */, ProfHandler, SA_RESTART);
-	struct { TInt32 is, iu, vs, vu; } it = { 0, 1000, 0, 1000 };		// interval and value: 1 ms
-	hsys(104 /* setitimer */, 2 /* ITIMER_PROF */, &it, 0);
+	hrt_setitimer_prof(1000);			// interval and value: 1 ms
 	}
 
 // phone mode (Ctrl+P): report what was sampled since the last request, then start a new window
@@ -47,7 +47,7 @@ TBool HostedProfileOn()
 
 static const char* Region(TUint32 pc)
 	{
-	if (pc >= 0xd0000000u && pc < 0xd1000000u) return "kernel";
+	if (pc >= HOSTED_IMAGE_BASE && pc < HOSTED_IMAGE_BASE + 0x01000000u) return "kernel";
 	if (pc >= 0x80000000u && pc < 0x84000000u) return "rom";
 	if (pc >= 0x70000000u && pc < 0x78000000u) return "ramcode";
 	if (pc >= 0xffff0000u) return "vectors";

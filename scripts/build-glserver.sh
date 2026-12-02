@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 O="${GLSERVER_OUT:-build/hosted/glserver}"     # GLSERVER_OUT: another output directory (tests)
 mkdir -p "$O"
 HW=src/qemu-syborg/hw/arm
-SRCS=(src/hosted/glserver/glserver.c "$HW"/syborg_gl*.c "$HW"/syborg_gl*.h src/hosted/glserver/shim/qemu_shim.h
+SRCS=(src/hosted/glserver/glserver.c src/hosted/glserver/*.h "$HW"/syborg_gl*.c "$HW"/syborg_gl*.h src/hosted/glserver/shim/qemu_shim.h
       src/hosted/include/board/syborg_glchan.h)
 # an empty or non-executable output counts as missing, and the link goes to a temporary file renamed on success.
 # Bug 2026-11-13: a link interrupted mid-way left a 0-byte glserver newer than every source; every later run took it

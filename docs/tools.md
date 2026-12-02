@@ -98,37 +98,6 @@ device's build dir (`tools/device.py paths imports`, ~30 MB) and is rebuilt incr
 module). Tests: `tests/import_index_test.py`, `tests/e32load_test.py`.
 
 
-## Research registry: `tools/registry.py`
-
-The operational store for "understanding Symbian, preserving its contracts, selectively replacing or
-rebuilding components". Components, per-firmware binaries, typed edges, source candidates, contracts, claims
-and bounded tasks — not a per-binary progress score. The model is written down in
-[registry/README.md](registry/README.md); the seed content is `docs/registry/*.toml` (seed only — the SQLite
-database is canonical afterwards).
-
-```
-tools/registry.py seed                     # docs/registry/*.toml -> build/registry/registry.sqlite3 (idempotent)
-tools/registry.py seed --migrate           # explicit rewrite of curated columns (never operational state)
-tools/registry.py ingest                   # imports.json + resolved device profile + repo artifacts (idempotent)
-tools/registry.py export                   # registry.json + registry.md + snapshot.html + a SQLite backup
-tools/registry.py backup --out FILE        # / restore --from FILE [--to PATH]
-tools/registry.py search qt --strategy undecided
-tools/registry.py context gce-render-stage # compact briefing: binaries, edges, contracts, claims, open question
-tools/registry.py tasks --ready            # bounded, unblocked tasks with acceptance criteria
-tools/registry.py claim-task TASK --agent me --lease 1h
-tools/registry.py submit TASK --statement ... --evidence doc=... --confidence verified
-tools/registry.py complete TASK --evidence build/runs/x/serial.log
-```
-
-Mutations need the lease token `claim-task` prints (`--token`). Agents use the same functions through the MCP
-server `registry` (`tools/registry_mcp.py`, in `.mcp.json`): `registry_context`, `registry_tasks`,
-`registry_claim_task`, `registry_submit`, `registry_record_test`, `registry_complete`, `imports_module`,
-`imports_dll`.
-
-`snapshot.html` is a portable read-only page (no network): device status, contracts that block the next
-capability, bounded tasks, known/disputed claims, and the component table by strategy. Tests:
-`tests/registry_test.py`.
-
 ## ECom plugins, whole firmware: `tools/ecom_index.py`
 
 ```

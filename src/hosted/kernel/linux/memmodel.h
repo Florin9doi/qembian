@@ -43,6 +43,18 @@ const TInt KRamPageShift=12;
  * Thread Control Block
  ********************************************/
 
+// User data is executable, as on the phone: its memory models set no XN for user data and user code runs from heaps,
+// stacks and static data (hosted-arm64 P0.6, accprobe on the N95 and 808 boards). Every mapping at a user address (below
+// 0x80000000) uses it; kernel memory stays read/write. Until 2026-12-01 such code faulted on the native engine only.
+// 32-bit ARM host (HOSTED_DATA_NOEXEC, htest --host-arm32; Nokia N9 2026-12-02): user data is mapped read/write only
+// and execute is granted per page on the first instruction fetch (HostedExecGrant, lxprobe.cpp): ARMv7 Linux flushes
+// the whole instruction cache for every executable page-table entry (__sync_icache_dcache: the Cortex-A8's I-cache
+// aliases), and every process switch remaps DLL/EXE static data, so each data page touched after a switch cost a full
+// I-cache flush and the ROM code refetched. Same behaviour for code run from data, faulted in once per mapping.
+// DATAEXEC=1 (hex env) maps it executable again.
+extern TInt HostedUserDataProt;
+#define KUserDataProt HostedUserDataProt
+
 class DWin32Thread : public DThread
 	{
 public:
@@ -220,6 +232,10 @@ public:
 	// hosted: a RAM-loaded E32 image (the loader writes code and the .data template, as SRamCodeInfo)
 	TBool iRam;
 	TBool iWsdMap;				// hosted: .data+.bss swapped by mapping each process's memory file, not by copying
+	TUint8 iGuestRights;		// what this segment put in the guest page-rights table (mquery.cpp HostedSegRights)
+	TLinAddr iRegionData;		// its range of the DLL data region (mcodeseg.cpp RegionAlloc), 0 = none
+	TInt iRegionDataSize;
+	void SetGuestRights();
 	TUint32 iWsdSwaps;			// hosted: process switches that swapped its data (Ctrl+P: WSDSTAT, then reset)
 	TLinAddr iRamCodeRun;		// run = load address (mapped writable for the loader, then read/execute)
 	TInt iRamCodeSize, iRamTextSize, iRamMapSize;

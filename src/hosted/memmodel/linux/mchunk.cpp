@@ -19,6 +19,7 @@
 
 #include "memmodel.h"
 #include "lxwin32.h"
+void HostedGuestMemChanged(TLinAddr aBase, TUint aSize);	// guest/guest.cpp: the translator drops what it made there
 DWin32Chunk::~DWin32Chunk()
 	{
 	__KTRACE_OPT(KTHREAD,Kern::Printf("DWin32Chunk destruct %O",this));
@@ -125,7 +126,7 @@ TInt DWin32Chunk::DoCreate(SChunkCreateInfo& aInfo)
 			}
 		// fall through: a global user chunk, in the shared window
 		{
-		DWORD protect = (iChunkType == EUserSelfModCode) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+		DWORD protect = iChunkType != EKernelMessage && (KUserDataProt & PROT_EXEC) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;	// user: KUserDataProt
 		// user-visible chunks below 0x80000000 (lxwin32.cpp VirtualReserveUser); the kernel's message chunk anywhere
 		TInt reserve = iMaxSize;
 		LPVOID base = iChunkType == EKernelMessage ? VirtualAlloc(NULL, iMaxSize, MEM_RESERVE, protect)
@@ -583,7 +584,9 @@ TInt DWin32Chunk::DoCommitPhysical(TInt aOffset, TInt aSize, TPhysAddr aPhys, co
 			Kern::Printf("HOSTED: chunk %O physical commit %08x+%x: not board RAM", this, phys, n);
 			return KErrNotSupported;
 			}
-		TAny* m = hmmap(iBase + aOffset + done, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, off);
+		HostedGuestMemChanged((TLinAddr)iBase + aOffset + done, n);
+		TAny* m = hmmap(iBase + aOffset + done, n, (TLinAddr)iBase < 0x80000000u ? KUserDataProt : PROT_READ | PROT_WRITE,
+		                MAP_SHARED | MAP_FIXED, fd, off);
 		if ((TUint8*)m != iBase + aOffset + done)
 			return KErrNoMemory;
 		done += n;
@@ -636,6 +639,7 @@ void DWin32Chunk::DoDecommit(TInt anOffset, TInt aSize)
 	if (iAttributes & EMemoryNotOwned)
 		{
 		// hosted: physical pages: unmapped again, nothing returns to the free memory (the driver owns them)
+		HostedGuestMemChanged((TLinAddr)iBase + anOffset, aSize);
 		hmmap(iBase + anOffset, aSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 		iSize -= Min(aSize, iSize);
 		return;

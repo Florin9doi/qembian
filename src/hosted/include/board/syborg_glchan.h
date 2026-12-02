@@ -69,8 +69,14 @@ enum {
        even after; AS_PID: the process in place (DProcess::iId, as REQ_PID). A read counts only if AS_SEQ was even,
        AS_PID == REQ_PID and AS_SEQ did not move by its end. BOARD_PID / NONCE / NONCE_VA: the board's Linux pid and a
        word of its memory holding NONCE, which the server reads once to know it shares the board's kernel. */
-    GLCHAN_W_AS_SEQ = 168, GLCHAN_W_AS_PID, GLCHAN_W_BOARD_PID, GLCHAN_W_NONCE, GLCHAN_W_NONCE_VA
+    GLCHAN_W_AS_SEQ = 168, GLCHAN_W_AS_PID, GLCHAN_W_BOARD_PID, GLCHAN_W_NONCE, GLCHAN_W_NONCE_VA,
+    /* panel power (2026-11-29, docs/hosted-eka2/phone-services.md #1): the board's light model (hlight.cpp) writes
+       GLCHAN_PANEL_ON / GLCHAN_PANEL_OFF and rings the server; with --kms the server switches the panel off/on (the
+       connector's DPMS property) and stops/resumes page flips; without a panel it only counts. 0 = never set (on).
+       PANEL_DONE: the server's copy of the last value it applied. */
+    GLCHAN_W_PANEL = 176, GLCHAN_W_PANEL_DONE
 };
+enum { GLCHAN_PANEL_ON = 1, GLCHAN_PANEL_OFF = 2 };
 enum { GLCHAN_REQ_READ = 1, GLCHAN_REQ_WRITE = 2 };
 enum { GLCHAN_CB_READ_VIRT = 1, GLCHAN_CB_WRITE_VIRT, GLCHAN_CB_READ_PHYS, GLCHAN_CB_WRITE_PHYS };
 

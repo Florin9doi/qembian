@@ -1,5 +1,21 @@
 # qembian roadmap
 
+## Where the work is now (2026-12)
+
+The QEMU path (option 1 below) reached the home screen on every Symbian generation; most new work since
+mid-November is the **hosted kernel** on real hardware, each with its own roadmap:
+
+- Hosted EKA2 (kernel as a Linux process, ROM code native): `docs/hosted-eka2/roadmap.md`.
+- The 808 on the Pixel 3a (postmarketOS): `docs/hosted-eka2/pixel-3a-native-plan.md`; phone services (calls, SMS,
+  data, sensors, camera through the host bridge): `docs/hosted-eka2/phone-services.md`.
+- 64-bit hosts without AArch32 (nucleus, ILP32 kernel, our ARM32 -> arm64 translator): `docs/hosted-eka2/arm64/plan.md`,
+  speed: `docs/hosted-eka2/arm64/perf-roadmap.md`.
+- The native Android app (`android-hosted/`): `docs/hosted-eka2/android/plan.md` (M2 lifecycle next).
+- The Nokia N9 as a host (32-bit kernel, SGX GPU; boots, slow): `docs/research/n9-hosted-808.md` section 5.
+- The QEMU Android app (`android/`) is an abandoned proof of concept.
+
+The sections below are the original plan and the per-phone history.
+
 Decision (2026-11-04, by the project owner): **option 1 first, then option A.** Options are
 defined in [n95-compatibility.md §6](devices/nokia-n95-8gb-rm320/n95-compatibility.md).
 
@@ -349,9 +365,22 @@ ui-automation.md "Platforms", working through its assumption checklist where a d
 imports on 9.1, the Avkon icon record and the drawing path on Symbian^3). UIQ (P1i, P990i) needs a Qikon
 variant of the probe; the gdb reader needs the moving and flexible memory models.
 
+## Nokia C6-00 (RM-612, S60 5th): home screen (2026-11-29)
+
+Profile from the 5800's, firmware 42.0.004 (CIS South variant). Idle 18.3 s seeded, Menu, touch, agent; seed
+`build/seeds/nokia-c6-00-rm612`. Next (owner): N-Gage app on it, KERN-EXEC on some game starts. Open: QWERTY keymap,
+power menu, uiprobe heap corruption in startup.exe (models/nokia-c6-00-rm612/README.md).
+
 ## Small open items carried over (2026-11-22)
+
+- Later, not planned (owner, 2026-12-01): software rendering for GPU-first ROMs (Symbian^3, Anna, Belle). Today
+  `--gl soft` is N95-era only; with it the 808 boot-loops (akncapserver killed -1, reset every ~13 s). Supported
+  path: the host GPU (docs/sydb.md).
 
 - Profile cleanup (from the 2026-11-07 cleanup review, item 1.1): `[props]` vs `milestones.idle`, `[status]`
   fields that drift, `kernel.trace_mask`, `rom.manifest`, `[skin]`, `[composition]` docs, the LCD build rename.
+  [doubt: cause not looked at; FM radio is left on fakes (docs/research/isi-direct-clients-808.md), so maybe an
+  unanswered E6/23 ISI request or a missing driver; triage with `sydb catch add` on the thread].
+
 - Idea, not started: start Linux from a running Symbian on the virtual N95 the way it would be done on a real
   one (a user-side loader app + a kernel driver that takes over the machine), as a rehearsal for the real phone.

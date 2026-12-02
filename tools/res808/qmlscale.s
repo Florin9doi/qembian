@@ -16,34 +16,21 @@
 @   W1_RET, W2_RET  returns of updateSize's two width() calls
 @   FK          K as IEEE float bits (qreal is float in this Qt)
 @   I2D         __aeabi_i2d in dfpaeabi.dll (XIP ROM)
-@   D2IZ        __aeabi_d2iz in dfpaeabi.dll (XIP ROM)
 @   I2F         __aeabi_i2f in dfpaeabi.dll; STUB_SCENERECT QtDeclarative's import stub QGraphicsView::setSceneRect
-@   SECUREID    RProcess::SecureId() const in euser.dll (XIP ROM); SKIP_SID the process left alone
+@   FMUL        __aeabi_fmul in dfpaeabi.dll (XIP ROM)
+@   SHAPE_RET   inputlib.dll: return (Thumb bit set) of export 597's call that appends a scene rect to the window
+@               shape list; SHAPE_APPEND that callee (Thumb bit set), both code offsets
 	.syntax unified
 	.thumb
 	.text
 	.p2align 2
 
-@ ---- QtDeclarative: r2 = 0 (QWidget::width), 1 (QWidget::height), 2 (end of QDeclarativeView::resizeEvent)
-@ A process whose secure id is SKIP_SID (peninputserver: the virtual keyboard sizes its native window from QML
-@ numbers, H-808-res-vkb scales those instead) keeps Qt's own behaviour.
+@ ---- QtDeclarative: r2 = 0 (QWidget::width), 1 (QWidget::height), 2 (end of QDeclarativeView::resizeEvent),
+@ 3 (QDeclarativeViewPrivate::rootObjectSize for sizeHint / setRootObject). Every process, the virtual keyboard's
+@ peninputserver included (its window shape: "shape" below).
 	.globl qml
 	.thumb_func
 qml:
-	push	{r0, r1, r2, lr}
-	sub	sp, #16
-	ldr	r3, =0xffff8000		@ RProcess() = KCurrentProcessHandle
-	str	r3, [sp]
-	mov	r0, sp
-	ldr	r3, =SECUREID
-	blx	r3			@ RProcess::SecureId() const
-	add	sp, #16
-	ldr	r3, =SKIP_SID
-	subs	r3, r0, r3		@ 0: skip
-	pop	{r0, r1, r2}
-	mov	ip, r3
-	pop	{r3}
-	mov	lr, r3
 	cmp	r2, #2
 	beq	resize
 	cmp	r2, #3
@@ -54,9 +41,6 @@ qml:
 	@ as smartshare's, gets it here)
 	cmp	r2, #0
 	bne	5f
-	mov	r1, ip
-	cmp	r1, #0
-	beq	5f
 	push	{r0, r4, r5, lr}
 	mov	r4, lr
 	ldr	r3, =W1_RET
@@ -72,8 +56,6 @@ qml:
 	pop	{r0, r4, r5}
 	pop	{r3}
 	mov	lr, r3
-	movs	r3, #1
-	mov	ip, r3			@ not skipped
 	movs	r2, #0
 5:	ldr	r0, [r0, #0x10]		@ QWidget::data (QWidgetData*)
 	lsls	r2, r2, #2
@@ -82,24 +64,17 @@ qml:
 	ldr	r0, [r0, #0x18]		@ crect.x2 / y2
 	subs	r0, r0, r1
 	adds	r0, #1
-	mov	r1, ip
-	cmp	r1, #0
-	beq	7f
 	b	div
-7:	bx	lr
 
 @ r0 = QDeclarativeView*, r1 = QResizeEvent*, lr = the return into QDeclarativeView::resizeEvent. A view that sizes
 @ its QML root item to itself gets transform scale(K, K) (its scene rect is the root's logical size); then the
 @ original tail call QGraphicsView::resizeEvent(this, event).
 resize:
-	mov	r2, ip			@ 0: a skipped process
 	push	{r0, r1, r4, r5, r6, r7, lr}
 	sub	sp, #0x34		@ a QTransform (44 bytes); 28 + 52 keeps sp 8-aligned
 	mov	r4, lr
 	ldr	r3, =RET_OFF
 	subs	r4, r4, r3		@ QtDeclarative code base
-	cmp	r2, #0
-	beq	8f
 	ldr	r5, [r0, #4]		@ d
 	ldr	r3, =OFF_MODE
 	ldr	r6, [r5, r3]
@@ -189,7 +164,6 @@ setscene:
 @ size for a transformed view; with the root's logical width smartshare's view shrank to 360 px and its root to 120).
 @ r0 = out, r1 = d, lr = the return.
 sizehint:
-	mov	r2, ip			@ 0: a skipped process
 	push	{r0, r1, r2, r4, r5, r6, r7, lr}	@ 32 bytes: sp stays 8-aligned
 	movs	r5, #0			@ r5 = 1: called from setRootObject
 	mov	r4, lr
@@ -204,9 +178,6 @@ sizehint:
 1:	ldr	r3, =ROOTSIZE
 	adds	r3, r3, r4
 	blx	r3			@ rootObjectSize(out, d)
-	ldr	r2, [sp, #8]
-	cmp	r2, #0
-	beq	9f
 	ldr	r1, [sp, #4]		@ d
 	ldr	r3, =OFF_MODE
 	ldr	r2, [r1, r3]
@@ -286,23 +257,68 @@ hdiv:
 	ldr	r1, =I2D
 	bx	r1
 
-@ ---- xn3layoutengine.dll (Xuikon, the home-screen widgets; H-808-res-widgetpx): its unit conversions (vertical
-@ and horizontal) return a px (or plain number) value through __aeabi_d2iz; these two calls come here instead: the
-@ pixels x K. Every widget box, margin and font size in px follows (fonts take the converted size or the node's
-@ converted rect); 'u' units already follow Avkon's layout, cm/mm/in/pt/pc the twips (the panel's real size).
-@ r0:r1 = the value (double), lr = the return into the conversion.
-	.globl xnpx
+@ ---- xn3layoutengine.dll (H-808-res-hsdots): CXnBackgroundManager's size-change handler (+0x2a584) places the
+@ home screen's page dots (one skin image stretched by AknsDrawUtils::DrawFrame) in a rect of hard-coded px: x =
+@ width / 2 - 70, y = the toolbar top (bottom - its Avkon layout height, already x K) - 15, size 140 x 15. Its
+@ sequence at +0x2a61a calls here (bl to a trampoline in unused export 140) and continues at +0x2a62c: the same
+@ rect x K, stored where it stored it. r0 = width / 2, r1 = the rect's bottom, r5 = the toolbar height; the
+@ caller's sp + 0x10 / + 0x14 = the TPoint, + 0x4c / + 0x50 = the TSize. Clobbers r2, r3 (dead there).
+	.globl xndots
 	.thumb_func
-xnpx:
-	push	{r4, lr}
-	ldr	r3, =D2IZ
-	blx	r3			@ __aeabi_d2iz
-	lsls	r1, r0, #1
-	adds	r0, r0, r1
-	.if SHIFT
-	asrs	r0, r0, #SHIFT
-	.endif
+xndots:
+	push	{r4, lr}		@ the caller's sp = sp + 8
+	ldr	r2, =(70 * NUM) >> SHIFT
+	subs	r0, r0, r2
+	str	r0, [sp, #8 + 0x10]
+	subs	r1, r1, r5
+	ldr	r2, =(15 * NUM) >> SHIFT
+	subs	r1, r1, r2
+	str	r1, [sp, #8 + 0x14]
+	ldr	r3, =(140 * NUM) >> SHIFT
+	str	r3, [sp, #8 + 0x4c]
+	str	r2, [sp, #8 + 0x50]
 	pop	{r4, pc}
+
+@ ---- inputlib.dll: the window shape of a QML input view (export 597; the virtual keyboard's window in
+@ peninputserver): it appends every visible item's sceneBoundingRect to a list that becomes the RRegion for
+@ RWindowBase::SetShape. Under the transform above scene coordinates are logical: a view of ours (the same test as
+@ resize) gets each rect x K, else the window is cut to a 1/K slice where the keyboard is not drawn.
+@ r0 = the list, r1 = the QRectF (qreal float: x, y, w, h), r5 = the caller's object (first word: the view),
+@ lr = the return into export 597; ends in the original call (list, rect).
+	.globl shape
+	.thumb_func
+shape:
+	push	{r0, r1, r2, r4, r5, r6, r7, lr}	@ 32 bytes: sp stays 8-aligned
+	ldr	r3, [r5, #0]		@ the view
+	cmp	r3, #0
+	beq	9f
+	ldr	r3, [r3, #4]		@ d
+	ldr	r2, =OFF_MODE
+	ldr	r2, [r3, r2]
+	cmp	r2, #1			@ SizeRootObjectToView
+	bne	9f
+	ldr	r2, =OFF_ROOT
+	ldr	r2, [r3, r2]
+	cmp	r2, #0			@ a QDeclarativeItem root
+	beq	9f
+	movs	r4, r1
+	movs	r6, #0
+1:	ldr	r0, [r4, r6]
+	ldr	r1, =FK
+	ldr	r3, =FMUL
+	blx	r3			@ __aeabi_fmul(v, K)
+	str	r0, [r4, r6]
+	adds	r6, #4
+	cmp	r6, #16
+	bne	1b
+9:	pop	{r0, r1, r2, r4, r5, r6, r7}
+	pop	{r3}
+	mov	lr, r3
+	ldr	r2, =SHAPE_RET
+	subs	r3, r3, r2		@ inputlib's code base
+	ldr	r2, =SHAPE_APPEND
+	adds	r3, r3, r2
+	bx	r3			@ the list append (list, rect)
 
 @ r0 = r0 / K for 0 <= r0 < 65536 >> SHIFT (r0 * 2^SHIFT / 3); clobbers r1 only
 	.thumb_func

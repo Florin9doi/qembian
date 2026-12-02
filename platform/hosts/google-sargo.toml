@@ -1,0 +1,53 @@
+# Host profile: the Linux phone a hosted Symbian phone runs on (docs/hosted-eka2/phone-services.md).
+# tools/hosted/device-bundle.py --host google-sargo turns [host] into HOST_<KEY>=value for the kernel process;
+# the hosted board reads them with hgetenv. Paths are this device's (pmOS sdm670 kernel); another Linux phone is
+# another file here, not new code. [verified] = seen in build/pixel/pixel-probe-report.txt, [inferred] = to check.
+[host]
+id = "google-sargo"
+model = "Google Pixel 3a (pmOS, sdm670 mainline)"
+backlight = "/sys/class/backlight/ae94000.dsi.0"   # [verified] max_brightness 1023
+haptics = "drv2624:haptics"                         # [verified] evdev device name; force feedback (FF_RUMBLE)
+battery = "/sys/class/power_supply/qcom-battery"    # [verified 2026-11-29] qcom_fg
+charger = "/sys/class/power_supply/pm660-charger"   # [verified 2026-11-29] type USB, online
+rtc = "/dev/rtc0"                                   # [inferred] rtc_pm8xxx
+alsa_card = "sdm670"                                # [inferred] the sound card id (/proc/asound/cards)
+# identity (tools/hosted/host_identity.py, run.sh): the addresses the phone's WLAN and BT report (1B 23 / 1B 17);
+# IMEI/IMSI come from ModemManager (mmcli), no key here
+wlan_if = "wlan0"                                   # [inferred] ath10k_snoc on sdm670
+bt_if = "hci0"                                      # [inferred] WCN3990 over hci_qca
+# packet data (docs/hostbridge/net.md (c1)): run.sh makes this TUN with NAT to Linux's network and gives the kernel
+# HOST_NET_*; not HOST_* env themselves (device-bundle.py host_net). NET=0 ./run.sh: none.
+net_tun = "sym0"                                    # the TUN interface run.sh creates (and removes at exit)
+net_host = "10.0.2.2/24"                            # Linux's end of it (the gateway the fake modem's frames go to)
+net_phone = "10.0.2.15"                             # the phone's PDP address (the virtual SIM's sim.ip)
+net_dns = ""                                        # empty: Linux's first non-local resolver (/etc/resolv.conf) [inferred: NetworkManager writes the network's servers there on pmOS]
+# Wi-Fi data (docs/hostbridge/wlan.md "Real mode"): run.sh makes this TUN with NAT before the bridge's daemon starts and
+# gives its wlan service HOSTBRIDGE_WLAN_TUN/PHONE/GW/DNS; its own interface and subnet (packet data's can be up too:
+# device-bundle.py host_wlan refuses a clash). WLAN=0 ./run.sh: none.
+wlan_tun = "syw0"                                   # the TUN interface run.sh creates (and removes at exit)
+wlan_host = "10.0.4.1/24"                           # Linux's end of it = the gateway and DHCP router the service announces
+wlan_phone = "10.0.4.15"                            # the address the service's DHCP gives the 808
+wlan_dns = ""                                       # empty: as net_dns
+
+# Buttons -> the hosted phone's keys (tools/hosted/host_buttons.py -> the GL server's --buttons file, KMS mode;
+# src/hosted/glserver/buttons.h). device = the evdev name, code = the key it sends, key = a key of the phone's keymap
+# or the role "power" (tap = its lock key, held 0.7 s = one press of its power key: the 808's power menu).
+# [verified] build/pixel/pixel-probe-report.txt: pm8941_pwrkey KEY=116, pm8941_resin KEY=114, gpio-keys KEY=115.
+# Not listed (so not grabbed): "Google Pixel 3a Headset Jack" (also reports volume/media keys and the jack switches).
+[[buttons]]
+device = "pm8941_pwrkey"
+code = "KEY_POWER"
+key = "power"
+
+[[buttons]]
+device = "gpio-keys"
+code = "KEY_VOLUMEUP"
+key = "volup"
+
+[[buttons]]
+device = "pm8941_resin"
+code = "KEY_VOLUMEDOWN"
+key = "voldown"
+
+[bundle]
+rom_variant = "pixel"                               # tools/device.py build nokia-808-rm807 --variant pixel (the 808 with the host-bridge replacements that QEMU keeps opt-in)

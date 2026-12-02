@@ -4,6 +4,7 @@
 // which reads the device's status as ehwa's does, spun for ever on that lock. Now the lock is taken with
 // interrupts disabled. The loop raises the sound interrupt on every START (an invalid ring: error event at
 // once) and reads registers in between; the ISR reads and acknowledges. A hang is the watchdog's failure.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 #include <assp.h>
 
@@ -15,7 +16,7 @@ extern TInt HostedSndAttach();
 extern TUint32 HostedIoRead(TUint32 aAddr);
 extern void HostedIoWrite(TUint32 aAddr, TUint32 aValue);
 
-static const TUint32 KSnd = 0xC6000000u + 0x0e * 0x1000, KSlot = KSnd + 0x100;
+static const TUint32 KSnd = HOSTED_IO_BASE + 0x0e * 0x1000, KSlot = KSnd + 0x100;
 static const TInt KSndIrq = 13, KRounds = 20000;
 static NThread InitialThread, MainThread;
 extern TSuperPage SuperPage;				// kplat.cpp: the kernel boot sets this up; no kernel boot here

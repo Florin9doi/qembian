@@ -1,0 +1,55 @@
+#!/bin/busybox sh
+# qembian N9 RAM-boot init (S1): watchdogs first, then USB network with DHCP for the PC, logs, probe.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /tmp /sys/kernel/config /sys/fs/pstore
+mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /tmp
+mount -t configfs configfs /sys/kernel/config; mount -t pstore pstore /sys/fs/pstore
+say() { echo "qembian: $*" > /dev/kmsg; echo "qembian: $*" > /dev/tty0 2>/dev/null; }
+say "init up, kernel $(uname -r)"
+# 1. watchdogs (the first run reset ~48 s after start): kick every one
+for w in /dev/watchdog*; do [ -c $w ] && watchdog -t 5 -T 30 $w && say "kicking $w"; done
+ls /sys/class/watchdog/ > /tmp/watchdogs.txt 2>&1
+# 1b. charging (tools/hosted/n9/charge.sh: TWL5031 BCC watchdog kick + bq24153 set-up every 5 s, safety stops)
+setsid sh /charge.sh </dev/null >/dev/null 2>&1 &
+say "charging loop started (/tmp/battery.txt)"
+# 2. the previous run's kernel log, if the RAM kept it
+for f in /sys/fs/pstore/*; do [ -e "$f" ] && { echo "=== $f"; cat "$f"; }; done > /tmp/pstore.txt 2>&1; say "pstore: $(ls /sys/fs/pstore | tr '\n' ' ')"
+# 3. USB network: phone 172.16.9.1, DHCP gives the PC 172.16.9.2 (NetworkManager configures itself)
+for i in $(seq 1 60); do [ -e /sys/class/net/usb0 ] && break; sleep 0.5; done
+ifconfig usb0 172.16.9.1 netmask 255.255.255.0 up && say "usb0 172.16.9.1" || say "no usb0"
+cat > /tmp/udhcpd.conf <<EOC
+start 172.16.9.2
+end 172.16.9.2
+max_leases 1
+interface usb0
+lease_file /tmp/udhcpd.leases
+opt subnet 255.255.255.0
+EOC
+touch /tmp/udhcpd.leases; udhcpd /tmp/udhcpd.conf && say "udhcpd on usb0"
+telnetd -l /bin/sh && say "telnetd on 23"
+httpd -p 80 -h /tmp && say "httpd on 80 (/tmp)"
+# 3b. the way in stays up whatever the phone does (owner 2026-12-02, after the 808 ran the phone out of memory and the
+# USB network died with it): init, the watchdog kickers, charging, DHCP, telnet and httpd are never chosen by the OOM
+# killer (-1000; start.sh puts the 808 and the GL server at +1000 in a memory-capped cgroup); a larger free-page
+# reserve keeps the network's atomic allocations served under pressure
+for p in 1 $$ $(pidof watchdog telnetd udhcpd httpd) $(pgrep -f charge.sh); do echo -1000 > /proc/$p/oom_score_adj; done 2>/dev/null
+echo 8192 > /proc/sys/vm/min_free_kbytes
+echo 1 > /proc/sys/net/core/bpf_jit_enable	# the hosted kernel's seccomp filter compiled, not interpreted
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
+# 4. kernel log live over UDP to the PC (port 6666) and as a file every 15 s (every 2 s it took 2 % of the CPU)
+n=/sys/kernel/config/netconsole/pc; mkdir -p $n && echo usb0 > $n/dev_name && echo 172.16.9.1 > $n/local_ip \
+	&& echo 172.16.9.2 > $n/remote_ip && echo ff:ff:ff:ff:ff:ff > $n/remote_mac && echo 6666 > $n/remote_port \
+	&& echo 1 > $n/enabled && say "netconsole -> 172.16.9.2:6666"
+dmesg -n 8
+( while :; do dmesg > /tmp/dmesg.new && mv /tmp/dmesg.new /tmp/dmesg.txt; sleep 15; done ) &
+# battery state: /tmp/battery.txt (charge.sh, every 5 s)
+# 4b. the storage image in MyDocs (tools/hosted/n9/deploy.py): GPU user space + the 808 at /mnt/q
+mkdir -p /mnt/mydocs /mnt/q
+if mount -t vfat -o utf8,shortname=mixed /dev/mmcblk1p1 /mnt/mydocs 2>/dev/null && [ -f /mnt/mydocs/.qembian/q.ext4 ]; then
+	mount -o loop /mnt/mydocs/.qembian/q.ext4 /mnt/q && say "storage image mounted at /mnt/q"
+fi
+# 5. GPU driver, then the probe
+for m in /lib/modules/auto/*.ko; do [ -e "$m" ] || continue; insmod $m && say "loaded $(basename $m)" || say "insmod $(basename $m) failed"; done
+sh /probe.sh > /tmp/probe.txt 2>&1; say "probe written: http://172.16.9.1/probe.txt"
+exec sh </dev/tty0 >/dev/tty0 2>&1 || exec sh

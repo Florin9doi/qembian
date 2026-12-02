@@ -1,0 +1,43 @@
+# Host profile: the Nokia N9 (RM-696, OMAP3630, 32-bit ARM only) running our mainline kernel by RAM boot
+# (docs/research/n9-hosted-808.md, tools/hosted/n9/). The 808 runs hosted on it as on the Pixel 3a (google-sargo.toml),
+# built with htest.py --host-arm32 (kernel side below 0xBF000000) and the GL server for the SGX530
+# (tools/hosted/n9/build-glserver.sh, in the Leste/TI user space at /mnt/root). [verified] = seen on the owner's N9
+# (dmesg / sysfs, 2026-12-02), [inferred] = to check.
+[host]
+id = "nokia-n9"
+model = "Nokia N9 (RM-696, mainline 7.3 + openpvrsgx, RAM boot)"
+backlight = "/sys/class/backlight/4804fc00.encoder.0"   # [verified] panel-dsi-cm's DCS brightness, 0..255
+battery = "/sys/class/power_supply/bq27200-0"           # [inferred] bq27xxx name; fuel gauge at i2c2 0x55
+charger = "/sys/class/power_supply/bq24150a-0"          # [inferred] bq2415x name; charger at i2c2 0x6b
+panel = "oled"                                          # [verified] public spec: 3.9" AMOLED
+idle_brightness = 5
+
+# The 808 is drawn at 360x640 and stretched 4/3 to the panel (owner 2026-12-01: no UI scaling yet; same aspect,
+# 480x853 of 480x864): glserver --fit. No key strip (no free rows).
+[display]
+fit = true
+# the maXTouch reports X 0..853 along the long side and Y 0..479 across [verified: atmel_mxt_ts "Touchscreen size
+# X853Y479"]; on the portrait panel the axes are swapped [verified], and the panel's X is mirrored [verified: owner
+# 2026-12-02, "i tap right, it taps left" with swap alone]
+touch_transform = "swap,invx"
+
+# Buttons (owner 2026-12-02): Power = the 808's lock key / held: power menu; Volume up = Menu; Volume down = End.
+# [verified] /proc/bus/input/devices: "TWL4030 Keypad" (event0) sends KEY_VOLUMEUP/DOWN, "twl4030_pwrbutton" KEY_POWER.
+[[buttons]]
+device = "twl4030_pwrbutton"
+code = "KEY_POWER"
+key = "power"
+
+[[buttons]]
+device = "TWL4030 Keypad"
+code = "KEY_VOLUMEUP"
+key = "menu"
+
+[[buttons]]
+device = "TWL4030 Keypad"
+code = "KEY_VOLUMEDOWN"
+key = "end"
+
+[bundle]
+rom_variant = "n9"            # the 808 with H-n9-identity: Device manager shows Nokia N9 / RM-696
+arm32 = true                  # htest.py --host-arm32

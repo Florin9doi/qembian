@@ -1,0 +1,15 @@
+// wlanldd.ldd stand-in: the 808's WLAN logical device "wlan" over the host bridge's `wlan` service (wlanldd.cpp,
+// docs/hostbridge/wlan.md); H-wlan-hostbridge
+#include "../../variant.mmh"
+#include <kernel/kern_ext.mmh>
+target			VariantTarget(wlanldd,ldd)
+linkas			wlanldd.ldd
+targettype		ldd
+sourcepath		.
+source			wlanldd.cpp
+noexportlibrary
+library			VariantTarget(hostbridge,lib)	// HbKern (hostbridge_kern.h)
+vendorid		0x70000001
+capability		all
+epocallowdlldata	// the radio's state (chunk, queues), one per phone
+userinclude		../hostbridge

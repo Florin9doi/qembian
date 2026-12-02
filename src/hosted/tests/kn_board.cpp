@@ -2,6 +2,7 @@
 // (syborg-nvmem register semantics: transfers, status, interrupt, errors; the drive image mapped
 // private, never written back), driver physical RAM and the physical windows. Each case is a regression
 // or edge case of src/hosted/variant/hboard.cpp and src/hosted/memmodel/linux/mphys.cpp.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 
 extern TInt HostedBoardInit(const char* aBoardConfig, const char* aRofsImage);
@@ -11,7 +12,7 @@ extern void HostedIoWrite(TUint32 aAddr, TUint32 aValue);
 extern TBool HostedIrqRaised(TInt aIrq);
 extern TLinAddr HostedPhysicalToLinear(TPhysAddr aPhys, TUint32 aSize);
 
-static const TUint32 KIo = 0xC6000000u;
+static const TUint32 KIo = HOSTED_IO_BASE;
 static const TUint32 KNv = KIo + 0x10 * 0x1000;		// device 0x10, as the board's C:
 static const TInt KIrq = 12;
 enum { ROff = 0x04, RSize = 0x08, RDir = 0x0c, RExec = 0x10, RShm = 0x14, RNvSize = 0x18, RShmSize = 0x1c, RStatus = 0x20 };
@@ -79,7 +80,7 @@ int main(int, char**)
 	st = Transfer(10, 1, 1, a, 0x40000);
 	HCHECK(st == 1 && shm[0] == 0xab && shm[511] == 0xab, "the write reads back");
 	fd = hsys(SYS_openat, -100, img, 0, 0);
-	hsys(19 /* lseek */, fd, 10 * 512, 0);
+	hlseek(fd, 10 * 512, 0);
 	TUint8 x = 0;
 	hsys(SYS_read, fd, &x, 1);
 	hsys(SYS_close, fd);
@@ -98,10 +99,10 @@ int main(int, char**)
 	const char* big = "/tmp/kn_board_big.img";
 	TInt bfd = hsys(SYS_openat, -100, big, 0x42 | 0x200 | 0x20000 /* O_LARGEFILE */, 0644);
 	const TUint64 bigSize = 5ull << 30, mark = (9ull << 29);		// 5 GB, marker at 4.5 GB
-	hsys(194 /* ftruncate64 */, bfd, 0, (TUint32)bigSize, (TUint32)(bigSize >> 32));
+	hftruncate(bfd, bigSize);
 	TUint8 m[512];
 	memset(m, 0x5a, sizeof m);
-	hsys(181 /* pwrite64 */, bfd, m, sizeof m, 0, (TUint32)mark, (TUint32)(mark >> 32));
+	hpwrite(bfd, m, sizeof m, mark);
 	hsys(SYS_close, bfd);
 	const TUint32 nv2 = KIo + 0x0d * 0x1000;
 	HCHECK(HostedNvmemAttach(1, nv2, 14, big) == KErrNone, "a 5 GB drive image attaches");
@@ -121,7 +122,7 @@ int main(int, char**)
 	bfd = hsys(SYS_openat, -100, big, 0x20000, 0);
 	TUint8 x2 = 0;
 	TUint64 p2 = mark + 512;
-	hsys(180 /* pread64 */, bfd, &x2, 1, 0, (TUint32)p2, (TUint32)(p2 >> 32));
+	hpread(bfd, &x2, 1, p2);
 	hsys(SYS_close, bfd);
 	HCHECK(x2 == 0, "the image file itself is unchanged (%02x)", x2);
 	HCHECK(T2((TUint32)(bigSize / 512), 1) == 0xffffffffu, "the sector after the end fails");
@@ -151,10 +152,10 @@ int main(int, char**)
 	memset(shm, 0, 512);
 	HCHECK(T3(5, 1) == 1 && shm[0] == 0x6b && shm[511] == 0x6b, "reads back");
 	pfd = hsys(SYS_openat, -100, pimg, 0, 0);
-	hsys(19 /* lseek */, pfd, 5 * 512, 0);
+	hlseek(pfd, 5 * 512, 0);
 	TUint8 y[2] = {0, 0};
 	hsys(SYS_read, pfd, y, 1);
-	hsys(19 /* lseek */, pfd, 6 * 512, 0);
+	hlseek(pfd, 6 * 512, 0);
 	hsys(SYS_read, pfd, y + 1, 1);
 	hsys(SYS_close, pfd);
 	HCHECK(y[0] == 0x6b && y[1] == 0, "the write is in the image file, its neighbour untouched (%02x %02x)", y[0], y[1]);

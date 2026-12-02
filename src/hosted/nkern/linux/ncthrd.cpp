@@ -2,7 +2,8 @@
 // Ported from e32/nkern/win32/ncthrd.cpp (Copyright (c) 1998-2009 Nokia Corporation and/or its
 // subsidiary(-ies), Eclipse Public License v1.0). Changes: Win32 threads -> LxCreateThread, the
 // diversion edits the parked thread's signal context instead of GetThreadContext/SetThreadContext,
-// DivertHook in ARM assembler, no SEH (exceptions arrive as signals: not handled yet).
+// no SEH (exceptions arrive as signals). The CPU's parts (DivertHook, the context edit of a diversion, the exception
+// record and trampoline) are in nkern/linux/<cpu>/ncthrd_cpu.cpp (hosted-arm64 P1 split).
 
 #define __INCLUDE_NTHREADBASE_DEFINES__
 #include "nk_priv.h"
@@ -109,51 +110,6 @@ extern "C" TAny* NThread__DivertReturn()
 	return static_cast<NThread*>(TheScheduler.iCurrentThread)->iDivertReturn;
 	}
 
-// DivertHook: entered instead of the interrupted instruction; saves every register and the flags,
-// runs the diversion, restores, continues at iDivertReturn (bit 0 set = Thumb).
-// Frame: [flags, pad][r0-r12, lr][return address, pad] = 72 bytes.
-extern "C" void DivertHook();
-__asm__(
-	".text\n .arm\n .balign 4\n .global DivertHook\n DivertHook:\n"
-	"	sub	sp, sp, #8\n"
-	"	push	{r0-r12, lr}\n"
-	"	mrs	r0, apsr\n"
-	"	push	{r0, r1}\n"
-	"	mov	r4, sp\n"
-	"	bic	sp, sp, #7\n"
-	"	bl	NThread__DivertReturn\n"
-	"	mov	r5, r0\n"
-	"	bl	NThread__Diverted\n"
-	"	mov	sp, r4\n"
-	"	pop	{r0, r1}\n"
-	"	msr	apsr_nzcvqg, r0\n"
-	"	str	r5, [sp, #56]\n"
-	"	pop	{r0-r12, lr}\n"
-	"	ldr	pc, [sp], #8\n");
-
-volatile TUint32 HostedDiversions;		// count of context diversions (tests check the path ran)
-
-void NThread::ApplyDiversion()
-	{
-	// Called with interrupts disabled and kernel locked, the thread host-suspended (parked in the
-	// suspend handler with its context saved)
-	__NK_ASSERT_ALWAYS(TheScheduler.iKernCSLocked == 1);
-	if (iDiverted)
-		return;
-	hucontext* c = iLx->iCtx;
-	__NK_ASSERT_ALWAYS(c != NULL);
-	__NK_ASSERT_ALWAYS(iDivertReturn == NULL);
-	TUint32 pc = c->mc.pc;
-	if (c->mc.cpsr & 0x20)
-		{
-		pc |= 1;				// Thumb: return in Thumb state
-		c->mc.cpsr &= ~0x0600fc20u;	// T and the IT state bits off: the hook is ARM code
-		}
-	iDivertReturn = (TAny*)pc;
-	c->mc.pc = (TUint32)&DivertHook;
-	iDiverted = ETrue;
-	++HostedDiversions;
-	}
 
 void NThread::Divert(TDivert aDivert)
 	{
@@ -241,22 +197,6 @@ void NThreadBase::ForceExit()
 // panicked, or the kernel faults). If the handler returns, every register is restored and execution
 // continues at the record's pc.
 
-extern "C" void HostedExcTrampoline();
-__asm__(
-	".text\n .arm\n .balign 4\n .global HostedExcTrampoline\n HostedExcTrampoline:\n"
-	"	mov	r4, r0\n"					// r0 = sp = the exception record
-	"	bl	NThread__HostedHandleException\n"
-	"	mov	sp, r4\n"
-	"	ldr	r1, [sp, #80]\n"			// iSp: the interrupted stack
-	"	ldr	r2, [sp, #88]\n"			// iPc (bit 0 = Thumb)
-	"	str	r2, [r1, #-4]\n"			// into the gap left below it
-	"	ldr	r1, [sp, #92]\n"			// iCpsr
-	"	msr	apsr_nzcvqg, r1\n"			// no flag-setting instruction after this
-	"	add	r0, sp, #28\n"
-	"	ldm	r0, {r0-r12}\n"
-	"	ldr	lr, [sp, #84]\n"
-	"	ldr	sp, [sp, #80]\n"
-	"	ldr	pc, [sp, #-4]\n");
 
 extern "C" void NThread__HostedHandleException(TWin32ExcInfo* aExc)
 	{
@@ -275,64 +215,6 @@ extern "C" void NThread__HostedHandleException(TWin32ExcInfo* aExc)
 	LeaveKernel();
 	if (aExc->iHandler)						// a user handler set by the kernel handler
 		aExc->iHandler(aExc->iParam[0], aExc->iParam[1]);
-	if (aExc->iCpsr & 0x20)
-		aExc->iPc |= 1;
+	LxCpuExcResumeFixup(aExc);			// per CPU (the ARM Thumb bit of the resume address)
 	}
 
-volatile TUint32 HostedExceptions;		// hardware exceptions handed to the kernel (tests)
-
-// called by the fault signal handler on the faulting host thread; EFalse: not a nanothread exception
-// the kernel can take (the handler dumps and exits)
-TBool HostedNThreadException(TInt aSig, TUint32 aAddr, hucontext* aUc)
-	{
-	SLxThread* lx = LxSelf();
-	if (!lx || !lx->iNThread || lx->iNThread != TheScheduler.iCurrentThread)
-		return EFalse;
-	NThread& me = *lx->iNThread;
-	if (!me.iHandlers || !me.iHandlers->iExceptionHandler)
-		return EFalse;
-	hsigcontext& c = aUc->mc;
-	if (me.iDiverted && me.iDivert)
-		{
-		// being forced to exit: run the diversion (as Win32)
-		__NK_ASSERT_ALWAYS(TheScheduler.iKernCSLocked == 1);
-		c.pc = (TUint32)&DivertHook;
-		c.cpsr &= ~0x0600fc20u;
-		return ETrue;
-		}
-	if (me.iDiverted)
-		{
-		// prodded to pick up callbacks: LeaveKernel in the handler does that
-		__NK_ASSERT_ALWAYS(TheScheduler.iKernCSLocked == 1);
-		if (c.pc == (TUint32)&DivertHook)
-			c.pc = (TUint32)me.iDivertReturn & ~1u;
-		me.iDiverted = EFalse;
-		me.iDivertReturn = NULL;
-		EnterKernel(FALSE);
-		}
-	else
-		{
-		EnterKernel(FALSE);
-		TheScheduler.iKernCSLocked = 1;	// no preemption until the trampoline runs
-		}
-	// the record below the faulting sp, leaving a gap for the resume address
-	TUint32 rec = ((c.sp - 16 - sizeof(TWin32ExcInfo)) & ~7u);
-	TWin32ExcInfo& x = *(TWin32ExcInfo*)rec;
-	memclr(&x, sizeof(x));
-	x.iExcCode = aSig;
-	x.iExcDataAddress = aAddr;
-	for (TInt i = 0; i < 11; ++i)
-		x.iR[i] = c.r[i];
-	x.iR[11] = c.fp;
-	x.iR[12] = c.ip;
-	x.iSp = c.sp;
-	x.iLr = c.lr;
-	x.iPc = c.pc;
-	x.iCpsr = c.cpsr;
-	++HostedExceptions;
-	c.r[0] = rec;
-	c.sp = rec;
-	c.pc = (TUint32)&HostedExcTrampoline;
-	c.cpsr &= ~0x0600fc20u;					// ARM state, no IT block
-	return ETrue;
-	}

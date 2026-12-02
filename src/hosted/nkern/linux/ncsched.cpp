@@ -140,12 +140,15 @@ TBool NThread::WakeUp()
 	}
 
 extern void LxThreadExit();
+void (*HostedThreadExitHook)(NThread&);	// the kernel's (guest/guest.cpp): the user-mode engine's per-thread state
 
 static void ThreadExit(NThread& aCurrent, NThread& aNext)
 //
 // The final context switch of a thread: wake the next one and end this host thread
 //
 	{
+	if (HostedThreadExitHook && aCurrent.iEngine)
+		HostedThreadExitHook(aCurrent);
 	if (aNext.WakeUp())
 		return;			// need to re-reschedule in this thread
 	LxThreadExit();		// does not return
@@ -179,6 +182,9 @@ static void SwitchThreads(NThread& aCurrent, NThread& aNext)
 //
 	{
 	++HostedSwitches;
+	// the ldrex reservation of the thread switched away from ends (plan 5.3; the ARM kernel clears the monitor); used by
+	// the translator's engine, the native engine has the CPU's own monitor
+	aCurrent.iGuest.excl_valid = 0;
 	if (SchedTraceOn < 0)
 		SchedTraceOn = hgetenv_hex("SCHEDTRACE", 0) ? 1 : 0;
 	if (SchedTraceOn)

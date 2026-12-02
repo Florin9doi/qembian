@@ -1,0 +1,29 @@
+# Our aamdaif.dll (the 808's audio link factory) over the host bridge's `audio` service (src/adaptation/audiobridge,
+# docs/hostbridge/audio.md), built by tools/recovered/build.py (--module-dir src/adaptation/audiobridge/aamdaif) and swapped
+# into the 808's ROM in place of the XIP aamdaif.dll ([[rom.recovered]] hack H-audio-hostbridge in
+# models/nokia-808-rm807/model.toml): its two importers (AudioServerProxy, audioprocessingengine) are XIP and bound at ROM
+# build time, so a ROFS copy would never be called. The facts are aamdaif's own (113.010.1508 core.json).
+[module]
+target = "aamdaif.dll"
+targettype = "DLL"
+uid2 = 0x1000008D
+uid3 = 0x102020B6
+vid = 0x101FB657
+capability = 0x000FFFFE                   # All -TCB, as the original
+version = "10.0"
+xip = true                                # no writable static data, no leaves through our frames
+sdk = "symbian3"
+
+[build]
+sources = ["../src/*.cpp"]
+includes = ["../../inc", "../../../../standins/hostbridge"]
+def = "../def/aamdaifU.def"
+libraries = ["euser", "mmfserverbaseclasses"]
+defines = []
+passthrough = []
+# ROM DLLs without an SDK import library: aacommon (the link parameters the audio engine reads) and the original
+# aamdaif.dll's own export 2 (its factory, still in the ROM: mixer links are made by it)
+import_libs = [
+  { dll = "aacommon.dll", uid3 = 0x102020B5, def = "../../imports/aacommon.def" },
+  { dll = "aamdaif.dll", uid3 = 0x102020B6, def = "../../imports/aamdaif-original.def" },
+]

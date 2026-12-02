@@ -1,0 +1,101 @@
+diff --git a/drivers/gpu/drm/omapdrm/dss/dispc.c b/drivers/gpu/drm/omapdrm/dss/dispc.c
+index 78b74217f..9fe6b049e 100644
+--- a/drivers/gpu/drm/omapdrm/dss/dispc.c
++++ b/drivers/gpu/drm/omapdrm/dss/dispc.c
+@@ -1337,6 +1337,15 @@ static void dispc_mgr_set_size(struct dispc_device *dispc,
+ 	dispc_write_reg(dispc, DISPC_SIZE_MGR(channel), val);
+ }
+ 
++static bool omap3_dsi_enabled(void)
++{
++	struct device_node *np = of_find_compatible_node(NULL, NULL, "ti,omap3-dsi");
++	bool on = np && of_device_is_available(np);
++
++	of_node_put(np);
++	return on;
++}
++
+ static void dispc_init_fifos(struct dispc_device *dispc)
+ {
+ 	u32 size;
+@@ -1387,11 +1396,18 @@ static void dispc_init_fifos(struct dispc_device *dispc)
+ 
+ 	/*
+ 	 * Setup default fifo thresholds.
++	 *
++	 * qembian N9: the OMAP3 DSI FIFO bug workaround (FEAT_OMAP3_DSI_FIFO_BUG, from the old omapdss) only takes effect
++	 * with manual_update, which nothing ever passed: an OMAP3 board whose DSI output is enabled drives a manually
++	 * updated (command mode) panel, so use the workaround thresholds there. Without it the N9 "pyrenees" panel never
++	 * completes a frame ("Framedone not received") [inferred].
+ 	 */
++	bool omap3_dsi_cmd = dispc_has_feature(dispc, FEAT_OMAP3_DSI_FIFO_BUG) && omap3_dsi_enabled();
++
+ 	for (i = 0; i < dispc_get_num_ovls(dispc); ++i) {
+ 		u32 low, high;
+ 		const bool use_fifomerge = false;
+-		const bool manual_update = false;
++		const bool manual_update = omap3_dsi_cmd;
+ 
+ 		dispc_ovl_compute_fifo_thresholds(dispc, i, &low, &high,
+ 						  use_fifomerge, manual_update);
+diff --git a/drivers/gpu/drm/omapdrm/omap_crtc.c b/drivers/gpu/drm/omapdrm/omap_crtc.c
+index c1b41e010..af6e071c4 100644
+--- a/drivers/gpu/drm/omapdrm/omap_crtc.c
++++ b/drivers/gpu/drm/omapdrm/omap_crtc.c
+@@ -561,7 +561,7 @@ static void omap_crtc_mode_set_nofb(struct drm_crtc *crtc)
+ 	drm_display_mode_to_videomode(mode, &omap_crtc->vm);
+ }
+ 
+-static bool omap_crtc_is_manually_updated(struct drm_crtc *crtc)
++bool omap_crtc_is_manually_updated(struct drm_crtc *crtc)
+ {
+ 	struct omap_crtc *omap_crtc = to_omap_crtc(crtc);
+ 	struct omap_dss_device *dssdev = omap_crtc->pipe->output;
+diff --git a/drivers/gpu/drm/omapdrm/omap_crtc.h b/drivers/gpu/drm/omapdrm/omap_crtc.h
+index a8b9cbee8..a560f8c1c 100644
+--- a/drivers/gpu/drm/omapdrm/omap_crtc.h
++++ b/drivers/gpu/drm/omapdrm/omap_crtc.h
+@@ -30,5 +30,6 @@ void omap_crtc_error_irq(struct drm_crtc *crtc, u32 irqstatus);
+ void omap_crtc_vblank_irq(struct drm_crtc *crtc);
+ void omap_crtc_framedone_irq(struct drm_crtc *crtc, uint32_t irqstatus);
+ void omap_crtc_flush(struct drm_crtc *crtc);
++bool omap_crtc_is_manually_updated(struct drm_crtc *crtc);
+ 
+ #endif /* __OMAPDRM_CRTC_H__ */
+diff --git a/drivers/gpu/drm/omapdrm/omap_drv.c b/drivers/gpu/drm/omapdrm/omap_drv.c
+index 92d6a1f9c..a87a5eda4 100644
+--- a/drivers/gpu/drm/omapdrm/omap_drv.c
++++ b/drivers/gpu/drm/omapdrm/omap_drv.c
+@@ -65,6 +65,18 @@ static void omap_atomic_wait_for_completion(struct drm_device *dev,
+ 	}
+ }
+ 
++static bool omap_n9_manual_update_crtc(struct drm_atomic_commit *state)
++{
++	struct drm_crtc *crtc;
++	struct drm_crtc_state *new_crtc_state;
++	int i;
++
++	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i)
++		if (omap_crtc_is_manually_updated(crtc))
++			return true;
++	return false;
++}
++
+ static void omap_atomic_commit_tail(struct drm_atomic_commit *old_state)
+ {
+ 	struct drm_device *dev = old_state->dev;
+@@ -75,7 +87,12 @@ static void omap_atomic_commit_tail(struct drm_atomic_commit *old_state)
+ 	/* Apply the atomic update. */
+ 	drm_atomic_helper_commit_modeset_disables(dev, old_state);
+ 
+-	if (priv->omaprev != 0x3430) {
++	/*
++	 * qembian N9: OMAP3 (omaprev 0x3430 for every OMAP3 incl. the 3630) skips the modeset-before-planes order,
++	 * but a manually updated DSI panel (N9 "pyrenees") then never completes a frame ("Framedone not received").
++	 * Use the generic order for manually updated outputs (2017 N9 patch 0005 reverted the OMAP3 branch altogether).
++	 */
++	if (priv->omaprev != 0x3430 || omap_n9_manual_update_crtc(old_state)) {
+ 		/* With the current dss dispc implementation we have to enable
+ 		 * the new modeset before we can commit planes. The dispc ovl
+ 		 * configuration relies on the video mode configuration been

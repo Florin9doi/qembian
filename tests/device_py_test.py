@@ -25,6 +25,19 @@ class DeviceTest(unittest.TestCase):
             self.assertEqual(b[510:512], b'\x55\xaa')
             self.assertEqual(b[82:87], b'FAT32')
 
+    def test_rofs_edits_honour_variant_omit(self):
+        """bug 2026-12-02: rofs_patches/rofs_replace ignored a variant's omit_patches (the n9 ROM kept the default's
+        Pixel identity files, H-808-pixel-id, next to its own N9 ones)"""
+        prof = D.load('nokia-808-rm807')
+        repl = D.get(prof, 'rom.rofs_replace', [])
+        pix = lambda es: [e for e in es if e.get('hack') == 'H-808-pixel-id']
+        self.assertTrue(pix(D.rofs_kept(repl, D.rom_omit(prof))), 'the default ROM keeps the Pixel identity')
+        self.assertFalse(pix(D.rofs_kept(repl, D.rom_omit(prof, 'n9'))), 'the n9 ROM leaves it out')
+        adds = D.get(prof, 'rom.rofs_add', [])
+        n9 = lambda es: [e for e in es if e.get('hack') == 'H-n9-identity']
+        self.assertFalse(n9(D.rofs_kept(adds, D.rom_omit(prof))), 'the N9 identity is off in the default ROM')
+        self.assertEqual(len(n9(D.rofs_kept(adds, D.rom_omit(prof, 'n9')))), 4, 'and on in the n9 ROM (4 files)')
+
     def test_rofs_patch_hex_bytes(self):
         """2026-11-17: ROFS code patches (SE P1i porthandlersvr.dll, H-p1i-no-bt-hci) give old/new as hex bytes"""
         self.assertEqual(D.rofs_patch_bytes('00f0 e6ec', 'hex'), bytes([0, 0xf0, 0xe6, 0xec]))
@@ -147,7 +160,9 @@ class DeviceTest(unittest.TestCase):
         for i in ids:
             tc = D.get(D.load(i), 'device.type_code')
             self.assertIn(tc, reg, i)
-            self.assertTrue(i.startswith(reg[tc]['model']), (i, tc))   # firmware variants: <model>-<suffix>
+            # a profile belongs to its type code's model: by name (<model>-<suffix>) or as a firmware overlay of
+            # that model (the 808 resolution experiments nokia-808-res15/res30 live in models/nokia-808-rm807/)
+            self.assertTrue(i.startswith(reg[tc]['model']) or D.load(i).get('_model') == reg[tc]['model'], (i, tc))
 
     def test_merge_remove_table_key(self):
         m = D._merge({'files': [{'role': 'core', 'p': {'core': 'C', 'rofs-after-core': 'C'}}]},
@@ -206,7 +221,7 @@ class DeviceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, 'c.img')
             self.assertIn('blank', D.drive_image(p, 'nvmem', out, uda=False))
-            self.assertEqual(os.path.getsize(out), D.size_bytes('64M'))
+            self.assertEqual(os.path.getsize(out), D.size_bytes(D.drive_sizes(p)['nvmem']))   # the profile's size
             src = D.uda_image(p, 'C')
             if os.path.exists(src):                     # extracted on this machine (firmware not in git)
                 os.remove(out)
@@ -309,6 +324,47 @@ class Accelerometer5800(unittest.TestCase):
     def test_n8_keeps_default_names(self):
         oby = D.standins_oby(D.load('nokia-n8-rm596'))
         self.assertIn('device accelerometer ldd', oby)
+
+
+class HackGatedStandins(unittest.TestCase):
+    """2026-12-01 (H-wlan-hostbridge): a kernel-side stand-in can be variant-only (`hack`); such a variant gets its own
+    kernel-side-<variant>.img, the default ROM and the other variants keep kernel-side.img unchanged"""
+
+    def prof(self):
+        return {'_id': 'test', 'standins': [{'name': 'hostbridge', 'kind': 'ldd'},
+                                            {'name': 'wlanldd', 'kind': 'ldd', 'hack': 'H-x'},
+                                            {'name': 'wlanpdd', 'kind': 'pdd', 'hack': 'H-x'}],
+                'rom': {'omit_patches': ['H-x', 'H-y'],
+                        'variants': {'with': {'restore_patches': ['H-x']}, 'other': {'restore_patches': ['H-y']}}}}
+
+    def test_default_rom_leaves_gated_out(self):
+        p = self.prof()
+        self.assertEqual(D.standins_oby(p), ['device hostbridge ldd'])
+        self.assertEqual(D.kernel_side_name(p), 'kernel-side.img')
+
+    def test_variant_brings_them_in_with_own_image(self):
+        p = self.prof()
+        self.assertEqual(D.standins_oby(p, 'with'), ['device hostbridge ldd', 'device wlanldd ldd', 'device wlanpdd pdd'])
+        self.assertEqual(D.kernel_side_name(p, 'with'), 'kernel-side-with.img')
+
+    def test_variant_with_same_set_shares_default_image(self):
+        self.assertEqual(D.kernel_side_name(self.prof(), 'other'), 'kernel-side.img')
+
+    def test_unknown_variant(self):
+        with self.assertRaises(D.DeviceError):
+            D.standins_of(self.prof(), 'nope')
+
+
+class FileEditsHonourOmit(unittest.TestCase):
+    """2026-12-01 (H-bt-hostbridge): a variant's omit_patches left [[rom.file_edits]] in (H-bt-ondemand stayed in the
+    bt-hostbridge ROM, so btengsrv still died -28); an omitted hack's file edit must be left out"""
+
+    def test_omitted_edit_skipped(self):
+        p = {'_id': 'test', 'rom': {'file_edits': [{'path': 'x.cmi', 'after': 'a', 'insert': 'b', 'hack': 'H-z'}],
+                                     'variants': {'v': {'omit_patches': ['H-z']}}}}
+        self.assertEqual(D.rom_file_edits(p, {}, D.rom_omit(p, 'v')), [], 'nothing generated, no firmware read')
+        self.assertIn('H-z', D.rom_omit(p, 'v'))
+        self.assertNotIn('H-z', D.rom_omit(p))
 
 
 class InstanceTest(unittest.TestCase):

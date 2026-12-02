@@ -106,6 +106,8 @@ static void SetAltStack(TUint8* aBase, TUint aSize);
 // set_tls call). TPIDRURW (c13,c0,2) belongs to the Symbian user side: EKA2 points it at the thread's
 // TLocalThreadData (ARMv6K+ EUSER, e.g. Belle). Until 2026-11-12 the record was in TPIDRURW.
 static TBool LxInitDone;
+// the process id for tgkill: read once at LxInit (perf 2026-12-02: a getpid per interrupt, 335/s on an idle phone)
+static TInt LxPid;
 
 // NULL until LxInit: TPIDRURO holds a stale value at process start (see LxInit). Bug 2026-11-12: board
 // code (the modem's register access) asked LxSelf() whether it runs on a nanothread before LxInit and
@@ -114,14 +116,12 @@ SLxThread* LxSelf()
 	{
 	if (!LxInitDone)
 		return NULL;
-	TUint32 v;
-	__asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
-	return (SLxThread*)v;
+	return (SLxThread*)LxCpuGetTls();
 	}
 
 static void LxSetSelf(SLxThread* aT)
 	{
-	hsys(SYS_ARM_set_tls, aT);
+	LxCpuSetTls(aT);
 	}
 
 // Park while suspended. Sleep on iSeq, which every LxSuspend/LxResume bumps after changing the count
@@ -176,7 +176,7 @@ TInt LxSuspend(SLxThread* aT)
 		if (self) self->iSuspending = t;
 		TInt g = __atomic_add_fetch(&t->iGen, 1, __ATOMIC_SEQ_CST);
 		Poke(t);		// a thread still parked from the last suspend acknowledges this one
-		if (hsys(SYS_tgkill, hgetpid(), t->iTid, KLxSuspendSignal) != 0)
+		if (hsys(SYS_tgkill, LxPid, t->iTid, KLxSuspendSignal) != 0)
 			{
 			__atomic_fetch_sub(&t->iSuspend, 1, __ATOMIC_SEQ_CST);
 			return -1;
@@ -207,194 +207,21 @@ TInt LxResume(SLxThread* aT)
 	return prev;
 	}
 
-// ---- code probes: an undefined instruction at an address in loaded code; the first hit prints the
-// thread, pc and lr, puts the original instruction back and continues (a one-shot breakpoint without a
-// debugger). Thumb (bit 0 of the address set): 16-bit UDF 0xde00; ARM: 0xe7f000f0.
-struct SProbe { TUint32 iAddr; TUint32 iOrig; TBool iThumb; TInt iCondReg; TUint32 iCondVal; TInt iLogged; };
-static SProbe Probes[256];
-static TInt ProbeCount;
-TInt HostedProbeHits;
-
-TInt HostedAddProbe(TUint32 aAddr);
-// a conditional probe: logs only when register aReg (0..12) equals aValue (up to 4 times) and stays armed;
-// the probed instruction must be a Thumb PUSH (a function entry), which the handler emulates
-TInt HostedAddProbeIf(TUint32 aAddr, TInt aReg, TUint32 aValue)
-	{
-	TInt r = HostedAddProbe(aAddr);
-	if (r == KErrNone)
-		{
-		SProbe& p = Probes[ProbeCount - 1];
-		if (!p.iThumb || (p.iOrig & 0xfe00) != 0xb400)
-			return KErrNotSupported;		// left as a one-shot probe
-		p.iCondReg = aReg;
-		p.iCondVal = aValue;
-		}
-	return r;
-	}
-
-TInt HostedAddProbe(TUint32 aAddr)
-	{
-	if (ProbeCount == 256)
-		return KErrOverflow;
-	TBool thumb = aAddr & 1;
-	TUint32 a = aAddr & ~1u;
-	TUint32 page = a & ~0xfffu;
-	hsys(SYS_mprotect, page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC);
-	SProbe& p = Probes[ProbeCount++];
-	p.iAddr = a;
-	p.iThumb = thumb;
-	p.iCondReg = -1;
-	p.iLogged = 0;
-	if (thumb)
-		{
-		p.iOrig = *(volatile TUint16*)a;
-		*(volatile TUint16*)a = 0xdeee;		// a Thumb UDF Linux reports as SIGILL (0xde01 is its breakpoint: SIGTRAP)
-		}
-	else
-		{
-		p.iOrig = *(volatile TUint32*)a;
-		*(volatile TUint32*)a = 0xe7f000f0;
-		}
-	return KErrNone;
-	}
-
-static TBool ProbeHit(hucontext* aUc)
-	{
-	TUint32 pc = aUc->mc.pc;
-	for (TInt i = 0; i < ProbeCount; ++i)
-		{
-		SProbe& p = Probes[i];
-		if (p.iAddr == pc && p.iCondReg >= 0)
-			{
-			// conditional: log when it matches, and run the PUSH it replaced either way (stays armed)
-			if (aUc->mc.r[p.iCondReg] == p.iCondVal && p.iLogged < 4)
-				{
-				++p.iLogged;
-				++HostedProbeHits;
-				hprintf("PROBE %08x hit (r%d = %x): lr %08x sp %08x r0 %08x r1 %08x r2 %08x r3 %08x\n", pc | 1,
-				        p.iCondReg, p.iCondVal, aUc->mc.lr, aUc->mc.sp, aUc->mc.r[0], aUc->mc.r[1], aUc->mc.r[2],
-				        aUc->mc.r[3]);
-				const TUint32* st = (const TUint32*)aUc->mc.sp;
-				for (TInt i = 0; i < 256; i += 8)
-					hprintf("PROBE stack +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", i * 4, st[i], st[i + 1],
-					        st[i + 2], st[i + 3], st[i + 4], st[i + 5], st[i + 6], st[i + 7]);
-				}
-			TUint32 list = p.iOrig & 0xff, withLr = p.iOrig & 0x100, n = __builtin_popcount(list) + (withLr ? 1 : 0);
-			TUint32* sp = (TUint32*)(aUc->mc.sp - 4 * n);
-			TInt k = 0;
-			for (TInt r = 0; r < 8; ++r)
-				if (list & (1 << r))
-					sp[k++] = aUc->mc.r[r];
-			if (withLr)
-				sp[k++] = aUc->mc.lr;
-			aUc->mc.sp = (TUint32)sp;
-			aUc->mc.pc += 2;
-			return ETrue;
-			}
-		if (p.iAddr == pc)
-			{
-			SLxThread* me = LxSelf();
-			++HostedProbeHits;
-			hprintf("PROBE %08x hit: lr %08x sp %08x r0 %08x r1 %08x r2 %08x r3 %08x thread %p\n", pc | p.iThumb,
-			        aUc->mc.lr, aUc->mc.sp, aUc->mc.r[0], aUc->mc.r[1], aUc->mc.r[2], aUc->mc.r[3],
-			        me ? me->iNThread : 0);
-			hprintf("PROBE regs r4 %08x r5 %08x r6 %08x r7 %08x r8 %08x r9 %08x r10 %08x r11 %08x\n", aUc->mc.r[4],
-			        aUc->mc.r[5], aUc->mc.r[6], aUc->mc.r[7], aUc->mc.r[8], aUc->mc.r[9], aUc->mc.r[10], aUc->mc.fp);
-			// the stack above sp (call chain: return addresses among these words)
-			const TUint32* st = (const TUint32*)aUc->mc.sp;
-			for (TInt i = 0; i < 256; i += 8)
-				hprintf("PROBE stack +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", i * 4, st[i], st[i + 1],
-				        st[i + 2], st[i + 3], st[i + 4], st[i + 5], st[i + 6], st[i + 7]);
-			if (p.iThumb)
-				*(volatile TUint16*)p.iAddr = (TUint16)p.iOrig;
-			else
-				*(volatile TUint32*)p.iAddr = p.iOrig;
-			hsys(SYS_ARM_cacheflush, p.iAddr, p.iAddr + 4, 0);	// I-cache coherence for the restored code
-			return ETrue;
-			}
-		}
-	return EFalse;
-	}
-
-// ARM11 (the phone's CPU) accepts encodings ARMv8 AArch32 rejects as UNDEFINED. Emulated here:
-// - CLZ with its should-be-one fields (bits 19:16, 11:8) not all ones: ARM11 ignores them. N95 code has
-//   0xe160201e (`clz r2, lr`, AknIconServer's runtime-copied rasterizer). Bug 2026-11-12: SIGILL, the
-//   kernel faulted (AknIconServer is system-critical). Same as the ARM board's QEMU decoder patch
-//   (docs/hacks.md). Regression: nk_exc.
-static uint32_t& Reg(hsigcontext& c, TInt n)
-	{
-	return n < 11 ? c.r[n] : n == 11 ? c.fp : n == 12 ? c.ip : n == 13 ? c.sp : n == 14 ? c.lr : c.pc;
-	}
-
-static TBool CondPasses(TUint32 aCond, TUint32 aCpsr)
-	{
-	TBool n = aCpsr >> 31 & 1, z = aCpsr >> 30 & 1, cf = aCpsr >> 29 & 1, v = aCpsr >> 28 & 1;
-	switch (aCond)
-		{
-	case 0: return z; case 1: return !z; case 2: return cf; case 3: return !cf;
-	case 4: return n; case 5: return !n; case 6: return v; case 7: return !v;
-	case 8: return cf && !z; case 9: return !cf || z; case 10: return n == v; case 11: return n != v;
-	case 12: return !z && n == v; case 13: return z || n != v; default: return ETrue;
-		}
-	}
-
-volatile TUint32 HostedArm11Emulated;	// instructions emulated (tests)
-
-static TBool EmulateArm11(hucontext* aUc)
-	{
-	hsigcontext& c = aUc->mc;
-	if (c.cpsr & 0x20)
-		return EFalse;					// Thumb: none known
-	TUint32 insn = *(const TUint32*)c.pc;
-	if ((insn & 0x0ff000f0u) == 0x01600010u && (insn & 0xf0000000u) != 0xf0000000u)	// CLZ, any SBO bits
-		{
-		TInt rd = insn >> 12 & 15, rm = insn & 15;
-		if (rd == 15 || rm == 15)
-			return EFalse;				// unpredictable: leave it to the exception path
-		if (CondPasses(insn >> 28, c.cpsr))
-			Reg(c, rd) = Reg(c, rm) ? __builtin_clz(Reg(c, rm)) : 32;
-		c.pc += 4;
-		++HostedArm11Emulated;
-		return ETrue;
-		}
-	return EFalse;
-	}
-
 static void FaultHandler(int aSig, hsiginfo* aInfo, hucontext* aUc)
 	{
-	if (aSig == SIGILL && ProbeHit(aUc))
+	if (LxCpuFaultFixup(aSig, aUc))		// probes, ARM11 encodings (per CPU)
 		return;
-	if (aSig == SIGILL && EmulateArm11(aUc))
-		return;
+	extern TBool HostedExecGrant(TLinAddr aAddr, hucontext* aUc);
+	if (aSig == SIGSEGV && HostedExecGrant((TLinAddr)aInfo->fault.addr, aUc))
+		return;							// user data run as code: now executable (memmodel.h KUserDataProt)
 	// a nanothread's exception goes to the kernel (ncthrd.cpp); anything else: dump and stop the process
 	extern TBool HostedNThreadException(TInt aSig, TUint32 aAddr, hucontext* aUc);
 	if (HostedNThreadException(aSig, aInfo->fault.addr, aUc))
 		return;
-	hsigcontext& c = aUc->mc;
 	SLxThread* me = LxSelf();
-	hprintf("HOSTED FAULT signal %d addr %08x tid %d nthread %p current %p\n", aSig, aInfo->fault.addr,
+	hprintf("HOSTED FAULT signal %d addr %08x tid %d nthread %p current %p\n", aSig, (TUint32)aInfo->fault.addr,
 	        me ? me->iTid : -1, me ? me->iNThread : 0, TheScheduler.iCurrentThread);
-	hprintf("  pc %08x lr %08x sp %08x cpsr %08x%s\n", c.pc, c.lr, c.sp, c.cpsr,
-	        me && static_cast<SLxThreadFull*>(me)->iStack && aInfo->fault.addr >= (TUint32)static_cast<SLxThreadFull*>(me)->iStack &&
-	        aInfo->fault.addr < (TUint32)static_cast<SLxThreadFull*>(me)->iStack + 0x1000 ? "  STACK OVERFLOW (guard page)" : "");
-	for (TInt i = 0; i < 11; i += 4)
-		hprintf("  r%d %08x %08x %08x %08x\n", i, c.r[i], c.r[i + 1], i + 2 < 11 ? c.r[i + 2] : c.fp, i + 3 < 11 ? c.r[i + 3] : c.ip);
-	// frame chain of the faulting code (built with frame pointers); a looping chain = recursion
-	hprintf("  frames:");
-	TUint32* fp = (TUint32*)c.fp;
-	for (TInt i = 0; i < 40 && fp && ((TUint32)fp & 3) == 0 && (TUint32)fp > 0x1000; ++i)
-		{
-		hprintf(" %08x", fp[1]);
-		TUint32* next = (TUint32*)fp[0];
-		if (next <= fp)
-			break;
-		fp = next;
-		}
-	hprintf("\n");
-	TUint32* sp = (TUint32*)c.sp;
-	if (me && c.sp - (TUint32)static_cast<SLxThreadFull*>(me)->iStack < 0x1000 + 32)
-		sp = (TUint32*)((TUint32)static_cast<SLxThreadFull*>(me)->iStack + 0x1000);	// overflowed: show the stack's lowest words
-	hprintf("  stack %08x %08x %08x %08x %08x %08x %08x %08x\n", sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], sp[6], sp[7]);
+	LxCpuDumpFault(aUc, (TLinAddr)aInfo->fault.addr, me ? (TLinAddr)static_cast<SLxThreadFull*>(me)->iStack : 0);
 	hexit(128 + aSig);
 	}
 
@@ -407,7 +234,7 @@ static void QuitHandler(int, hsiginfo*, hucontext* aUc)
 	{
 	SLxThreadFull* me = static_cast<SLxThreadFull*>(LxSelf());
 	hprintf("HOSTED SIGQUIT in tid %d (nthread %p) pc %08x lr %08x susp %d gen %d/%d suspending tid %d\n", me ? me->iTid : -1,
-	        me ? me->iNThread : 0, aUc->mc.pc, aUc->mc.lr, me ? me->iSuspend : 0, me ? me->iGen : 0,
+	        me ? me->iNThread : 0, LxCtxPc(aUc), LxCtxLr(aUc), me ? me->iSuspend : 0, me ? me->iGen : 0,
 	        me ? me->iAckGen : 0, me && me->iSuspending ? me->iSuspending->iTid : 0);
 	LxDumpAllThreads();
 	hexit(124);
@@ -427,10 +254,9 @@ static volatile TInt DumpAck;
 static void DumpHandler(int, hsiginfo*, hucontext* aUc)
 	{
 	SLxThreadFull* me = static_cast<SLxThreadFull*>(LxSelf());
-	hsigcontext& c = aUc->mc;
 	hprintf("  thread tid %d nthread %p (%s) pc %08x lr %08x sp %08x susp %d gen %d/%d suspending tid %d\n", me ? me->iTid : -1,
 	        me ? me->iNThread : 0, me && me->iNThread && me->iNThread->iSpare8 ? (const char*)me->iNThread->iSpare8 : "-",
-	        c.pc, c.lr, c.sp, me ? me->iSuspend : 0, me ? me->iGen : 0, me ? me->iAckGen : 0,
+	        LxCtxPc(aUc), LxCtxLr(aUc), LxCtxSp(aUc), me ? me->iSuspend : 0, me ? me->iGen : 0, me ? me->iAckGen : 0,
 	        me && me->iSuspending ? me->iSuspending->iTid : 0);
 	__atomic_add_fetch(&DumpAck, 1, __ATOMIC_SEQ_CST);
 	}
@@ -467,6 +293,7 @@ void LxInit()
 	{
 	if (LxInitDone)
 		return;
+	LxPid = hgetpid();
 	LxInitDone = ETrue;
 	TheMainLx.iTid = hgettid();
 	TheMainLx.iState = ELxLive;
@@ -475,9 +302,11 @@ void LxInit()
 	Register(&TheMainLx);
 	PinInit();
 	PinSelf(ETrue);						// the main thread becomes the first nanothread
-	hsigaction(SIGUSR1, DumpHandler, SA_RESTART);
-	hsigaction(3 /* SIGQUIT */, QuitHandler, 0);
-	hsigaction(KLxSuspendSignal, SuspendHandler, SA_RESTART);
+	// on the thread's alternate stack (hosted-arm64 P2): a thread in user code runs on its user stack, which is the
+	// phone's size (often 8 KB) and must not carry the kernel's signal frames
+	hsigaction(SIGUSR1, DumpHandler, SA_RESTART | SA_ONSTACK);
+	hsigaction(3 /* SIGQUIT */, QuitHandler, SA_ONSTACK);
+	hsigaction(KLxSuspendSignal, SuspendHandler, SA_RESTART | SA_ONSTACK);
 	static TUint8 mainAlt[0x4000] __attribute__((aligned(16)));
 	SetAltStack(mainAlt, sizeof(mainAlt));
 	// faults run on the alternate stack: a stack overflow still gets its dump
@@ -488,8 +317,7 @@ void LxInit()
 
 static void SetAltStack(TUint8* aBase, TUint aSize)
 	{
-	struct { void* sp; TInt flags; TUint size; } ss = { aBase, 0, aSize };
-	hsys(186 /* sigaltstack */, &ss, 0);
+	hsigaltstack(aBase, aSize);
 	}
 
 // htest --env HPIN=<cpu>: every nanothread on that CPU, host helper threads (display, GL, IRQ, tick) on the others.
@@ -499,8 +327,8 @@ static TUint32 PinCpu = 0xffffffffu, AllCpus;
 // (one CPU, or aCpu not among its CPUs). Tests: nk_lxinit
 TBool LxPinTo(TUint32 aCpu)
 	{
-	TUint32 all = 0;
-	if (aCpu >= 32 || hsys(242 /* sched_getaffinity */, 0, sizeof all, &all) < 0 || !(all & (1u << aCpu)) ||
+	uint32_t all = 0;
+	if (aCpu >= 32 || hrt_getaffinity(0, &all) < 0 || !(all & (1u << aCpu)) ||
 	    all == (1u << aCpu))
 		return EFalse;
 	AllCpus = all;
@@ -521,7 +349,7 @@ static void PinSelf(TBool aNanothread)
 	if (PinCpu == 0xffffffffu)
 		return;
 	TUint32 m = aNanothread ? 1u << PinCpu : AllCpus & ~(1u << PinCpu);
-	hsys(241 /* sched_setaffinity */, 0, sizeof m, &m);
+	hrt_setaffinity(0, m);
 	}
 
 static TInt LxThreadStart(TAny* aArg)
@@ -646,6 +474,19 @@ EXPORT_C SLxThread* CreateLinuxThread(TEmulThreadType aType, TLxThreadFunction a
 	{
 	(void)aType;
 	return LxCreateThread(aThreadFunc, aPtr, aRun, 0);
+	}
+
+// Is aSp on the host thread's own stack (its supervisor stack, guest/native)? A thread interrupted anywhere else runs user
+// code. Not iInKernel: it drops to 0 in LeaveKernel while the thread is still on its way out of the kernel on this
+// stack. Bug 2026-12-01 (hosted-arm64 P2): a diversion in that window ran from the stack's top over the live frames and
+// Wserv jumped to 0x00800000 (KERN-EXEC 27 in another boot). Regression: kn_efile (808 boot to the home screen).
+TBool LxOnHostStack(SLxThread* aT, TUint32 aSp)
+	{
+	SLxThreadFull* t = static_cast<SLxThreadFull*>(aT);
+	if (!t || !t->iStack)
+		return ETrue;				// the main thread or a thread we did not create: not a user thread
+	TUint32 lo = (TUint32)t->iStack, hi = lo + KLxMapSize;		// guard, stack and the alternate signal stack
+	return aSp >= lo && aSp < hi;
 	}
 
 // the lowest address of the calling host thread's stack (above its guard page) that user code may use, or 0

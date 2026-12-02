@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the arm64 Linux guest kernel for the hosted-EKA2 virt machine (docs/hosted-eka2/qemu-setup.md).
-#   scripts/build-hosted-kernel.sh [LINUX_SRC]
+#   scripts/build-hosted-kernel.sh [--nocompat] [LINUX_SRC]
+# --nocompat: the 64-bit-only VM (no 32-bit processes; hosted-arm64 project): hosted.config with the options of
+#   src/hosted/linux/nocompat.config replaced by its lines, built into build/hosted/linux-nocompat.
 # Source: downloads/linux-6.18.63.tar.xz (longterm, pinned in sources.lock) unpacked into build/hosted/,
 # or a full kernel tree given as LINUX_SRC; built out of tree into build/hosted/linux;
 # config = allnoconfig + src/hosted/linux/hosted.config (the whole requested config; every line checked).
@@ -9,6 +11,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 KVER=6.18.63
+VARIANT=
+if [ "${1:-}" = --nocompat ]; then VARIANT=-nocompat; shift; fi
 SRC=${1:-$ROOT/build/hosted/linux-$KVER}
 if [ -z "${1:-}" ] && [ ! -d "$SRC" ]; then
   [ -f downloads/linux-$KVER.tar.xz ] || scripts/fetch.sh
@@ -18,12 +22,22 @@ fi
 if [ -z "${CROSS_COMPILE:-}" ]; then
   for c in aarch64-suse-linux- aarch64-linux-gnu-; do command -v ${c}gcc >/dev/null && CROSS_COMPILE=$c && break; done
 fi
-O=$ROOT/build/hosted/linux
+O=$ROOT/build/hosted/linux$VARIANT
 mkdir -p "$O"
 K="make -C $SRC O=$O ARCH=arm64 CROSS_COMPILE=$CROSS_COMPILE"
 CFG=src/hosted/linux/hosted.config
+if [ -n "$VARIANT" ]; then
+  # hosted.config without the options the overlay names, then the overlay
+  OVL=src/hosted/linux/nocompat.config
+  opts=$(sed -e 's/#.*//' $OVL | grep -o '^CONFIG_[A-Z0-9_]*' | paste -sd'|')
+  { grep -Ev "^($opts)=" src/hosted/linux/hosted.config; cat $OVL; } > "$O/requested.config.new"
+  # rewritten only when it changes: a newer requested.config makes the next step reconfigure
+  cmp -s "$O/requested.config.new" "$O/requested.config" || mv "$O/requested.config.new" "$O/requested.config"
+  rm -f "$O/requested.config.new"
+  CFG=$O/requested.config
+fi
 if [ ! -f "$O/.config" ] || [ $CFG -nt "$O/.config" ] || [ "$0" -nt "$O/.config" ]; then
-  $K allnoconfig KCONFIG_ALLCONFIG="$ROOT/$CFG" >/dev/null
+  $K allnoconfig KCONFIG_ALLCONFIG="$(realpath $CFG)" >/dev/null
   # every requested line must hold: CONFIG_X=y/value as written, CONFIG_X=n as "is not set"
   bad=0
   while read -r line; do

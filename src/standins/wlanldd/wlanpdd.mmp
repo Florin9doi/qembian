@@ -1,0 +1,11 @@
+// wlanpdd.pdd stand-in (empty physical device "wlan.phys", see wlanpdd.cpp); H-wlan-hostbridge
+#include "../../variant.mmh"
+#include <kernel/kern_ext.mmh>
+target			VariantTarget(wlanpdd,pdd)
+linkas			wlanpdd.pdd
+targettype		pdd
+sourcepath		.
+source			wlanpdd.cpp
+noexportlibrary
+vendorid		0x70000001
+capability		all

@@ -1,3 +1,4 @@
+// htest-arch: arm (ARM SWP/CP15 instructions)
 // t_swp: ARMv5 EUSER uses SWP/SWPB (request completion, locks). On arm64 Linux they run only through the
 // kernel's emulation (CONFIG_SWP_EMULATION, /proc/sys/abi/swp = 1). Also the CP15 barrier operations
 // (mcr p15 c7) that ARMv5/v6 code uses (abi.cp15_barrier), and LDREX/STREX natively.

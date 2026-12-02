@@ -1,3 +1,4 @@
+// htest-arch: arm (the ARM TLS registers (a64: tests/a64/nk_lxinit64.cpp))
 // nk_lxinit: the host thread record at process start.
 // Regression for the bug of 2026-11-12: TPIDRURO (the register the hosted layer keeps its per-thread
 // record in) is not zero when a 32-bit process starts on arm64 Linux; LxInit took a nonzero value for

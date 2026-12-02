@@ -79,11 +79,25 @@ class Xip:
         self.d = open(img, 'rb').read()
         j = json.load(open(jsn))
         self.base = j['base']
-        self.files = [f for f in j['files'] if 'image' in f]
+        # a file with an 'image' entry is a TRomImageHeader module, unless its bytes are an E32 image *file*
+        # (signature 'EPOC' at +16): the 808's core ROM stores KeyPublisherPlugin.dll and pipelib.ldd that
+        # way (not executable in place, the loader copies them). Read as a ROM header, their E32 header
+        # gave codesize 0x101f7cfc (270 MB each, bug 2026-12-01) and a garbage code address.
+        self.e32files = [f for f in j['files'] if 'image' in f and self.is_e32_file(f)]
+        self.files = [f for f in j['files'] if 'image' in f and f not in self.e32files]
         self.spans = sorted((f['image']['code'], f['image']['code'] + f['image']['codesize'], f['path'])
                             for f in self.files)
         self.starts = [s[0] for s in self.spans]
         self.byname = {f['path'].lower(): f for f in self.files}
+
+    def is_e32_file(self, f):
+        a = f['addr'] - self.base
+        return 0 <= a and is_e32(self.d[a:a + f['size']])
+
+    def e32_blobs(self):
+        """[(path, origin, bytes)] for the E32 image files stored in the core ROM (see __init__)"""
+        return [(f['path'], 'xip-file@0x%x' % f['addr'], self.d[f['addr'] - self.base:f['addr'] - self.base + f['size']])
+                for f in self.e32files]
 
     def owner(self, addr):
         addr &= ~1
@@ -179,7 +193,20 @@ def e32_imports(blob):
     return h, out
 
 
-LAYER = {'xip': 0, 'rofs1': 1, 'rofs2': 2, 'rofs3': 3}
+def e32_module(origin, blob):
+    """the index entry of one E32 image file (ROFS, or a file stored in the core ROM)"""
+    crc = zlib.crc32(blob)
+    try:
+        h, imps = e32_imports(blob)
+    except Exception as e:                      # not an E32 image / unsupported compression
+        return {'origin': origin, 'size': len(blob), 'crc32': crc,
+                'error': '%s: %s' % (type(e).__name__, e), 'imports': []}
+    return {'origin': origin, 'size': len(blob), 'crc32': crc, 'schema': SCHEMA,
+            'codesize': h['codesize'], 'uid3': '0x%08x' % h['uid3'],
+            'base': '0x%08x' % h['codebase'], 'imports': imps}
+
+
+LAYER = {'xip': 0, 'xip-file': 0, 'rofs1': 1, 'rofs2': 2, 'rofs3': 3}
 
 
 def mark_shadowed(mods):
@@ -216,13 +243,15 @@ def build(dev_id=None, scope='all', limit=0, quiet=False):
     t0 = time.time()
 
     if scope in ('all', 'xip'):
-        for k in [k for k, v in mods.items() if v.get('origin', '').startswith('xip@')]:
+        for k in [k for k, v in mods.items() if v.get('origin', '').startswith('xip')]:
             del mods[k]
         x = Xip(p['core_flat'], p['core_json'])
         xm = x.modules()
         for path, origin, size, uid3, base, imps in xm:
             mods[path] = {'origin': origin, 'size': size, 'codesize': size, 'schema': SCHEMA,
                           'uid3': uid3, 'base': base, 'imports': imps}
+        for path, origin, blob in x.e32_blobs():
+            mods[path] = e32_module(origin, blob)
         if not quiet:
             print('%d XIP modules (%.1fs)' % (len(xm), time.time() - t0), file=sys.stderr)
 
@@ -240,15 +269,9 @@ def build(dev_id=None, scope='all', limit=0, quiet=False):
                     and prev.get('crc32') == crc):
                 mods[path] = prev
                 continue
-            try:
-                h, imps = e32_imports(blob)
-            except Exception as e:                      # not an E32 image / unsupported compression
-                mods[path] = {'origin': origin, 'size': len(blob), 'crc32': crc,
-                              'error': '%s: %s' % (type(e).__name__, e), 'imports': []}
+            mods[path] = e32_module(origin, blob)
+            if 'error' in mods[path]:
                 continue
-            mods[path] = {'origin': origin, 'size': len(blob), 'crc32': crc, 'schema': SCHEMA,
-                          'codesize': h['codesize'], 'uid3': '0x%08x' % h['uid3'],
-                          'base': '0x%08x' % h['codebase'], 'imports': imps}
             n += 1
             if not quiet and n % 200 == 0:
                 print('  rofs: %d/%d parsed (%.1fs)' % (n, len(todo), time.time() - t0), file=sys.stderr)
