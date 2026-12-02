@@ -1,10 +1,9 @@
 """Send files to an emulated phone over its IrDA link (qembian: -M nokia6600, nokia6260, nokia9210, nokia9500 ... with --irda).
 
 The phone's IR link (UDP) carries the raw SIR byte stream (docs/devices/nokia-6600-nhl10/infrared.md). This
-script is the other phone: a small IrDA primary written from the specs -- SIR framing + FCS, IrLAP (XID
-discovery, SNRM/UA, I/RR frames with go-back-N), IrLMP with an IAS client (looks up OBEX's LSAP) and a stub IAS
-server, TinyTP credit flow, and an OBEX client (CONNECT, PUT, DISCONNECT). Items land in the phone's Messaging
-Inbox as "Infrared device: ...".
+script is the other phone: a small IrDA endpoint with SIR framing + FCS, IrLAP, IrLMP/IAS and TinyTP. OBEX
+remains the default; --protocol irtranp selects the in-file IrCOMM cooked 3-Wire + SCEP + bFTP implementation.
+No companion Python module is required.
 
   python3 eka1/tools/ngage_phone.py --model nokia6600 --phone ir-1 --irda a
   # on the phone: Menu, Connect., Infrared (it listens for about two minutes)
@@ -21,7 +20,11 @@ until Ctrl-C (--once: stop after one connection).
   tcp:HOST:PORT                connect to a phone started with --irda tcp:HOST:PORT,server=on,wait=off
   tcp-listen:HOST:PORT         listen; start the phone with --irda tcp:HOST:PORT afterwards
 """
+from __future__ import annotations
+
 import argparse, mimetypes, os, random, select, socket, struct, sys, time
+from dataclasses import dataclass
+from typing import Iterable, List, Optional, Tuple, Union
 
 # ---------------------------------------------------------------- transport
 
@@ -583,6 +586,8 @@ class IrLmp:
         v = self.ias[(cls, attr)]
         if isinstance(v, int):
             val = bytes([1]) + struct.pack('>I', v)
+        elif isinstance(v, bytearray):
+            val = bytes([2]) + struct.pack('>H', len(v)) + bytes(v)           # octet sequence
         elif isinstance(v, bytes):
             val = bytes([3, 0, len(v)]) + v                       # user string, ASCII
         else:
@@ -623,7 +628,9 @@ class IrLmp:
         while self.outq:
             self.pump()
 
-    def ias_lsap(self, cls, attr, timeout):
+    def ias_query(self, cls, attr, timeout):
+        """IAS GetValueByClass: every object of the class that has the attribute, as [(object id, value)]; value is
+        an int, bytes (octet sequence or user string) or None. The answer is empty when there is none."""
         ours = 0x10
         box = type('Box', (), {'buf': b'', 'done': False, 'closed': False})()
 
@@ -639,16 +646,33 @@ class IrLmp:
         self.wait(lambda: box.done or box.closed, timeout, 'the IAS answer')
         self.disconnect(ours, 0)
         r = box.buf
+        out = []
         if not r or r[0] != 0:
-            return None
+            return out
         n = struct.unpack('>H', r[1:3])[0]
         i = 3
         for _ in range(n):
-            typ = r[i + 2]
+            obj, typ = struct.unpack('>H', r[i:i + 2])[0], r[i + 2]
             if typ == 1:
-                return struct.unpack('>I', r[i + 3:i + 7])[0]
-            i += 3 + {0: 0, 2: 2 + (struct.unpack('>H', r[i + 3:i + 5])[0] if typ == 2 else 0),
-                      3: 2 + (r[i + 4] if typ == 3 else 0)}.get(typ, 0)
+                out.append((obj, struct.unpack('>I', r[i + 3:i + 7])[0]))
+                i += 7
+            elif typ == 2:
+                ln = struct.unpack('>H', r[i + 3:i + 5])[0]
+                out.append((obj, r[i + 5:i + 5 + ln]))
+                i += 5 + ln
+            elif typ == 3:
+                ln = r[i + 4]
+                out.append((obj, r[i + 5:i + 5 + ln]))
+                i += 5 + ln
+            else:
+                out.append((obj, None))
+                i += 3
+        return out
+
+    def ias_lsap(self, cls, attr, timeout):
+        for _, v in self.ias_query(cls, attr, timeout):
+            if isinstance(v, int):
+                return v
         return None
 
 
@@ -656,20 +680,23 @@ class TinyTp:
     """A TinyTP connection used as a byte stream (no SAR)."""
     INITIAL_CREDIT = 14
 
-    def __init__(self, lmp, ours, theirs, timeout=None, accept=None):
+    def __init__(self, lmp, ours, theirs, timeout=None, accept=None, preserve_sdus=False):
         """Connect to the phone's LSAP, or (accept = the LM-Connect user data) take the phone's connection."""
         self.lmp, self.ours, self.theirs = lmp, ours, theirs
         self.rx, self.closed = b'', False
+        self.rx_sdus = []                 # populated only for cooked IrCOMM
+        self.preserve_sdus = preserve_sdus
         self.backlog = []                     # PDUs waiting for credit (queue / service)
         self.give = 0                         # credit owed to the phone
         self.peer_left = self.INITIAL_CREDIT  # PDUs the phone may still send us
+        self.credit = 0                       # PDUs we may still send; data() adds to it, even before the confirm
         lmp.conns[(ours, theirs)] = self
         if accept is None:
             d = lmp.connect(ours, theirs, bytes([self.INITIAL_CREDIT]), timeout)
         else:
             d = accept
             lmp.send(theirs, ours, bytes([LM_CONNECT_CNF, 0, self.INITIAL_CREDIT]), ctl=True)
-        self.credit = d[0] & 0x7F if d else 0
+        self.credit = min(127, self.credit + (d[0] & 0x7F if d else 0))
         self.max_sdu = 0
         if d and d[0] & 0x80 and len(d) > 1:
             p = d[2:2 + d[1]]
@@ -689,7 +716,10 @@ class TinyTp:
             return
         self.credit = min(127, self.credit + (d[0] & 0x7F))
         if len(d) > 1:
-            self.rx += d[1:]
+            if self.preserve_sdus:
+                self.rx_sdus.append(d[1:])
+            else:
+                self.rx += d[1:]
             self.peer_left -= 1
             self.give += 1
 
@@ -949,6 +979,685 @@ def receive_session(lap, nickname, out_dir):
     return server.saved
 
 
+# ---------------------------------------------------------------- IrTran-P wire codecs (inlined; no companion module required)
+
+
+
+class ProtocolError(ValueError):
+    """Malformed or unsupported IrTran-P/IrCOMM data."""
+
+
+# ---------------------------------------------------------------------------
+# IrCOMM 3-Wire cooked framing
+
+IRCOMM_SERVICE_TYPE = 0x00
+IRCOMM_3_WIRE = 0x02
+IRCOMM_PORT_TYPE = 0x01
+IRCOMM_SERIAL = 0x00
+
+
+def ircomm_parameter(pi: int, value: bytes) -> bytes:
+    if not 0 <= pi <= 255 or len(value) > 255:
+        raise ProtocolError("IrCOMM parameter out of range")
+    return bytes((pi, len(value))) + value
+
+
+def parse_ircomm_parameters(data: bytes) -> List[Tuple[int, bytes]]:
+    out, pos = [], 0
+    while pos < len(data):
+        if pos + 2 > len(data):
+            raise ProtocolError("truncated IrCOMM parameter header")
+        pi, length = data[pos], data[pos + 1]
+        pos += 2
+        if pos + length > len(data):
+            raise ProtocolError("truncated IrCOMM parameter value")
+        out.append((pi, data[pos:pos + length]))
+        pos += length
+    return out
+
+
+def ircomm_ias_parameters() -> bytes:
+    """IAS Parameters attribute for a cooked 3-Wire serial service."""
+    return (ircomm_parameter(IRCOMM_SERVICE_TYPE, bytes((IRCOMM_3_WIRE,))) +
+            ircomm_parameter(IRCOMM_PORT_TYPE, bytes((IRCOMM_SERIAL,))))
+
+
+def ircomm_frame(user_data: bytes, control: bytes = b"") -> bytes:
+    """Build a cooked IrCOMM frame: Clen, Cvalue, then serial user data."""
+    if len(control) > 255:
+        raise ProtocolError("IrCOMM control channel exceeds 255 bytes")
+    parse_ircomm_parameters(control)
+    return bytes((len(control),)) + control + user_data
+
+
+def parse_ircomm_frame(frame: bytes) -> Tuple[List[Tuple[int, bytes]], bytes]:
+    if not frame:
+        raise ProtocolError("missing IrCOMM control-length byte")
+    n = frame[0]
+    if 1 + n > len(frame):
+        raise ProtocolError("IrCOMM control channel overruns frame")
+    return parse_ircomm_parameters(frame[1:1 + n]), frame[1 + n:]
+
+
+# ---------------------------------------------------------------------------
+# SCEP envelope and connection negotiation
+
+SCEP_CONNECT = 0x10
+SCEP_DISCONNECT = 0x30
+SCEP_INFO_REASON = 0x20
+
+
+def scep_negotiation_info(max_pdu: int = 2048, product: Optional[str] = None,
+                          username: Optional[str] = None) -> bytes:
+    """Encode NegInf v0x11 with the standard `fr`, optional `id` and `nm` fields."""
+    sizes = {512: "1", 1024: "2", 2048: "3", 4096: "4"}
+    if max_pdu not in sizes:
+        raise ProtocolError("SCEP max PDU must be 512, 1024, 2048 or 4096")
+    lines = ["fr: %s\r\n" % sizes[max_pdu]]
+    if product:
+        lines.append("id: %s\r\n" % _ascii_value(product, 127))
+    if username:
+        lines.append("nm: %s\r\n" % _ascii_value(username, 32))
+    content = "".join(lines).encode("ascii")
+    return b"\x11" + content
+
+
+def parse_scep_negotiation_info(data: bytes) -> dict:
+    if not data:
+        return {}
+    if data[0] != 0x11:
+        return {}  # Unknown NegInf version is ignored per the specification.
+    result = {}
+    for line in data[1:].split(b"\r\n"):
+        if not line:
+            continue
+        if b":" not in line or any(c < 0x20 or c > 0x7e for c in line):
+            raise ProtocolError("invalid SCEP NegInf line")
+        key, value = line.split(b":", 1)
+        result[key.decode("ascii")] = value.strip().decode("ascii")
+    if "fr" in result:
+        try:
+            result["max_pdu"] = {"1": 512, "2": 1024, "3": 2048, "4": 4096}[result["fr"]]
+        except KeyError as exc:
+            raise ProtocolError("invalid SCEP fr negotiation value") from exc
+    else:
+        result["max_pdu"] = 512
+    return result
+
+
+def _ascii_value(value: str, limit: int) -> str:
+    try:
+        raw = value.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ProtocolError("SCEP negotiation strings must be ASCII") from exc
+    if not raw or len(raw) > limit or any(c < 0x20 or c > 0x7e for c in raw):
+        raise ProtocolError("invalid SCEP negotiation string")
+    return value
+
+
+def scep_connect(primary_id: bytes = b"\0" * 8, secondary_id: bytes = b"\0" * 8,
+                 max_pdu: int = 2048, can_respond: bool = True,
+                 product: Optional[str] = None, username: Optional[str] = None) -> bytes:
+    """Con PDU (MsgType 10h), as the 9210's irtranp.dll builds and parses it [V: its code 0x5085A634, 0x50859F90]:
+    00 10 | 00 01 (InfType 00, version) | 01 L | 10 CFLG SecondaryID PrimaryID NegInf | 10 02 00 00 (extension).
+    L counts what follows it up to the extension; the extension is outside L."""
+    if len(primary_id) != 8 or len(secondary_id) != 8:
+        raise ProtocolError("SCEP MachineID values must be exactly 8 bytes")
+    neg = scep_negotiation_info(max_pdu, product, username)
+    item = bytes((0x10, 0x04 if can_respond else 0x00)) + secondary_id + primary_id + neg
+    return b"\x00\x10\x00\x01\x01" + bytes((len(item),)) + item + b"\x10\x02\x00\x00"
+
+
+def scep_cack(primary_id: bytes, secondary_id: bytes, max_pdu: int = 2048, can_respond: bool = True,
+              product: Optional[str] = None) -> bytes:
+    """Cack PDU (MsgType 11h) [V 0x5085A474]: 00 11 | 01 L | 10 CFLG PrimaryID SecondaryID NegInf (no extension)."""
+    neg = scep_negotiation_info(max_pdu, product)
+    item = bytes((0x10, 0x04 if can_respond else 0x00)) + primary_id + secondary_id + neg
+    return b"\x00\x11\x01" + bytes((len(item),)) + item
+
+
+def scep_disconnect(reason: int = 1) -> bytes:
+    """Dis PDU: 00 30 | 20 02 | reason (2 bytes: 0 unspecified, 1 user, 2 provider) [V 0x50859F40 reads a u16]."""
+    if reason not in (0, 1, 2):
+        raise ProtocolError("reserved SCEP disconnect reason")
+    return bytes((0, SCEP_DISCONNECT, SCEP_INFO_REASON, 2)) + struct.pack(">H", reason)
+
+
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class BftpAttribute:
+    name: bytes
+    kind: int
+    value: bytes
+    flags: int = 0
+
+
+def bftp_attribute(name: Union[str, bytes], value: bytes, kind: int = 0, flags: int = 0) -> bytes:
+    name = name.encode("ascii") if isinstance(name, str) else bytes(name)
+    if len(name) != 4 or kind not in (0, 1, 6) or flags != 0:
+        raise ProtocolError("invalid bFTP attribute header")
+    return name + struct.pack(">I", len(value) + 2) + bytes((kind, flags)) + value
+
+
+def bftp_attributes(attributes: Iterable[BftpAttribute]) -> bytes:
+    attrs = list(attributes)
+    if len(attrs) > 0xffff:
+        raise ProtocolError("too many bFTP attributes")
+    return struct.pack(">H", len(attrs)) + b"".join(
+        bftp_attribute(a.name, a.value, a.kind, a.flags) for a in attrs)
+
+
+def parse_bftp_attributes(data: bytes) -> List[BftpAttribute]:
+    if len(data) < 2:
+        raise ProtocolError("truncated bFTP attribute count")
+    count = struct.unpack_from(">H", data)[0]
+    pos, out = 2, []
+    for _ in range(count):
+        if pos + 10 > len(data):
+            raise ProtocolError("truncated bFTP attribute")
+        name = data[pos:pos + 4]
+        size = struct.unpack_from(">I", data, pos + 4)[0]
+        kind, flags = data[pos + 8], data[pos + 9]
+        pos += 10
+        if kind not in (0, 1, 6) or flags != 0 or size < 2 or pos + size - 2 > len(data):
+            raise ProtocolError("invalid bFTP attribute value")
+        value_size = size - 2
+        out.append(BftpAttribute(name, kind, data[pos:pos + value_size], flags))
+        pos += value_size
+    if pos != len(data):
+        raise ProtocolError("trailing bytes after bFTP attributes")
+    return out
+
+
+def bftp_query_request(category: str) -> bytes:
+    if category not in ("RIMG", "RINF", "RCMD"):
+        raise ProtocolError("bFTP query category must be RIMG, RINF or RCMD")
+    return bftp_attributes((BftpAttribute(b"CMD0", 0, bytes.fromhex("00010040")),
+                            BftpAttribute(b"WHT0", 1, category.encode("ascii"))))
+
+
+def bftp_query_reply(body: bytes) -> bytes:
+    return bftp_attributes((BftpAttribute(b"BDY0", 0, body),))
+
+
+def bftp_put_request(filename: str, body: bytes, long_name: Optional[str] = None,
+                     timestamp: Optional[str] = None) -> bytes:
+    """Encode the bFTP Put_Req file-information attributes in standard order."""
+    base = os.path.basename(filename.replace("\\", "/"))
+    if not base or len(base.encode("ascii", "strict")) > 12 or "." not in base:
+        raise ProtocolError("bFTP FIL0 name must be an ASCII 8.3 filename")
+    if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_." for c in base):
+        raise ProtocolError("invalid bFTP FIL0 filename")
+    attrs = []
+    if long_name:
+        raw = long_name.encode("latin-1")
+        attrs.append(BftpAttribute(b"LFL0", 1, raw))
+    if timestamp:
+        if len(timestamp) != 14 or not timestamp.isdigit():
+            raise ProtocolError("bFTP timestamp must be YYYYMMDDHHMMSS")
+        attrs.append(BftpAttribute(b"TIM0", 6, timestamp.encode("ascii")))
+    attrs.append(BftpAttribute(b"BDY0", 0, body))
+    # FIL0 is part of the Put request envelope and precedes file-information attributes.
+    # CMD0 = 0 is Put (spec 3.3.2.6), then FIL0, then the file information
+    return bftp_attributes((BftpAttribute(b"CMD0", 0, bytes(4)), BftpAttribute(b"FIL0", 1, base.encode("ascii")), *attrs))
+
+
+# ---------------------------------------------------------------- IrTran-P over IrCOMM / TinyTP
+
+IRCOMM_LSAP = 0x12
+IRTRANP_MACHINE_ID = b'\0' * 8
+IRTRANP_REQUESTER_PID = 1
+IRTRANP_BFTP_PID = 8
+
+
+SCEP_HEAD = 0x58                # the command header's first byte [V 0x5085A060 checks 'X']
+PDU_REQ, PDU_ACK, PDU_NACK = 0x00, 0x40, 0x80
+
+
+def scep_command_header(pdu_type, user_len, dst_id, src_id, dst_pid, src_pid, cmd_id):
+    """The 28-byte command header (spec 3.2.2.1.3, matches the 9210's reader): 58h, PduType, Length4 (4), DST
+    MachineID (8), SRC MachineID (8), DST PID (2), SRC PID (2), CmdID (2). Length4 = user data + 0x16 [V 0x5085A83C]."""
+    if len(dst_id) != 8 or len(src_id) != 8:
+        raise ProtocolError('SCEP MachineID must be eight octets')
+    return (bytes((SCEP_HEAD, pdu_type)) + struct.pack('>I', user_len + 0x16) + dst_id + src_id +
+            struct.pack('>HHH', dst_pid, src_pid, cmd_id & 0xffff))
+
+
+def _scep_data_head(after):
+    """00 20 03 Length1 [Length2]: Length1 counts the bytes after it (FF + Length2 when it would not fit)."""
+    n = len(after)
+    return b'\x00\x20\x03' + (bytes((n,)) if n < 0xff else b'\xff' + struct.pack('>H', n)) + after
+
+
+def scep_command_pdus(header, user_data, max_pdu):
+    """A command as one single PDU (DFLG C1h) or as first / intermediate / last segments (41h / 01h / 81h), none
+    longer than max_pdu. Segment: 10 DFLG Length3 SeqNo (4) RestNo (4) data; RestNo counts the segments left, this
+    one included (the first has all of them, the last 1) [V 0x50859CBC]; the command header is in the first data."""
+    payload = header + user_data
+    single = _scep_data_head(b'\x10\xc1' + struct.pack('>H', len(payload)) + payload)
+    if len(single) <= max_pdu:
+        return [single]
+    room = max_pdu - 18                                   # the longest head: 00 20 03 FF len2 | 10 DFLG len3 seq rest
+    if room <= 0:
+        raise ProtocolError('negotiated SCEP PDU size is too small')
+    chunks = [payload[k:k + room] for k in range(0, len(payload), room)]
+    n = len(chunks)
+    out = []
+    for seq, chunk in enumerate(chunks):
+        flag = 0x41 if seq == 0 else (0x81 if seq == n - 1 else 0x01)
+        out.append(_scep_data_head(bytes((0x10, flag)) + struct.pack('>HII', len(chunk), seq, n - seq) + chunk))
+    return out
+
+
+def parse_scep_data_pdu(pdu):
+    """(DFLG, SeqNo, RestNo, data) of a Data PDU; SeqNo and RestNo are None for a single PDU."""
+    if len(pdu) < 8 or pdu[:3] != b'\x00\x20\x03':
+        raise ProtocolError('not a SCEP Data PDU')
+    p = 6 if pdu[3] == 0xff else 4
+    flag = pdu[p + 1]
+    p += 4                                                # InfVer, DFLG, Length3
+    if flag == 0xc1:
+        return flag, None, None, pdu[p:]
+    if flag in (0x41, 0x01, 0x81):
+        seq, rest = struct.unpack_from('>II', pdu, p)
+        return flag, seq, rest, pdu[p + 8:]
+    raise ProtocolError('SCEP DFLG %02x (interrupted or rejected)' % flag)
+
+
+class IrCommStream:
+    """Byte stream over cooked 3-Wire IrCOMM carried by TinyTP SDUs."""
+    def __init__(self, ttp, timeout):
+        self.ttp, self.timeout = ttp, timeout
+        self.rx = bytearray()
+
+    def _pump_sdus(self, deadline):
+        while not self.ttp.rx_sdus:
+            if self.ttp.closed:
+                raise LinkLost('IrCOMM TinyTP connection closed')
+            if time.monotonic() >= deadline:
+                raise LinkLost('timed out waiting for IrCOMM data')
+            self.ttp.pump()
+        while self.ttp.rx_sdus:
+            sdu = self.ttp.rx_sdus.pop(0)
+            try:
+                _control, user = parse_ircomm_frame(sdu)
+            except ProtocolError as e:
+                raise LinkLost('invalid IrCOMM cooked frame: %s' % e)
+            self.rx.extend(user)
+
+    def read_exact(self, n):
+        deadline = time.monotonic() + self.timeout
+        while len(self.rx) < n:
+            self._pump_sdus(deadline)
+        out = bytes(self.rx[:n])
+        del self.rx[:n]
+        return out
+
+    def write(self, data):
+        # One cooked frame per TinyTP SDU; Clen=0 means no control-channel parameters.
+        room = max(1, self.ttp.pdu_max - 1)
+        for pos in range(0, len(data), room):
+            self.ttp.write(ircomm_frame(data[pos:pos + room]), self.timeout)
+
+    def read_pdu(self):
+        """One whole SCEP PDU from the stream (the 9210's reader 0x508596D4 frames them the same way)."""
+        h = self.read_exact(3)
+        if h[:2] == b'\x7e\xff':
+            raise LinkLost('the phone\'s IrCOMM port speaks PPP (dial-up), not IrTran-P: this phone has no IrTran-P '
+                           'receiver; send with the default --protocol obex')
+        if h[0] != 0 or h[1] not in (0x10, 0x11, 0x20, 0x30):
+            raise LinkLost('unexpected SCEP PDU start %s' % h.hex())
+        if h[1] == 0x10 and h[2] == 0:                    # Con: 00 10 00 | 01 01 L ... | extension (4)
+            mid = self.read_exact(3)
+            return h + mid + self.read_exact(mid[2] + 4)
+        n = self.read_exact(1)[0]
+        pre = h + bytes((n,))
+        if n == 0xff:
+            ext = self.read_exact(2)
+            n, pre = struct.unpack('>H', ext)[0], pre + ext
+        return pre + self.read_exact(n)
+
+
+class ScepEndpoint:
+    """SCEP 1.0 connection and command exchange over an IrCOMM byte stream."""
+    def __init__(self, stream, primary, timeout, product='ngage_irsend', machine_id=IRTRANP_MACHINE_ID):
+        self.stream, self.primary, self.timeout = stream, primary, timeout
+        self.machine_id = machine_id
+        self.peer_id = IRTRANP_MACHINE_ID
+        self.max_pdu = 512                                # what the peer may receive (its fr:)
+        self.cmd_id = 1
+        if primary:
+            self._connect_primary(product)
+        else:
+            self._connect_secondary(product)
+
+    def _connect_primary(self, product):
+        self.stream.write(scep_connect(self.machine_id, self.peer_id, 2048, can_respond=True, product=product))
+        pdu = self.stream.read_pdu()
+        if len(pdu) < 22 or pdu[:3] != b'\x00\x11\x01':
+            raise LinkLost('IrTran-P SCEP connection was not accepted (%s)' % pdu.hex())
+        self.peer_id = pdu[14:22]                         # Cack: CFLG, PrimaryID (ours echoed), SecondaryID
+        self.max_pdu = parse_scep_negotiation_info(pdu[22:]).get('max_pdu', 512)
+
+    def _connect_secondary(self, product):
+        pdu = self.stream.read_pdu()
+        if len(pdu) < 28 or pdu[:2] != b'\x00\x10':
+            raise LinkLost('expected an IrTran-P SCEP connection request')
+        self.peer_id = pdu[16:24]                         # Con: CFLG, SecondaryID, PrimaryID (the requester's)
+        self.max_pdu = parse_scep_negotiation_info(pdu[24:-4]).get('max_pdu', 512)
+        self.stream.write(scep_cack(self.peer_id, self.machine_id, 2048, product=product))
+
+    def send_command(self, user_data, dst_pid=IRTRANP_BFTP_PID, src_pid=IRTRANP_REQUESTER_PID):
+        cmd = self.cmd_id
+        self.cmd_id = (self.cmd_id + 1) & 0xffff or 1
+        header = scep_command_header(PDU_REQ, len(user_data), self.peer_id, self.machine_id, dst_pid, src_pid, cmd)
+        for pdu in scep_command_pdus(header, user_data, self.max_pdu):
+            self.stream.write(pdu)
+        rheader, rdata = self.recv_command()
+        if struct.unpack('>H', rheader[26:28])[0] != cmd:
+            raise LinkLost('SCEP command ID mismatch')
+        if rheader[1] & 0xc0 != PDU_ACK:
+            err = ''
+            try:
+                err = ' ERRCODE %s' % ''.join('%02x' % b for b in parse_bftp_attributes(rdata)[0].value)
+            except (ProtocolError, IndexError):
+                err = ' ' + rdata.hex()
+            raise LinkLost('IrTran-P command refused (PduType %02x)%s' % (rheader[1], err))
+        return rdata
+
+    def recv_command(self):
+        """(28-byte command header, user data) of the next command or result, reassembled from its segments."""
+        pdu = self.stream.read_pdu()
+        if pdu[:2] == b'\x00\x30':
+            raise LinkLost('peer disconnected the SCEP session')
+        try:
+            flag, seq, rest, data = parse_scep_data_pdu(pdu)
+            chunks = [data]
+            if flag == 0x41:
+                want = 1
+                while True:
+                    f, s, r, d = parse_scep_data_pdu(self.stream.read_pdu())
+                    if f not in (0x01, 0x81) or s != want:
+                        raise LinkLost('out-of-order SCEP segment')
+                    chunks.append(d)
+                    want += 1
+                    if f == 0x81:
+                        break
+            elif flag != 0xc1:
+                raise LinkLost('SCEP segment without its first PDU')
+        except ProtocolError as e:
+            raise LinkLost(str(e))
+        payload = b''.join(chunks)
+        if len(payload) < 28 or payload[0] != SCEP_HEAD:
+            raise LinkLost('short or bad SCEP command header')
+        return payload[:28], payload[28:]
+
+    def send_reply(self, request_header, user_data=b'', error=None):
+        if error is not None:
+            user_data = bftp_attributes((BftpAttribute(b'ERR0', 0, struct.pack('>H', error)),))
+        h = scep_command_header(PDU_NACK if error is not None else PDU_ACK, len(user_data),
+                                request_header[14:22], request_header[6:14],       # swapped: to the requester
+                                struct.unpack('>H', request_header[24:26])[0],
+                                struct.unpack('>H', request_header[22:24])[0],
+                                struct.unpack('>H', request_header[26:28])[0])
+        for pdu in scep_command_pdus(h, user_data, self.max_pdu):
+            self.stream.write(pdu)
+
+    def disconnect(self):
+        self.stream.write(scep_disconnect(1))
+
+
+def _irtranp_ias(lmp):
+    lmp.ias[(b'IrDA:IrCOMM', b'IrDA:TinyTP:LsapSel')] = IRCOMM_LSAP
+    lmp.ias[(b'IrDA:IrCOMM', b'Parameters')] = bytearray(ircomm_ias_parameters())     # octet sequence
+
+
+# ---------------------------------------------------------------- UPF (Uni Picture Format, IrTran-P 1.0 appendix)
+
+UPF_SIZE = (640, 480)                 # VGA: what the 9210 accepts (its RIMG answer: tag 02, 0280 x 01E0)
+UPF_INDEX = (80, 60)
+
+
+def _upf_date(t=None):
+    """8 bytes: time difference (1), year (2), month, day, hour, minute, second."""
+    t = time.localtime(t)
+    return bytes((0,)) + struct.pack('>H', t.tm_year) + bytes((t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec))
+
+
+def _upf_jpeg(img, size, quality):
+    import io
+    out = io.BytesIO()
+    img.save(out, 'JPEG', quality=quality, subsampling=2, optimize=False)    # baseline, 4:2:0, the standard tables
+    return out.getvalue()
+
+
+def make_upf(data):
+    """A UPF file (header 384 bytes, index image, image) from any picture Pillow reads; UPF input is kept.
+    The 9210 takes the entry table at 0xF0 (start, size per entry, 36 bytes each, starts counted from 0x180) and the
+    image size at entry + 10 [V irtranp.dll 0x5085AED8]; the other header fields are from the spec's field list, in
+    its order, and not checked by the phone [I]."""
+    if data[:8] == b'SSS V100':
+        return data
+    try:
+        from PIL import Image, ImageOps
+        import io
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB')
+    except ImportError:
+        raise ProtocolError('IrTran-P needs UPF pictures: install Pillow to convert, or pass a .upf file')
+    except Exception as e:
+        raise ProtocolError('cannot read the picture: %s' % e)
+    main = _upf_jpeg(ImageOps.fit(img, UPF_SIZE), UPF_SIZE, 85)
+    thumb = Image.new('RGB', (80, 64))                    # 80 x 64 with 80 x 60 of picture, the rest dummy lines
+    thumb.paste(ImageOps.fit(img, UPF_INDEX), (0, 0))
+    idx = _upf_jpeg(thumb, (80, 64), 80)
+
+    def pad(b):
+        return b + b'\0' * (-len(b) % 4)
+    idx, main = pad(idx), pad(main)
+    hdr = bytearray(0x180)
+    hdr[0:8], hdr[8:16] = b'SSS V100', b'UPF V100'
+    hdr[16:20] = struct.pack('>HH', 0x0100, 0x0100)       # file ID, file version
+    hdr[20:28] = hdr[28:36] = _upf_date()                 # making date, editing date
+    hdr[36:44] = b'\xff' * 8                              # maker / model codes: not defined
+    hdr[44] = 2                                           # data entries [I: offset unknown]
+    # index image entry: start, size, type 11h, reserve, then 26 info bytes: size 80 x 64, 4:2:0, ..., real data
+    # at (0, 0) of 80 x 60, JPEG
+    info = struct.pack('>HHBBBBBBBHHHHB', 80, 64, 0, 0, 0xff, 0xff, 0xff, 1, 0, 0, 0, 80, 60, 0)
+    hdr[0xf0:0xf0 + 36] = struct.pack('>IIBB', 0, len(idx), 0x11, 0) + info.ljust(26, b'\0')
+    info = struct.pack('>HHBBBBBBBHHHHB', UPF_SIZE[0], UPF_SIZE[1], 0, 0, 0, 0xff, 0xff, 0xff, 0, 0, 0, UPF_SIZE[0],
+                       UPF_SIZE[1], 0)
+    hdr[0x114:0x114 + 36] = struct.pack('>IIBB', len(idx), len(main), 0x10, 0) + info.ljust(26, b'\0')
+    for k in (0x138, 0x15c):                              # no sub data
+        hdr[k:k + 8] = b'\xff\xff\xff\xff\0\0\0\0'
+    return bytes(hdr) + idx + main
+
+
+def send_irtranp_files(a, link):
+    items = []
+    for i, path in enumerate(a.files):
+        with open(path, 'rb') as fh:
+            data = fh.read()
+        name = a.name[i] if i < len(a.name) else os.path.basename(path)
+        try:
+            data = make_upf(data)                         # IrTran-P carries UPF files (spec 4)
+        except ProtocolError as e:
+            log('%s: %s' % (path, e))
+            return 1
+        items.append((os.path.splitext(name)[0] + '.upf', data))
+    lap = IrLap(link, slots=a.slots, ftimer=a.ftimer)
+    wait = 120 if a.wait is None else a.wait
+    lap.flush()
+    log('looking for an IrTran-P receiver...')
+    dev = lap.discover(wait, a.nick.encode('latin-1'))
+    if not dev:
+        log('no device answered in %g s' % wait)
+        return 2
+    daddr, nick = dev
+    log('found "%s"' % nick)
+    try:
+        lap.connect(daddr)
+        lmp = IrLmp(lap, a.nick.encode('latin-1'))
+        lsap = lmp.ias_lsap(b'IrDA:IrCOMM', b'IrDA:TinyTP:LsapSel', a.timeout)
+        if lsap is None:
+            raise LinkLost('peer has no IrCOMM service in IAS')
+        ttp = TinyTp(lmp, 0x13, lsap, a.timeout, preserve_sdus=True)
+        stream = IrCommStream(ttp, a.timeout)
+        scep = ScepEndpoint(stream, True, a.timeout)
+        # Query the receiver's still-image capability before putting files.
+        query = bftp_query_request('RIMG')
+        try:
+            result = scep.send_command(query)
+            log('receiver RIMG capability response: %d bytes: %s' % (len(result), result.hex()), 1)
+        except LinkLost as e:
+            log('receiver did not complete RIMG query: %s' % e, 1)
+        for name, data in items:
+            safe = ''.join(c for c in os.path.basename(name) if c.isascii() and (c.isalnum() or c in '._'))
+            base, ext = os.path.splitext(safe)
+            fil0 = (base[:8] + ext[:4]).upper()
+            if not base:
+                fil0 = 'IMAGE.BIN'
+            elif '.' not in fil0:
+                fil0 += '.BIN'
+            long_name = os.path.basename(name)
+            if any(ord(c) > 255 for c in long_name):
+                long_name = None
+            request = bftp_put_request(fil0, data, long_name=long_name)
+            result = scep.send_command(request)
+            log('IrTran-P put %s: %d response bytes' % (name, len(result)))
+        scep.disconnect()
+        try:
+            lmp.disconnect(0x13, lsap)
+        except LinkLost:
+            pass
+    except (LinkLost, ProtocolError) as e:
+        log('IrTran-P send failed: %s' % e)
+        return 1
+    finally:
+        try:
+            lap.disconnect()
+        except (LinkLost, OSError):
+            pass
+    return 0
+
+
+def _save_irtranp_file(out_dir, attrs):
+    values = {a.name: a for a in attrs}
+    body = values.get(b'BDY0')
+    if body is None:
+        raise ProtocolError('bFTP Put request has no BDY0 body')
+    raw_name = values.get(b'LFL0') or values.get(b'FIL0')
+    name = raw_name.value.decode('latin-1', 'replace') if raw_name else 'image.bin'
+    name = os.path.basename(name.replace('\\', '/')).strip().lstrip('.')
+    name = ''.join(c for c in name if c >= ' ' and c not in '<>:"|?*') or 'image.bin'
+    base, ext = os.path.splitext(name)
+    path, n = os.path.join(out_dir, name), 1
+    while os.path.exists(path):
+        path = os.path.join(out_dir, '%s-%d%s' % (base, n, ext))
+        n += 1
+    with open(path, 'wb') as fh:
+        fh.write(body.value)
+    return path, len(body.value)
+
+
+def receive_irtranp_session(lap, nickname, out_dir, timeout):
+    lmp = IrLmp(lap, nickname)
+    _irtranp_ias(lmp)
+    ttps = []
+    saved = []
+
+    def accept(theirs, udata):
+        t = TinyTp(lmp, IRCOMM_LSAP, theirs, accept=udata, preserve_sdus=True)
+        ttps.append(t)
+        return t
+
+    lmp.listeners[IRCOMM_LSAP] = accept
+    end = time.monotonic() + 3600
+    try:
+        while time.monotonic() < end:
+            for t in list(ttps):
+                if t.closed:
+                    continue
+                stream = getattr(t, '_ircomm_stream', None)
+                if not t.rx_sdus and (stream is None or not stream.rx):
+                    continue
+                if stream is None:
+                    stream = t._ircomm_stream = IrCommStream(t, timeout)
+                    # Server side: receive the SCEP Con PDU, accept it, then process commands.
+                    try:
+                        t._scep = ScepEndpoint(stream, False, timeout)
+                    except Disconnected:
+                        raise
+                    except (LinkLost, ProtocolError) as e:
+                        log('IrTran-P SCEP connection failed: %s' % e)
+                        t.closed = True
+                        continue
+                try:
+                    # Pump one PDU when bytes are available; SCEP's stream reader handles SDU boundaries.
+                    header, user_data = t._scep.recv_command()
+                except Disconnected:
+                    raise
+                except LinkLost as e:
+                    log('IrTran-P peer/session ended: %s' % e, 2)
+                    t.closed = True
+                    continue
+                try:
+                    attrs = parse_bftp_attributes(user_data)
+                    amap = {x.name: x for x in attrs}
+                    if b'CMD0' in amap and b'WHT0' in amap:
+                        category = amap[b'WHT0'].value.decode('ascii', 'replace')
+                        # Minimal receiver capability response: no format conversion is claimed.
+                        # RIMG: VGA original/accepted size, 4:2:0 sampling, unrestricted file size.
+                        body = (b'\x01\x02\x80\x01\xe0' + b'\x02\x01\x02\x80\x01\xe0' +
+                                b'\x03\xc4\x20' + b'\x04\x01\xc4\x20' + b'\x05\xff\xff\xff\xff')
+                        reply = bftp_query_reply(body if category == 'RIMG' else b'')
+                        t._scep.send_reply(header, reply)
+                    elif b'FIL0' in amap and b'BDY0' in amap:
+                        path, size = _save_irtranp_file(out_dir, attrs)
+                        saved.append(path)
+                        log('received IrTran-P file (%d bytes) -> %s' % (size, path))
+                        stored = os.path.basename(path).encode('ascii', 'replace')[:31]
+                        reply = bftp_attributes((BftpAttribute(b'RPL0', 1, stored),))
+                        t._scep.send_reply(header, reply)
+                    else:
+                        t._scep.send_reply(header, error=0x0011)
+                except (ProtocolError, OSError) as e:
+                    log('IrTran-P request rejected: %s' % e)
+                    t._scep.send_reply(header, error=0x0001)
+            lmp.pump()
+    except Disconnected:
+        pass
+    return saved
+
+
+def receive_irtranp_files(a, link):
+    os.makedirs(a.out, exist_ok=True)
+    nick = a.nick.encode('latin-1')
+    end = None if a.wait is None else time.monotonic() + a.wait
+    total, prev = [], None
+    log('waiting for an IrTran-P sender; received pictures go to %s' % a.out)
+    while True:
+        lap = IrLap(link, ftimer=a.ftimer, link_timeout=a.timeout)
+        if prev is not None:
+            lap.pending, lap.rd, lap.saddr = prev.pending, prev.rd, prev.saddr
+        deadline = end if end is not None else time.monotonic() + 3600
+        dev = lap.listen(deadline, nick)
+        if not dev:
+            if end is not None:
+                break
+            continue
+        daddr, pnick = dev
+        log('"%s" connected' % pnick, 1)
+        try:
+            total += receive_irtranp_session(lap, nick, a.out, a.timeout)
+        except LinkLost as e:
+            log('IrTran-P link lost: %s' % e)
+        if a.once:
+            break
+        prev = lap
+    log('%d IrTran-P file(s) received' % len(total))
+    return 0 if total or not a.once else 1
+
 # ---------------------------------------------------------------- main
 
 EXT_TYPES = {'.vcf': 'text/x-vcard', '.vcs': 'text/x-vcalendar', '.jad': 'text/vnd.sun.j2me.app-descriptor',
@@ -1050,6 +1759,7 @@ def main():
     global VERBOSE, DISCOVERY_HINTS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('files', nargs='*', help='files to send; none = receive what the phone sends')
+    ap.add_argument('--protocol', choices=('obex', 'irtranp'), default='obex', help='transfer protocol (default: obex)')
     ap.add_argument('--link', default='b', help='our end of the link: a, b, udp:..., tcp:..., tcp-listen:... '
                     '(default b: the phone runs with --irda a)')
     ap.add_argument('--name', action='append', default=[], help='send: name shown on the phone (once per file, in '
@@ -1062,17 +1772,19 @@ def main():
     ap.add_argument('--wait', type=float, default=None, help='seconds to look for (send, default 120) or wait '
                     'for (receive, default for ever) the phone')
     ap.add_argument('--timeout', type=float, default=60, help='seconds to wait for any one answer (default 60)')
-    ap.add_argument('--hints', default=DISCOVERY_HINTS.hex(), help='discovery hint bytes in hex (default %s: OBEX; '
-                    'a "computer" bit makes the phone probe for PC Suite and drop the link)' % DISCOVERY_HINTS.hex())
+    ap.add_argument('--hints', default=None, help='discovery hint bytes in hex (default: OBEX for OBEX mode, OBEX+IrCOMM for IrTran-P)')
     ap.add_argument('--slots', type=int, default=6, choices=(1, 6, 8, 16), help='send: discovery slots (default 6)')
     ap.add_argument('--ftimer', type=float, default=3.0, help='send: IrLAP F-timer in seconds (default 3; the '
                     'emulated phone is slower than a real one)')
     ap.add_argument('-v', '--verbose', action='count', default=0, help='-v link details, -vv retries, -vvv frames')
     a = ap.parse_args()
     VERBOSE = a.verbose + 1
-    DISCOVERY_HINTS = bytes.fromhex(a.hints)
+    DISCOVERY_HINTS = (bytes.fromhex(a.hints) if a.hints is not None else
+                       (bytes([0x80, 0x24]) if a.protocol == 'irtranp' else bytes([0x80, 0x20])))
     link = Link(a.link)
     try:
+        if a.protocol == 'irtranp':
+            return send_irtranp_files(a, link) if a.files else receive_irtranp_files(a, link)
         return send_files(a, link) if a.files else receive_files(a, link)
     except KeyboardInterrupt:
         sys.stderr.write('\n')
