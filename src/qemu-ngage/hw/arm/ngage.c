@@ -2500,6 +2500,7 @@ static const NgageModel ngage_rh29 = {
     .nos_rx_dfc = 0x8000c578,           /* nos_standin.S RX_DFC / RX_FLAG (Q50, Q56) */
     .nos_rx_flag = 0x8000c570,
     .flash_manuf = NGAGE_FLASH_MANUF, .flash_device = NGAGE_FLASH_DEVICE,
+    .uem_rtc = true,
     /* no uem_rtc yet: the 7650's EmonServer race (see ngage_nhl2), lost in 2 of 3 QD boots */
 };
 
@@ -2588,6 +2589,7 @@ static const NgageModel ngage_nhl2 = {
      * boots. Open: hand the stop to SelfTestServer before EmonServer starts.
      */
     .camera = NGAGE_CAM_NHL2,
+    .uem_rtc = true,
     .irda = true,
     .slide = true,
 };
