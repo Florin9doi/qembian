@@ -14,6 +14,12 @@
 #define P910_SRAM_BASE 0x68000000
 #define P910_SRAM_SIZE (64 * KiB)
 
+typedef enum {
+    P910_KEYPAD_P800,               /* critakeypad.dll: 6-entry Confirm/Back/Fwd table */
+    P910_KEYPAD_P900,               /* critakeypad.dll: 19-key table + corners, no QWERTY */
+    P910_KEYPAD_P910I,              /* ekeypad.dll: flip-closed + QWERTY tables + corners */
+} P910KeypadKind;
+
 /*
  * One phone on this board: the P910i, the P900 or the P800 (same SoC; the P800 has NOR instead of
  * DiskOnChip, the P800 and P900 the older display driver, videodriver.dll).
@@ -26,6 +32,7 @@ typedef struct {
     uint32_t doc_exit;              /* flExit-like destructor call, made to return 0 */
     bool rgb444;                    /* frame buffer is 12-bit RGB444 in 16 (EColor4K), else RGB565 */
     bool dma_late;                  /* videodriver.dll: a DMA channel finishes 2 ms after enable (H-p800-dma) */
+    P910KeypadKind keypad;          /* keypad panel layout */
 } P910Phone;
 extern const P910Phone *p910_phone;
 

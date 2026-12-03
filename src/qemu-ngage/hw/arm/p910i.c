@@ -45,6 +45,7 @@ static char *p910_dir;              /* -M p910i,ppm=DIR */
 static const P910Phone p910_phone_p910i = {
     .machine = "p910i", .doc = true,
     .doc_dispatch = 0x500a27c4, .doc_filter = 0x500a4868, .doc_exit = 0x500a31d8,
+    .keypad = P910_KEYPAD_P910I,
 };
 /* Sony Ericsson P900 (UIQ 2.1): docs/devices/se-p900/bring-up.md */
 static const P910Phone p910_phone_p900 = {
@@ -53,9 +54,13 @@ static const P910Phone p910_phone_p900 = {
      * exit the same prologue and body shape [I] */
     .doc_dispatch = 0x500a1678, .doc_filter = 0x500a376c, .doc_exit = 0x500a2084,
     .dma_late = true,
+    .keypad = P910_KEYPAD_P900,
 };
 /* Sony Ericsson P800 (UIQ 2.0): docs/devices/se-p800/bring-up.md */
-static const P910Phone p910_phone_p800 = { .machine = "p800", .doc = false, .rgb444 = true, .dma_late = true };
+static const P910Phone p910_phone_p800 = {
+    .machine = "p800", .doc = false, .rgb444 = true, .dma_late = true,
+    .keypad = P910_KEYPAD_P800,
+};
 const P910Phone *p910_phone = &p910_phone_p910i;
 static char *p910_isi;              /* -M p910i,isi=FILE (the modem's reply table) */
 static char *p910_flash;            /* flash=FILE: the P910i's C: / the P800's NOR image, kept across boots */

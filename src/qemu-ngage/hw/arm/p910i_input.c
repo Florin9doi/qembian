@@ -26,7 +26,8 @@
  * digits (scan codes 0xAE 0xAD 0xA7 0xB3 [I names]), Enter / F6 = the pad at (1023, 1023) (0xAC
  * Device8, Confirm [I]), F5 = (0, 1023) 0xB1, F7 = (0, 0) 0xB2. With it open: letters, Backspace,
  * Enter, Space, Shift, comma, period, Alt = RightFunc (and F5-F7 = the corner pads).
- * Up / Down = jog dial, PgDn or Enter-on-jog = (not modelled: the jog press is a pad [I]); F8 = side key.
+ * Up / Down = jog dial, PgDn or Enter-on-jog = (not modelled: the jog press is a pad [I]); F8 = side key
+ * (camera, 0xB5).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -188,16 +189,37 @@ typedef struct {
     uint16_t x, y;                      /* pad centre, raw */
 } P910Pad;
 
+/* Sony Ericsson P800 (critakeypad.dll 0x500cad98): 6-entry table, h = 30 (only Back/Confirm/Fwd) [V] */
+static const P910Pad p800_jog[] = {
+    { KEY_F5, true, 986, 251 },         /* 0xB2 DeviceE */
+    { KEY_F6, true, 986, 505 },         /* 0xAC Device8 (Confirm) */
+    { KEY_F7, true, 986, 761 },         /* 0xB1 DeviceD */
+};
+
+/* Sony Ericsson P900/P910i Jog: Back/Confirm/Fwd */
+static const P910Pad p900_jog[] = {
+    { KEY_F5, true, 0, 0 }, { KEY_F6, true, 1023, 1023 }, { KEY_F7, true, 0, 1023 },
+};
+
+/* Sony Ericsson P900 (critakeypad.dll 0x500d26e8): single 19-key table, h = 85 [V] */
+static const P910Pad p900_pads[] = {
+    { KEY_F1, true, 171, 600 }, { KEY_F2, true, 341, 806 }, { KEY_F3, true, 512, 806 }, { KEY_F4, true, 683, 806 },
+    { KEY_1, true, 341, 600 },  { KEY_2, true, 341, 400 }, { KEY_3, true, 341, 202 },
+    { KEY_4, true, 512, 600 },  { KEY_5, true, 512, 400 }, { KEY_6, true, 512, 202 },
+    { KEY_7, true, 683, 600 },  { KEY_8, true, 683, 400 }, { KEY_9, true, 683, 202 },
+    { KEY_KPASTERISK, true, 853, 600 }, { KEY_0, true, 853, 400 }, { KEY_BACKSLASH, true, 853, 202 },
+};
+
 /* docs/research/p910i-input.md s. 2 [V positions; key names of the non-digit pads I] */
 static const P910Pad p910_pads[] = {
     /* table A: flip closed, x in rows, y in columns */
-    { KEY_F1, true, 238, 238 },  { KEY_1, true, 238, 416 }, { KEY_2, true, 238, 594 },
+    { KEY_F3, true, 238, 238 },  { KEY_1, true, 238, 416 }, { KEY_2, true, 238, 594 },
     { KEY_3, true, 238, 772 },
-    { KEY_F2, true, 416, 238 },  { KEY_7, true, 416, 416 }, { KEY_5, true, 416, 594 },
+    { KEY_F4, true, 416, 238 },  { KEY_7, true, 416, 416 }, { KEY_5, true, 416, 594 },
     { KEY_9, true, 416, 772 },
-    { KEY_F3, true, 594, 238 },  { KEY_KPASTERISK, true, 594, 416 }, { KEY_8, true, 594, 594 },
+    { KEY_F2, true, 594, 238 },  { KEY_KPASTERISK, true, 594, 416 }, { KEY_8, true, 594, 594 },
     { KEY_6, true, 594, 772 },
-    { KEY_F4, true, 772, 238 },  { KEY_4, true, 772, 416 }, { KEY_0, true, 772, 594 },
+    { KEY_F1, true, 772, 238 },  { KEY_4, true, 772, 416 }, { KEY_0, true, 772, 594 },
     { KEY_BACKSLASH, true, 772, 772 },
     { KEY_ENTER, true, 1023, 1023 },
     /* table B: flip open, QWERTY (x, y) */
@@ -214,21 +236,34 @@ static const P910Pad p910_pads[] = {
     { KEY_Q, false, 839, 177 }, { KEY_A, false, 707, 177 }, { KEY_COMMA, false, 574, 177 },
 };
 
-/* the corner pads, in both tables */
-static const P910Pad p910_corners[] = {
-    { KEY_F5, true, 0, 1023 }, { KEY_F6, true, 1023, 1023 }, { KEY_F7, true, 0, 0 },
-};
-
 static const P910Pad *pad_find(P910Input *in, unsigned key)
 {
-    for (unsigned i = 0; i < ARRAY_SIZE(p910_pads); i++) {
-        if (p910_pads[i].key == key && p910_pads[i].closed == in->flip_closed) {
-            return &p910_pads[i];
+    switch (p910_phone->keypad) {
+    case P910_KEYPAD_P800:
+        for (unsigned i = 0; i < ARRAY_SIZE(p800_jog); i++) {
+            if (p800_jog[i].key == key) {
+                return &p800_jog[i];
+            }
         }
+        return NULL;
+    case P910_KEYPAD_P900:
+        for (unsigned i = 0; i < ARRAY_SIZE(p900_pads); i++) {
+            if (p900_pads[i].key == key) {
+                return &p900_pads[i];
+            }
+        }
+        break;
+    case P910_KEYPAD_P910I:
+        for (unsigned i = 0; i < ARRAY_SIZE(p910_pads); i++) {
+            if (p910_pads[i].key == key && p910_pads[i].closed == in->flip_closed) {
+                return &p910_pads[i];
+            }
+        }
+        break;
     }
-    for (unsigned i = 0; i < ARRAY_SIZE(p910_corners); i++) {
-        if (p910_corners[i].key == key) {
-            return &p910_corners[i];
+    for (unsigned i = 0; i < ARRAY_SIZE(p900_jog); i++) {
+        if (p900_jog[i].key == key) {
+            return &p900_jog[i];
         }
     }
     return NULL;
