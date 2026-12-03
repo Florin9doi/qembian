@@ -57,7 +57,9 @@ class Board(unittest.TestCase):
         b = (HW / 'nokia9500.c').read_text()
         for phone, variant in (('6630', 'RM1_CAM_6630'), ('6680', 'RM1_CAM_6630'), ('n90', 'RM1_CAM_N90')):
             m = re.search(r'rm1_phone_%s = \{([^}]*)\}' % phone, b)
-            self.assertTrue(m and m.group(1).strip().endswith(variant), 'the %s has camera %s' % (phone, variant))
+            self.assertTrue(m, phone)
+            fields = [f.strip() for f in m.group(1).split(',')]
+            self.assertEqual(fields[7], variant, 'the %s has camera %s' % (phone, variant))
         self.assertIn('if (ph->camera) {', b)
 
     def test_gpio_direction_hook(self):

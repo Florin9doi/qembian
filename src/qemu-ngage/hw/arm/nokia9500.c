@@ -1390,6 +1390,7 @@ typedef struct Rm1Phone {
     unsigned lcd_w, lcd_h;                  /* the main display (0: the 6630's 176x208) */
     bool lcd_ctrl;                          /* behind a display controller (nokia6630_lcd.h "Controller mode") */
     int camera;                             /* campdd.pdd's camera (nokia6630_cam.c): RM1_CAM_NONE / _6630 / _N90 */
+    int keys;                               /* ekeyp.dll's key list (nokia6630_keys.h): RM1_KEYS_6630 / _N70 / _N90 */
 } Rm1Phone;
 static const Rm1Phone *rm1_phone;
 
@@ -1512,6 +1513,26 @@ static void rm1_patches_6630(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm1-drmhelper", 0x50abd420, 0x1c0444a5, 0x46c04770);
 }
 
+/*
+ * The 6680/N70/N72 lens cover: ekeyp.dll's "Detector" on Gpio4_Bit5 (module 3 line 5, both edges) sends a key
+ * down+up of scan code 0xE8 when the line reads high and 0xE7 when low, once at start and on every change
+ * (N70 0x50086AE8, 0x500869E4; the 6680's the same at 0x50081B6C) [V Ghidra]. Low = open, high = closed
+ * [V run]; the line starts low, so the phone boots with the cover open. Machine property slide-closed
+ * (qom-set /machine slide-closed true|false), the 7650 slide's name.
+ */
+static bool rm1_lens_closed;
+
+static bool rm1_get_lens(Object *obj, Error **errp)
+{
+    return rm1_lens_closed;
+}
+
+static void rm1_set_lens(Object *obj, bool value, Error **errp)
+{
+    rm1_lens_closed = value;
+    rm1_gpio_set_input(3, 5, value);
+}
+
 static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *sys = get_system_memory();
@@ -1543,7 +1564,10 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     }
     rm1_wdt_init(sys);
     rm1_ssi_init(sys, mpu, ra2_isi);
-    rm1_keys_init(mpu, ph->omap1710);
+    rm1_keys_init(mpu, ph->keys);
+    if (ph->keys == RM1_KEYS_N70 || !strcmp(ph->name, "nokia6680")) {
+        object_property_add_bool(OBJECT(machine), "slide-closed", rm1_get_lens, rm1_set_lens);
+    }
     if (ph->omap1710) {
         rm1_omap1710_ids(sys);
         rm1_spi_init(sys, mpu);
@@ -1672,12 +1696,12 @@ static void rm1_patches_n72(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm180-drmhelper", 0x50819bb4, 0x1c0444a5, 0x46c04770);
 }
 
-static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630 };
-static const Rm1Phone rm1_phone_6680 = { "nokia6680", "eka1/rm36/core", rm1_patches_6680, false, 0, 0, false, RM1_CAM_6630 };
-static const Rm1Phone rm1_phone_n70 = { "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70 };
-static const Rm1Phone rm1_phone_n72 = { "nokian72", "eka1/rm180/core", rm1_patches_n72, true, 0, 0, false, RM1_CAM_N70 };
+static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630 };
+static const Rm1Phone rm1_phone_6680 = { "nokia6680", "eka1/rm36/core", rm1_patches_6680, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630 };
+static const Rm1Phone rm1_phone_n70 = { "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70, RM1_KEYS_N70 };
+static const Rm1Phone rm1_phone_n72 = { "nokian72", "eka1/rm180/core", rm1_patches_n72, true, 0, 0, false, RM1_CAM_N70, RM1_KEYS_N70 };
 /* H-rm42-display: the N90's 352x416 main display behind a controller on SoSSI (genericlcd_lcd.ldd) */
-static const Rm1Phone rm1_phone_n90 = { "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90 };
+static const Rm1Phone rm1_phone_n90 = { "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90, RM1_KEYS_N90 };
 
 static void nokia6630_init(MachineState *machine)
 {

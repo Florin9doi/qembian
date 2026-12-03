@@ -43,11 +43,11 @@ class Machine(unittest.TestCase):
         s = BOARD.read_text()
         self.assertIn('MACHINE_TYPE_NAME("nokian70")', s)
         self.assertIn('type_register_static(&nokian70_type);', s)
-        self.assertRegex(s, r'rm1_phone_n70 = \{ "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70 \}')
+        self.assertRegex(s, r'rm1_phone_n70 = \{ "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70, RM1_KEYS_N70 \}')
 
     def test_6630_unchanged_phone(self):
         self.assertRegex(BOARD.read_text(),
-                         r'rm1_phone_6630 = \{ "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630 \}')
+                         r'rm1_phone_6630 = \{ "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630 \}')
 
     def test_tools_know_the_model(self):
         run = (REPO / 'eka1/tools/ngage_run.py').read_text()
@@ -206,13 +206,13 @@ class Rm84Keypad(unittest.TestCase):
     board picks the N70 list (the 6630's table has no keys at row 4/5 column 2)."""
 
     def entries(self):
-        t = (REPO / 'src/qemu-ngage/hw/arm/nokia6630_keys.h').read_text().split('#define RM84_KEYS', 1)[1]
+        t = (REPO / 'src/qemu-ngage/hw/arm/nokia6630_keys.h').read_text().split('#define RM84_KEYS', 1)[1].split('\n}\n', 1)[0]
         return [(k, int(r), int(c), int(sc, 16)) for k, r, c, sc in
                 re.findall(r'\{ Q\((\w+)\), (\d+), (\d+), (0x[0-9a-f]+) \}', t)]
 
     def test_wired(self):
-        self.assertIn('rm1_keys = n70 ? rm1_keys_n70 : rm1_keys_6630;', SOC.read_text())
-        self.assertIn('rm1_keys_init(mpu, ph->omap1710);', func(BOARD, 'static void rm1_board_init('))
+        self.assertIn('[RM1_KEYS_N70]  = { rm1_keys_n70, ARRAY_SIZE(rm1_keys_n70) },', SOC.read_text())
+        self.assertIn('rm1_keys_init(mpu, ph->keys);', func(BOARD, 'static void rm1_board_init('))
 
     def test_menu_and_extras(self):
         e = self.entries()

@@ -135,6 +135,7 @@ typedef struct {
     NgageCamKind camera;            /* the camera (ngage_cam.c) and its driver family; NGAGE_CAM_NONE = not modelled */
     bool slide;                     /* the 7650's keypad slide (the camera lens is behind it) */
     bool irda;                      /* the SIR UART behind euart1.pdd ("SIR.PDD", ngage_sir.c) on the 2nd -serial */
+    NgageKpdLayout keypad;          /* ekeyb's matrix and ports (ngage_keys.c) */
 } NgageModel;
 
 static const NgageModel *ngm;
@@ -2487,6 +2488,7 @@ static const uint32_t ngage_rh29_nos_exports[][2] = {
 
 static const NgageModel ngage_rh29 = {
     .name = "ngageqd",
+    .keypad = NGAGE_KPD_NGAGE,
     .nchips = 2,
     .rom_map = { { 0, 0x00f00000, 0 }, { 0x00f00000, 0x01100000, 1 } },
     .nrom_map = 2,
@@ -2516,6 +2518,7 @@ static const uint32_t ngage_nem4_nos_exports[][2] = {
 
 static const NgageModel ngage_nem4 = {
     .name = "ngage",
+    .keypad = NGAGE_KPD_NEM4,
     .nchips = 3,
     .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006c0000, 2 } },
     .nrom_map = 3,
@@ -2551,6 +2554,7 @@ static const uint32_t ngage_nhl2_nos_exports[][2] = {
 
 static const NgageModel ngage_nhl2 = {
     .name = "nokia7650",
+    .keypad = NGAGE_KPD_NHL2,   /* the 6600's ekeyb (94% same code, same key lists) + the voice key [V] */
     .nchips = 2,                        /* [I] as N-Gage; chip 1 erased */
     .rom_map = { { 0, 0x00f00000, 0 } },
     .nrom_map = 1,
@@ -2603,6 +2607,7 @@ static const uint32_t ngage_nhl8_nos_exports[][2] = {
 
 static const NgageModel ngage_nhl8 = {
     .name = "nokia3650",
+    .keypad = NGAGE_KPD_NHL10,
     .nchips = 3,
     .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006e0000, 2 } },
     .nrom_map = 3,
@@ -2625,6 +2630,7 @@ static const uint32_t ngage_nhl8x_nos_exports[][2] = {
 
 static const NgageModel ngage_nhl8x = {
     .name = "nokia3660",
+    .keypad = NGAGE_KPD_NHL8X,
     .nchips = 3,
     .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006d0000, 2 } },
     .nrom_map = 3,
@@ -2657,6 +2663,7 @@ static const uint32_t ngage_nhl10_nos_exports[][2] = {
 
 static const NgageModel ngage_nhl10 = {
     .name = "nokia6600",
+    .keypad = NGAGE_KPD_NHL10,
     .uem_rtc = true,
     .camera = NGAGE_CAM_NHL2,           /* campdd.pdd: the 7650's hardware, sensor at 0x3C (docs/.../camera.md) */
     .irda = true,                       /* euart1.pdd is SIR.PDD, COMM::1 of irda.esk (docs/research/6600-irda.md) */
@@ -2699,6 +2706,7 @@ static const uint32_t ngage_rm51_nos_exports[][2] = {
 
 static const NgageModel ngage_rm51 = {
     .name = "nokia3230",
+    .keypad = NGAGE_KPD_RM51,
     .uem_rtc = true,
     .camera = NGAGE_CAM_RM51,           /* campdd: a camera module behind a command port (I2C 0x30) */
     .nchips = 3,
@@ -2739,6 +2747,7 @@ static const uint32_t ngage_rh51_nos_exports[][2] = {
 
 static const NgageModel ngage_rh51 = {
     .name = "nokia7610",
+    .keypad = NGAGE_KPD_RH51,
     .uem_rtc = true,
     .camera = NGAGE_CAM_CAMX,           /* camxpdd: sensor 0x3C, 44-byte frame header, JPEG stills [V] */
     .nchips = 3,
@@ -2774,6 +2783,7 @@ static const uint32_t ngage_rm25_nos_exports[][2] = {
 
 static const NgageModel ngage_rm25 = {
     .name = "nokia6260",
+    .keypad = NGAGE_KPD_RM25,
     .uem_rtc = true,
     .camera = NGAGE_CAM_RM25,           /* campdd.pdd: the 6600's driver (128 sensor registers), same hardware;
                                            viewfinder 176x144 and stills in YUV, shown turned 90 degrees [V run] */
@@ -2950,13 +2960,7 @@ static void ngage_init(MachineState *machine)
             t->t[i].irq = in[i];                                         /* IrqTimer<i> */
         }
         ngage_fiq_group_irq = in[26];                       /* the CTSI FIQ group (H-nos-fbus-tx) */
-        ngage_keys_init(sys, in[25], ngm == &ngage_rm51 ? NGAGE_KPD_RM51
-            : ngm == &ngage_nem4 ? NGAGE_KPD_NEM4
-            : ngm == &ngage_rm25 ? NGAGE_KPD_RM25
-            : (ngm == &ngage_rh51 || ngm == &ngage_rh67) ? NGAGE_KPD_RH51
-            : (ngm == &ngage_nhl10 || ngm == &ngage_nhl2 || ngm == &ngage_nhl8) ? NGAGE_KPD_NHL10
-            : (ngm == &ngage_nhl8x) ? NGAGE_KPD_NHL8X
-            : NGAGE_KPD_NGAGE);  /* 7650: the 6600's ekeyb (94% same code, same key lists) [V] */ /* keypad, IrqCTSI_IRQ (Q53) */
+        ngage_keys_init(sys, in[25], ngm->keypad);                 /* keypad, IrqCTSI_IRQ (Q53) */
         ngage_lprf_setup();                                 /* Bluetooth, CBus dev 5, CTSI 2 */
         ngage_mmc_init(sys, in, ngage_mmc_file);            /* MMC 21-24, DMA channels 6.. [I] */
         if (ngm->camera != NGAGE_CAM_NONE) {

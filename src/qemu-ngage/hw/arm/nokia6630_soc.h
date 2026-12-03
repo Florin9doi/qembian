@@ -40,7 +40,9 @@ void rm1_cam_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, int variant);
 /* modem link: SSI (0x30000000) + the modem's end of xbus.ldd's protocol; ISI = reply table or NULL */
 void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *isi);
 
-/* keypad: host keys to the MPUIO matrix ekeyp.dll scans; N70 = the Nokia N70's key list (two more keys) */
-void rm1_keys_init(struct omap_mpu_state_s *mpu, bool n70);
+/* keypad: host keys to the MPUIO matrix ekeyp.dll scans (nokia6630_keys.h): the 6630's, the N70's (two more keys),
+   the N90's (6 columns) */
+enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90 };
+void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
 
 #endif

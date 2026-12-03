@@ -138,7 +138,7 @@ class Nem4Values(unittest.TestCase):
         self.assertIn('.screen_chunk_ptr = 0x800066ec', self.m)
 
 
-SCAN = {'left soft': 0xa4, 'menu': 0xb4, 'clear': 0x01, '0xB6': 0xb6, 'right soft': 0xa5, '*': 0x2a, '#': 0x7f,
+SCAN = {'left soft': 0xa4, 'menu': 0xb4, 'clear': 0x01, 'radio': 0xb6, 'right soft': 0xa5, '*': 0x2a, '#': 0x7f,
         'edit': 0x12, 'call': 0xc4, 'end': 0xc5, **{str(d): 0x30 + d for d in range(10)}}
 
 
@@ -150,13 +150,17 @@ def nem4_keys():
 class Nem4Keypad(unittest.TestCase):
     def test_board_uses_nem4_layout(self):
         """-M ngage reads the joystick port (0x0C15020A); unmapped it read 0 = every line held: the 6600's plumbing"""
-        t = (HW / 'ngage.c').read_text()
-        self.assertIn('ngm == &ngage_nem4 ? NGAGE_KPD_NEM4', t)
+        self.assertIn('.keypad = NGAGE_KPD_NEM4,', model('ngage_nem4'))
         k = (HW / 'ngage_keys.c').read_text()
-        # the whole kpd.nhl10 assignment (it may span lines and name other layouts): NEM-4 is in it
-        m = re.search(r'kpd\.nhl10\s*=([^;]*);', k)
+        # the layout's entry maps the 6600's GPIO / joystick ports and its line 5 is on GPIO
+        m = re.search(r'\[NGAGE_KPD_NEM4\]\s*=\s*\{([^}]*)\}', k)
         self.assertIsNotNone(m)
-        self.assertIn('layout == NGAGE_KPD_NEM4', re.sub(r'/\*.*?\*/', '', m.group(1), flags=re.S))
+        self.assertIn('.gpio2 = true', m.group(1))
+        self.assertIn('.line5_on_gpio = true', m.group(1))
+
+    def test_music_key_on_switch_port(self):
+        """0xB5 is a line of 0x0C15020C (bit 12, row -4), outside the matrix; the matrix still has 20 keys"""
+        self.assertIn(('music', -4, 12), nem4_keys())
 
     @unittest.skipUnless((NEM4 / 'ROM.bin').exists(), 'NEM-4 ROM not extracted in eka1/nem4')
     def test_matrix_positions_from_ekeyb(self):

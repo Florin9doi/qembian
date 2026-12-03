@@ -73,6 +73,20 @@ static const NgageKey nhl10_keys[] = {
     { KEY_F12, "power", -1, -1 },
 };
 
+/* Nokia 7650: the 6600's table + the voice key 0xAA at (1, 1) (ekeyb 0x24C8: A4 B4 A5 AA [V]) */
+static const NgageKey nhl2_keys[] = {
+    { KEY_F1, "left soft", 0, 0 },   { KEY_F5, "menu", 0, 1 },
+    { KEY_F2, "right soft", 1, 0 },  { KEY_F6, "voice", 1, 1 },
+    { KEY_LEFTSHIFT, "edit", 2, 2 }, { KEY_KPASTERISK, "*", 2, 3 }, { KEY_F10, "#", 2, 4 },
+    { KEY_BACKSPACE, "clear", 2, 5 },
+    { KEY_1, "1", 3, 2 }, { KEY_2, "2", 3, 3 }, { KEY_3, "3", 3, 4 }, { KEY_0, "0", 3, 5 },
+    { KEY_4, "4", 4, 2 }, { KEY_5, "5", 4, 3 }, { KEY_6, "6", 4, 4 }, { KEY_F3, "call", 4, 5 },
+    { KEY_7, "7", 5, 2 }, { KEY_8, "8", 5, 3 }, { KEY_9, "9", 5, 4 }, { KEY_F4, "end", 5, 5 },
+    { KEY_LEFT, "left", -2, 13 },    { KEY_UP, "up", -2, 1 },   { KEY_RIGHT, "right", -2, 2 },
+    { KEY_DOWN, "down", -2, 10 },    { KEY_ENTER, "select", -2, 11 },
+    { KEY_F12, "power", -1, -1 },
+};
+
 /*
  * Nokia 3660 (NHL-8X V 05.08): the 6600's ports, scan and joystick, but ekeyb picks its second key grid
  * (ekeyb 0x2360 + 0x90 * index, index from a virtual call at init; 6x6 entries of {scan code, key id}, row * 6 + line):
@@ -103,10 +117,13 @@ static const NgageKey nhl8x_keys[] = {
  *     row 2: .     .     rsk   *     #   edit    row 5: .  .  7     8  9  end
  * Left / up / right also have scan codes in its list; down and select are taken to be the 6600's joystick lines [I].
  * 0xB6 (EStdKeyApplication2 [I]) is a key the QD does not have; its place on the phone is not known.
+ * 0xB5 (list entry 21) is 0x0C15020C bit 12, active low (ekeyb 0x5041AB44; its interrupt enable is 0x40 at
+ * 0x0C150014/16, beside the joystick's: CTSI status 2 bit 6 [I]) [V static]. 0xB5 and 0xB6 are the radio and music
+ * keys, which is which [I]. Row -4 = a line of 0x0C15020C (idle high).
  */
 static const NgageKey nem4_keys[] = {
     { KEY_F1, "left soft", 0, 0 },   { KEY_F5, "menu", 0, 1 },
-    { KEY_BACKSPACE, "clear", 1, 0 }, { KEY_F6, "0xB6", 1, 1 },
+    { KEY_BACKSPACE, "clear", 1, 0 }, { KEY_F6, "radio", 1, 1 },
     { KEY_F2, "right soft", 2, 2 },  { KEY_KPASTERISK, "*", 2, 3 }, { KEY_F10, "#", 2, 4 },
     { KEY_LEFTSHIFT, "edit", 2, 5 },
     { KEY_1, "1", 3, 2 }, { KEY_2, "2", 3, 3 }, { KEY_3, "3", 3, 4 }, { KEY_0, "0", 3, 5 },
@@ -114,6 +131,7 @@ static const NgageKey nem4_keys[] = {
     { KEY_7, "7", 5, 2 }, { KEY_8, "8", 5, 3 }, { KEY_9, "9", 5, 4 }, { KEY_F4, "end", 5, 5 },
     { KEY_LEFT, "left", -2, 13 },    { KEY_UP, "up", -2, 1 },   { KEY_RIGHT, "right", -2, 2 },
     { KEY_DOWN, "down", -2, 10 },    { KEY_ENTER, "select", -2, 11 },
+    { KEY_F7, "music", -4, 12 },
     { KEY_F12, "power", -1, -1 },
 };
 
@@ -131,7 +149,7 @@ static const NgageKey rm51_keys[] = {
     { KEY_ENTER, "select", 1, 4 },
     { KEY_F1, "left soft", 2, 0 },   { KEY_1, "1", 2, 2 }, { KEY_6, "6", 2, 3 }, { KEY_8, "8", 2, 4 },
     { KEY_F3, "call", 3, 0 },        { KEY_5, "5", 3, 2 }, { KEY_7, "7", 3, 3 }, { KEY_F10, "#", 3, 4 },
-    { KEY_F6, "side 0xAC", 4, 1 },   { KEY_9, "9", 4, 2 }, { KEY_0, "0", 4, 3 }, { KEY_3, "3", 4, 4 },
+    { KEY_F6, "voice", 4, 1 },       { KEY_9, "9", 4, 2 }, { KEY_0, "0", 4, 3 }, { KEY_3, "3", 4, 4 },
     { KEY_KPASTERISK, "*", 5, 2 },   { KEY_2, "2", 5, 3 }, { KEY_4, "4", 5, 4 },
     { KEY_F12, "power", -1, -1 },
 };
@@ -199,9 +217,9 @@ typedef struct {
     MemoryRegion mr, ctsi_mr, gpio_mr, joy_mr;
     const NgageKey *keys;
     unsigned nkeys;
-    bool nhl8x;
-    bool nhl10;
-    bool rm51;                      /* 3230: GPIO port (line 5, switch bit 20), no joystick port */
+    bool line5_on_gpio;             /* sense line 5 is a GPIO bit (0x0C120C04), not a keypad-port line: the 6600's
+                                       two sub-matrices (also 3660, 7650, N-Gage, 7610, 6260) */
+    bool switch_line20;             /* 3230: GPIO bit 20 is a switch line (0xAB/0xAD), idle = not asserted */
     bool rh51;                      /* 7610/6670: line 5 on GPIO bit 18, joystick on GPIO bits 3-7 (6260: also) */
     uint32_t gpio_line5;            /* rh51: GPIO bit of sense line 5 (7610: 18, 6260: 19) */
     uint32_t gpio_idle;             /* rh51: GPIO bits that idle high */
@@ -210,6 +228,7 @@ typedef struct {
     int swivel;                     /* 6260: ekeyb's position 0-5 */
     uint16_t joy;                   /* pressed joystick lines (bits of 0x0C15020A) */
     uint16_t joy_ier;               /* joystick interrupt enables (CTSI status-2 bits) */
+    uint16_t sw_lines, sw_pressed;  /* NEM-4: key lines of 0x0C15020C (row -4; idle high) and the pressed ones */
     uint16_t joy_regs[16];
     uint32_t gpio_regs[8];
     qemu_irq irq;
@@ -232,7 +251,7 @@ static uint8_t kpd_rows(NgageKpd *k)            /* rows pulled by a pressed key 
 
     for (int r = 0; r < 6; r++) {
         /* 6600 / 3660: sense line 5 (GPIO bit 19) counts as always driven [I] */
-        if (k->pressed[r] & (k->xc | ((k->nhl10 || k->nhl8x) ? 0x20 : 0))) {
+        if (k->pressed[r] & (k->xc | (k->line5_on_gpio ? 0x20 : 0))) {
             v |= 1 << r;
         }
     }
@@ -460,7 +479,7 @@ static uint64_t gpio_read(void *opaque, hwaddr a, unsigned size)
         }
     } else if ((a & ~3) == 0x04) {
         v |= 1u << 19;
-        if (k->rm51) {
+        if (k->switch_line20) {
             v |= 1u << 20;              /* 3230 switch line (0xAB/0xAD): not asserted [I] */
         }
         if (kpd_cols(k) & 0x20) {
@@ -517,6 +536,7 @@ static uint64_t joy_read(void *opaque, hwaddr a, unsigned size)
     }
     if (a == 0x0c) {
         uint16_t v = k->joy_regs[6] | 0x0200;   /* switch not asserted [I] */
+        v = (v | k->sw_lines) & ~k->sw_pressed;
         if (k->has_slide && !k->slide_closed) {
             v &= ~0x0200;                       /* 7650: slide open = line low (H-nhl2-slide) */
         }
@@ -638,6 +658,16 @@ static void ngage_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *
             kpd_update(&kpd);
             return;
         }
+        if (key->row == -4) {                   /* NEM-4: a key line of 0x0C15020C */
+            if (evt->key.down) {
+                kpd.sw_pressed |= 1u << key->col;
+            } else {
+                kpd.sw_pressed &= ~(1u << key->col);
+            }
+            kpd.ctsi2 |= 0x40;
+            kpd_update(&kpd);
+            return;
+        }
         if (key->row < 0) {
             return;                             /* power: UEM, not modelled */
         }
@@ -657,47 +687,52 @@ static const QemuInputHandler ngage_key_handler = {
     .event = ngage_key_event,
 };
 
+/* each layout's key table and features */
+#define KEYS(t) .keys = t, .n = ARRAY_SIZE(t)
+static const struct {
+    const NgageKey *keys;
+    unsigned n;
+    bool gpio2;                     /* maps the GPIO ports 0x0C120C00 and 0x0C150200 */
+    bool line5_on_gpio;             /* sense line 5 is a GPIO bit: the 6600's two sub-matrices */
+    bool switch_line20;             /* GPIO bit 20 is a switch line (the 3230) */
+} layout_keys[] = {
+    [NGAGE_KPD_NGAGE] = { KEYS(ngage_keys) },
+    [NGAGE_KPD_NHL8X] = { KEYS(nhl8x_keys), .gpio2 = true, .line5_on_gpio = true },
+    [NGAGE_KPD_NHL10] = { KEYS(nhl10_keys), .gpio2 = true, .line5_on_gpio = true },
+    [NGAGE_KPD_RM51]  = { KEYS(rm51_keys),  .gpio2 = true, .switch_line20 = true },
+    [NGAGE_KPD_NEM4]  = { KEYS(nem4_keys),  .gpio2 = true, .line5_on_gpio = true },    /* NEM-4: the 6600's ports */
+    [NGAGE_KPD_RH51]  = { KEYS(rh51_keys),  .gpio2 = true, .line5_on_gpio = true },    /* 7610: the 6600's matrix */
+    [NGAGE_KPD_RM25]  = { KEYS(rm25_keys),  .gpio2 = true, .line5_on_gpio = true },
+    [NGAGE_KPD_NHL2]  = { KEYS(nhl2_keys),  .gpio2 = true, .line5_on_gpio = true },
+};
+#undef KEYS
+
 void ngage_keys_init(MemoryRegion *sys, qemu_irq irq, NgageKpdLayout layout)
 {
     QemuInputHandlerState *s;
 
     kpd.irq = irq;
-    kpd.nhl8x = layout == NGAGE_KPD_NHL8X;
     kpd.rh51 = layout == NGAGE_KPD_RH51 || layout == NGAGE_KPD_RM25;    /* 6260: the 7610's ports */
     kpd.gpio_line5 = layout == NGAGE_KPD_RM25 ? 1u << 19 : 1u << 18;
     kpd.gpio_idle = (1u << 19) | (1u << 18) | 0xf8
                     | (layout == NGAGE_KPD_RM25 ? 0x7c00000 : 0);        /* 6260: bits 22-26 not asserted [I] */
     kpd.swivel = 1;                 /* 6260: all switch lines high */
     kpd.gpio_swivel = 0;
-    kpd.nhl10 = layout == NGAGE_KPD_NHL10 || layout == NGAGE_KPD_NEM4      /* NEM-4: the 6600's ports */
-                || kpd.rh51;                                                /* 7610: the 6600's matrix */
-    kpd.rm51 = layout == NGAGE_KPD_RM51;
-    kpd.keys = layout == NGAGE_KPD_RM25 ? rm25_keys
-             : kpd.rh51 ? rh51_keys
-             : layout == NGAGE_KPD_NEM4 ? nem4_keys
-             : kpd.nhl8x ? nhl8x_keys
-             : kpd.nhl10 ? nhl10_keys
-             : kpd.rm51  ? rm51_keys
-             : ngage_keys;
-    kpd.nkeys = layout == NGAGE_KPD_RM25 ? ARRAY_SIZE(rm25_keys)
-              : kpd.rh51 ? ARRAY_SIZE(rh51_keys)
-              : layout == NGAGE_KPD_NEM4 ? ARRAY_SIZE(nem4_keys)
-              : kpd.nhl8x ? ARRAY_SIZE(nhl8x_keys)
-              : kpd.nhl10 ? ARRAY_SIZE(nhl10_keys)
-              : kpd.rm51  ? ARRAY_SIZE(rm51_keys)
-              : ARRAY_SIZE(ngage_keys);
-    if (kpd.rm51) {
-        memory_region_init_io(&kpd.gpio_mr, NULL, &gpio_ops, &kpd, "rm51.gpio", 0x20);
-        memory_region_add_subregion(sys, 0x0c120c00, &kpd.gpio_mr);
-        /* the camera module's I2C pins (bits 7/8 of +0C / +10, as the 7650's; campdd 0x5040880c) [V]; the 3230's
-           keys are not on this port */
-        memory_region_init_io(&kpd.joy_mr, NULL, &joy_ops, &kpd, "rm51.gpio2", 0x20);
-        memory_region_add_subregion(sys, 0x0c150200, &kpd.joy_mr);
+    kpd.line5_on_gpio = layout_keys[layout].line5_on_gpio;
+    kpd.switch_line20 = layout_keys[layout].switch_line20;
+    kpd.keys = layout_keys[layout].keys;
+    kpd.nkeys = layout_keys[layout].n;
+    for (unsigned i = 0; i < kpd.nkeys; i++) {
+        if (kpd.keys[i].row == -4) {
+            kpd.sw_lines |= 1u << kpd.keys[i].col;
+        }
     }
-    if (kpd.nhl8x || kpd.nhl10) {
-        memory_region_init_io(&kpd.gpio_mr, NULL, &gpio_ops, &kpd, "nhl10.gpio", 0x20);
+    if (layout_keys[layout].gpio2) {
+        memory_region_init_io(&kpd.gpio_mr, NULL, &gpio_ops, &kpd, "ngage.gpio", 0x20);
         memory_region_add_subregion(sys, 0x0c120c00, &kpd.gpio_mr);
-        memory_region_init_io(&kpd.joy_mr, NULL, &joy_ops, &kpd, "nhl10.joystick", 0x20);
+        /* the 6600's joystick; the 3230: the camera module's I2C pins (bits 7/8 of +0C / +10, as the 7650's;
+           campdd 0x5040880c) [V], its keys are not on this port */
+        memory_region_init_io(&kpd.joy_mr, NULL, &joy_ops, &kpd, "ngage.gpio2", 0x20);
         memory_region_add_subregion(sys, 0x0c150200, &kpd.joy_mr);
     }
     memory_region_init_io(&kpd.mr, NULL, &kpd_ops, &kpd, "ngage.keypad", 0x20);

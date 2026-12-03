@@ -61,12 +61,12 @@ Qt = QtCore.Qt
 # Nokia 6260: ekeyb's swivel/fold positions (machine property swivel; scan codes 0xB6, B7, B8, BB, BA, B9) and what
 # the phone does in each [V run]; the physical position behind 2-5 is [I]
 SWIVEL_6260 = [
-    (1, 'Open (1)'),
-    (0, 'Closed: lights off (0)'),
+    (1, 'Work mode (1)'),
+    (0, 'Closed mode (0)'),
     (2, 'Position 2: no visible effect'),
-    (3, 'Camera, view turned left (3)'),
-    (4, 'Camera, view turned right (4)'),
-    (5, 'Camera, turned right, small viewfinder (5)'),
+    (3, 'Imaging mode: Self-portret (3)'),
+    (4, 'Imaging mode: Normal (4)'),
+    (5, 'Browse mode (5)'),
 ]
 
 # (label, QEMU qcode) rows: the N-Gage QD's keys; the board maps each qcode (ngage.c NGAGE_KEYS)
@@ -149,19 +149,35 @@ RM12_BUTTONS = [[('Menu', 'f1'), ('Desk', 'f2'), ('Call', 'f3'), ('End', 'f4'), 
                 [('◀', 'left'), ('▲', 'up'), ('Select', 'ret'), ('▼', 'down'), ('▶', 'right')],
                 [('Voice', 'f5'), ('Zoom', 'f6'), ('Switch', 'f7')]]
 
+N7650_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6'}
+N7650_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Voice', 'f6')]]
+NGAGE_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7'}
+NGAGE_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Music', 'f7'), ('Radio', 'f6')]]
+N6260_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7', Qt.Key.Key_F8: 'f8'}
+N6260_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Voice/Cam', 'f6'), ('Vol Up', 'f7'), ('Vol Down', 'f8')]]
+
+# Common for 6630/N70/N72/N90
+BB5_KEYS = dict(HOST_KEYS)
+BB5_KEYS.update({Qt.Key.Key_NumberSign: 'f8', Qt.Key.Key_Escape: 'esc', Qt.Key.Key_F6: 'f6'})
+BB5_BUTTONS = [row[:] for row in KEY_ROWS]
+BB5_BUTTONS[3] = [('C', 'backspace'), ('▼', 'down'), ('Edit', 'f6')]
+BB5_BUTTONS[7] = [('*', 'kp_multiply'), ('0', '0'), ('#', 'f8')]
 
 # Nokia 6630 (nokia6630_keys.h maps the qcodes to ekeyp's MPUIO matrix): as the N-Gage's rows, # = f8
-RM1_KEYS = dict(HOST_KEYS)
-RM1_KEYS.update({Qt.Key.Key_NumberSign: 'f8', Qt.Key.Key_Escape: 'esc', Qt.Key.Key_F6: 'f6', Qt.Key.Key_F9: 'f9'})
-RM1_BUTTONS = [row[:] for row in KEY_ROWS]
-RM1_BUTTONS[3] = [('C', 'backspace'), ('▼', 'down'), ('Edit', 'f6')]
-RM1_BUTTONS[7] = [('*', 'kp_multiply'), ('0', '0'), ('#', 'f8')]
+RM1_KEYS = {**BB5_KEYS, Qt.Key.Key_F9: 'f9'}
+RM1_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Voice', 'f9')]]
 
-# Nokia N70 (nokia6630_keys.h RM84_KEYS): the 6630's keys + F10 (0xE3) and F11 (0xBA), two keys the N70's
-# matrix adds [V ekeyp table; which physical keys: I]
-RM84_KEYS = dict(RM1_KEYS)
-RM84_KEYS.update({Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'})
-RM84_BUTTONS = [row[:] for row in RM1_BUTTONS] + [[('Camera', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
+# Nokia N70 (nokia6630_keys.h RM84_KEYS)
+RM84_KEYS = {**BB5_KEYS, Qt.Key.Key_F10: 'f10'}
+RM84_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Camera', 'f10')]]
+
+# Nokia N90 (nokia6630_keys.h RM42_KEYS)
+RM42_KEYS = {**BB5_KEYS, Qt.Key.Key_F9: 'f9', Qt.Key.Key_F10: 'f10',
+             Qt.Key.Key_I: 'i', Qt.Key.Key_J: 'j', Qt.Key.Key_K: 'k', Qt.Key.Key_L: 'l', Qt.Key.Key_M: 'm'}
+RM42_BUTTONS = [row[:] for row in BB5_BUTTONS] + [
+    [('Voice/Cam', 'f9'), ('Side ▲', 'i')],
+    [('Side ◀', 'j'), ('Side press', 'k'), ('Side ▶', 'l')],
+    [('Voice/Cam', 'f10'), ('Side ▼', 'm')]]
 
 # Nokia 9210 (nokia9210_keys.h RAE3_KEYS maps the qcodes to EKeyb's matrix): the QWERTY as typed, F1-F4 the
 # command buttons beside the screen (F1 = the top one, OK), F9 Menu, F10 Help, F5-F8 / F11 / F12 / Insert /
@@ -186,26 +202,32 @@ class Phone(QtWidgets.QWidget):
         if model in ('p910i', 'p900', 'p800'):
             self.views = [('screen', {}, (208, 320), scale)]
             self.host_keys = P910_KEYS
-        elif model == 'nokia7710':
-            self.views = [('screen', {}, (640, 320), max(1, scale // 2 + scale % 2))]
-            self.host_keys = RM12_KEYS
+        elif model in ('nokia9210', 'nokia9210i'):
+            self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
+            self.host_keys = RAE3_HOST
         elif model in COMMUNICATORS:
             self.views = [('cover', {'device': 'cover'}, (128, 128), scale),
                           ('inner', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = QWERTY
-        elif model in ('nokia6630', 'nokia6680'):       # the 6680: the 6630's keys [I]
+        elif model == 'nokia7710':
+            self.views = [('screen', {}, (640, 320), max(1, scale // 2 + scale % 2))]
+            self.host_keys = RM12_KEYS
+        elif model == 'nokia7650':
+            self.views = [('screen', {}, (176, 208), scale)]
+            self.host_keys = N7650_KEYS
+        elif model == 'ngage':
+            self.views = [('screen', {}, (176, 208), scale)]
+            self.host_keys = NGAGE_KEYS
+        elif model in ('nokia6630', 'nokia6680'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
-        elif model in ('nokia9210', 'nokia9210i'):
-            self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
-            self.host_keys = RAE3_HOST
         elif model in ('nokian70', 'nokian72'):        # the N72: the N70's ekeyp.dll (same code) [V]
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM84_KEYS
-        elif model == 'nokian90':                       # 130x130 cover + 352x416 main display; the N70's keys for now [I]
+        elif model == 'nokian90':                       # 130x130 cover + 352x416 main display; its own key list
             self.views = [('cover', {'device': 'cover'}, (130, 130), scale),
                           ('screen', {}, (352, 416), max(1, scale // 2 + scale % 2))]
-            self.host_keys = RM84_KEYS
+            self.host_keys = RM42_KEYS
         else:
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = HOST_KEYS
@@ -238,8 +260,10 @@ class Phone(QtWidgets.QWidget):
         rows = {'nokia9210': RAE3_BUTTONS, 'nokia9210i': RAE3_BUTTONS,
                 'nokia9300': RA2_BUTTONS, 'nokia9300i': RA2_BUTTONS, 'nokia9500': RA2_BUTTONS,
                 'p800': P910_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
+                'nokia7650': N7650_BUTTONS, 'ngage': NGAGE_BUTTONS,
+                'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
-                'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM84_BUTTONS,
+                'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
                 }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):
@@ -249,7 +273,7 @@ class Phone(QtWidgets.QWidget):
                 b.released.connect(lambda code=code: self.key(code, False))
                 grid.addWidget(b, r, c)
         lay.addLayout(grid)
-        if model == 'nokia7650': # the slide below the keys, as the N70's extra row
+        if model in ('nokia7650', 'nokia6680', 'nokian70', 'nokian72'):  # 7650 keypad slide, others lens cover
             self.slide = QtWidgets.QPushButton('Close slide')
             self.slide.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.slide.clicked.connect(self.toggle_slide)
@@ -296,7 +320,7 @@ class Phone(QtWidgets.QWidget):
             self.status.setText('key: %s' % e)
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_F7 and hasattr(self, 'slide') and not e.isAutoRepeat():
+        if e.key() == Qt.Key.Key_F7 and self.model == 'nokia7650' and not e.isAutoRepeat():
             self.toggle_slide()                     # 7650: F7 = the slide (keeps the button's label right)
             return
         code = self.host_keys.get(e.key())
@@ -377,7 +401,7 @@ class Phone(QtWidgets.QWidget):
             self.status.setText('camera-angle: %s' % err)
 
     def toggle_slide(self):
-        """The 7650's keypad slide: the switch line ekeyb reads (ngage_keys.c, H-nhl2-slide)."""
+        """The 7650's keypad slide (ngage_keys.c, H-nhl2-slide); the 6680/N70/N72 lens cover (nokia9500.c)."""
         try:
             closed = bool(self.qmp.cmd('qom-get', path='/machine', property='slide-closed').get('return'))
             self.qmp.cmd('qom-set', path='/machine', property='slide-closed', value=not closed)
