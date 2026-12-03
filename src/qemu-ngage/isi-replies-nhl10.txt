@@ -44,6 +44,8 @@ reply 09 13 14 len=7 11 01                                # N-Gage: phonetsy SIM
 reply 02 0B 0C 00 00                                      # N-Gage: phonetsy SMS (obj 4C) 02 0B: [10] cause 00 = OK [V handler 0x50947bbc]
 reply 02 14 15 00 00                                      # N-Gage: phonetsy SMS (obj 4C) 02 14 {01 00}: [10] = parameter set count; 0 [I, branch 0x509470ec not traced]
 # --- Nokia.dsy (DosServer, object 0x54): docs/devices/nokia-6600-nhl10/bring-up.md "Nokia.dsy replies"
+reply 3A 01 02 00 01 07 04 32 00                          # Settings > Phone > Display: DosServer Nokia.dsy PN_LIGHT 3A 01 {01 01 01 01 01 20}; resp 02 parsed at 0x504180e4: looks for sub-blocks 07, 03, 04 (optional), then completes the client (0x5041873c) [V]; one sub-block 07 as the 7650 [I values]
+reply 3A 03 04 echo                                       # Display > Brightness change: Nokia.dsy PN_LIGHT 3A 03; resp 04 handler 0x504186a4 switches on [10] (echo = 00), every case completes (0x5041873c) [V]
 reply 09 C0 C1 00 01                                      # DSY SIM C0 {00 00}: [11] 01 = OK -> 0x5041a324 + DosSrv(1) [V handler 0x50419f14]; [10] not read
 reply 09 2D 2E 3A 01 00                                   # DSY SIM 2D {3A 00}: [10] 3A, [11] 01, [12] 0A/5A/A0/A5/AA select DosSrv 0x5041c284 (2/3/4), else 0 [V 0x5041a170]; 00 [I]
 reply 09 2B 2C len=16 3A 01 00                            # DSY SIM 2B {3A 00}: [10] 3A, [11] 01, [12] bit 0, a 16-bit field read too (padded) [V 0x5041a1fc; I values]
@@ -54,4 +56,5 @@ reply 0B 11 12 @05 05 01 02 08 08 00 00 00 00 00 00       # DSY audio query {05 
 # RMobilePhone::GetALSLine synchronously (sssettings 0x51032D44); unanswered, the view server killed Phone
 # (ViewSrv 11). docs/research/6600-tsy-sim-replies.md
 reply 09 29 2A @35 35 FF 00                               # GetALSLine: [10] 35, [11] FF = no error, line "not available" (SIM without ALS) [V parser MMGSMWCDMA 0x51433018]
+reply 09 29 2A @37 37 FF 00                               # Settings (gs) SIM 09 29 {37 00}: unanswered = list drawn only after a ~5 s timeout; as the 7650 [I layout]
 reply 09 23 24 @25 25 01 00                               # MMCUSTOMTSY SIM list count: [11] 01 OK, [12] count 0 = done [V 0x5145D254]
