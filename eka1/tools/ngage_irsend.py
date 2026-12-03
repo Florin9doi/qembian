@@ -23,6 +23,7 @@ until Ctrl-C (--once: stop after one connection).
 from __future__ import annotations
 
 import argparse, mimetypes, os, random, select, socket, struct, sys, time
+from datetime import datetime
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Tuple, Union
 
@@ -208,6 +209,7 @@ def qos_bytes(q):
 # without answering the OBEX DISCONNECT, sends SNRMs of its own and freezes. A phone advertises 92 25 and is
 # never probed.
 DISCOVERY_HINTS = bytes([0x80, 0x20])
+PRINTER_HINTS = bytes([0x88, 0x20])      # + Printer (0x08): a phone's print function lists only devices with it
 
 
 def discovery_info(nickname, hints=None):
@@ -217,7 +219,8 @@ def discovery_info(nickname, hints=None):
 def discovery_nickname(di):
     """The device name in an XID discovery-info field: hint bytes (bit 7 = another follows), the charset, the name.
     Charset 0xFF is Unicode: the 9210 sends its "EPOC" as UTF-16 little-endian (the spec leaves the byte order open:
-    the zero bytes tell). Other charsets are ASCII / ISO-8859-x."""
+    the zero bytes tell). Other charsets are ASCII / ISO-8859-x. The name ends at its first NUL: the 9000 sends
+    "Nokia 9000", a NUL and then what was left in its buffer."""
     j = 0
     while j < len(di) and di[j] & 0x80:
         j += 1
@@ -227,8 +230,8 @@ def discovery_nickname(di):
     if cs == 0xFF:
         name = name[:len(name) & ~1]
         le = sum(1 for b in name[1::2] if b == 0) >= sum(1 for b in name[0::2] if b == 0)
-        return name.decode('utf-16-le' if le else 'utf-16-be', 'replace').rstrip('\0')
-    return name.decode('latin-1', 'replace').rstrip('\0')
+        return name.decode('utf-16-le' if le else 'utf-16-be', 'replace').split('\0')[0]
+    return name.decode('latin-1', 'replace').split('\0')[0]
 
 
 class IrLap:
@@ -241,6 +244,7 @@ class IrLap:
         self.xbofs = 10
         self.data_size_ours = DATA_SIZES[highest_bit(OUR_QOS[0x83])]
         self.pending = []        # received frames not yet consumed
+        self.on_wait = None      # secondary: called about every 0.5 s while the phone sends nothing
         self.connected = False
 
     # -- raw frames
@@ -384,7 +388,11 @@ class IrLap:
         got = []
         dl = time.monotonic() + self.link_timeout
         while True:
-            f = self.recv(dl)
+            f = self.recv(min(dl, time.monotonic() + 0.5))
+            if f is None and time.monotonic() < dl:
+                if self.on_wait:
+                    self.on_wait()          # the phone is not polling: the user's chance to act (a print job's end)
+                continue
             if f is None:
                 self.connected = False
                 raise LinkLost('the phone went quiet')
@@ -559,6 +567,8 @@ class IrLmp:
                 h = self.conns.get((ours, theirs))
                 if op == LM_DISCONNECT and h:
                     h.closed = True
+                    if getattr(h, 'finish', None):
+                        h.finish()                            # a connection that ends the job (IrLPT)
             return
         if ours == 0 and theirs in self.ias_srv:
             if data and data[0] & 0x80:                   # last frame of a query
@@ -1658,6 +1668,496 @@ def receive_irtranp_files(a, link):
     log('%d IrTran-P file(s) received' % len(total))
     return 0 if total or not a.once else 1
 
+# ---------------------------------------------------------------- IrLPT printer (a phone's Print, Infrared)
+
+IRLPT_LSAP = 0x02
+
+
+class RawPrintJob:
+    """One IrLPT connection: the printer data is a raw byte stream straight in IrLMP data frames (no TinyTP, no
+    framing), ending with the connection. It is saved unchanged; a PNG is made only when it is itself an image."""
+
+    IDLE = 2.0                  # the phone (9500) keeps the connection open after a job: a job that has ended (a form
+                                # feed, or PJL's UEL after a PCL job) is saved after this many quiet seconds
+    LONG_IDLE = 30.0            # a job without such an end: the HP driver pauses for seconds while it renders
+    ENDS = (b'\x0c', b'\x1b%-12345X')
+
+    def __init__(self, out_dir):
+        self.out_dir = out_dir
+        self.buf = bytearray()
+        self.closed = False
+        self.last = time.monotonic()
+        self.jobs = []              # every file this connection produced
+
+    def data(self, d):
+        if not self.closed:
+            self.buf.extend(d)
+            self.last = time.monotonic()
+
+    def idle(self):
+        if not self.buf:
+            return False
+        quiet = time.monotonic() - self.last
+        return quiet > self.LONG_IDLE or (quiet > self.IDLE and bytes(self.buf[-16:]).endswith(self.ENDS))
+
+    def finish(self):
+        """Save what has arrived as a job (a connection that carries several jobs saves each one): the raw bytes as
+        .pcl (PCL), .ps (PostScript: the 9000's and 9110's GEOS driver) or .prn (other printer languages), what the
+        page says as .txt, and the page as .png (HP raster, or PostScript through Ghostscript)."""
+        payload, self.buf = bytes(self.buf), bytearray()
+        if not payload:
+            return
+        kind = job_kind(payload)
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        base, n = os.path.join(self.out_dir, 'print-%s' % stamp), 1
+        while any(os.path.exists(base + e) for e in ('.pcl', '.ps', '.prn', '.txt', '.png')):
+            base, n = os.path.join(self.out_dir, 'print-%s-%d' % (stamp, n)), n + 1
+        raw = base + {'pcl': '.pcl', 'ps': '.ps'}.get(kind, '.prn')
+        with open(raw, 'wb') as fh:
+            fh.write(payload)
+        self.jobs.append(raw)
+        log('saved the print job (%d bytes) -> %s' % (len(payload), raw))
+        text = {'pcl': pcl_text, 'ps': ps_text}.get(kind, escp_text)(payload)
+        if text.strip():
+            with open(base + '.txt', 'w') as fh:
+                fh.write(text)
+            log('its text -> %s' % (base + '.txt'))
+        try:
+            if kind == 'pcl' and b'\x1b*b' in payload:
+                pcl_to_png(payload, base + '.png')
+                log('rendered -> %s' % (base + '.png'))
+            elif kind == 'ps':
+                if ps_to_png(raw, base + '.png'):
+                    log('rendered -> %s' % (base + '.png'))
+                else:
+                    log('rendering PostScript needs Ghostscript (gs): the .ps is kept')
+        except ImportError:
+            log('rendering the job needs Pillow: the %s is kept' % os.path.splitext(raw)[1])
+        except (ValueError, IndexError, OSError) as e:
+            log('cannot render the job (%s): the %s is kept' % (e, os.path.splitext(raw)[1]))
+
+
+def job_kind(payload):
+    """'pcl', 'ps' or 'other' (ESC/P, IBM mode ...): by the job's first bytes, or PJL's ENTER LANGUAGE."""
+    head = payload.lstrip(b'\0\x04')
+    pjl = payload[:20000]
+    if head.startswith(b'%!') or b'ENTER LANGUAGE=POSTSCRIPT' in pjl.upper():
+        return 'ps'
+    if head[:2] == b'\x1bE' or b'\x1b%-12345X' in pjl:
+        return 'pcl'
+    return 'other'
+
+
+class _Page:
+    """Text placed by line and column; a printed space does not erase what is under it (overprinting)."""
+    def __init__(self):
+        self.lines, self.y, self.x = [[]], 0, 0
+
+    def put(self, ch):
+        line = self.lines[self.y]
+        line.extend(' ' * (self.x + 1 - len(line)))
+        if ch != ' ' or line[self.x] == ' ':
+            line[self.x] = ch
+        self.x += 1
+
+    def newline(self, n=1):
+        self.y, self.x = self.y + n, 0
+        self.lines.extend([] for _ in range(self.y + 1 - len(self.lines)))
+
+    def text(self):
+        return '\n'.join(''.join(l).rstrip() for l in self.lines).strip('\n') + '\n'
+
+
+def pcl_text(job):
+    """The text of a PCL job (the 9210's and 9500's PCL drivers): escape sequences skipped (with the data of the
+    ones that carry bytes), a line per vertical position (*p<y>Y), form feed = a new page."""
+    import re
+    esc = re.compile(rb'\x1b(?:([!-/])([`-~]?)((?:[-+]?[0-9.]*[`-~])*[-+]?[0-9.]*[@-^])|[0-~])')   # ESC ( 0N: no group
+    page, i, y = _Page(), 0, None
+    while i < len(job):
+        b = job[i]
+        if b == 0x1b:
+            m = esc.match(job, i)
+            if not m:
+                i += 1
+                continue
+            i = m.end()
+            if m.group(1):
+                for v, t in re.findall(rb'([-+]?[0-9.]*)([@-~])', m.group(3)):
+                    t = t.upper()
+                    if t == b'W':                    # binary data follows (fonts, raster rows, ...)
+                        i += int(float(v or 0))
+                    elif m.group(1) + m.group(2) == b'*p' and t == b'Y':
+                        if y is not None and float(v or 0) > y:
+                            page.newline()
+                        y = float(v or 0)
+            continue
+        if job.startswith(b'@PJL', i):                # PJL lines after a UEL
+            i = job.find(b'\n', i) + 1 or len(job)
+            continue
+        if b in (0x0a, 0x0b):
+            page.newline()
+        elif b == 0x0d:
+            page.x = 0
+        elif b == 0x0c:
+            page.newline(2)
+            y = None
+        elif 0x20 <= b < 0x7f or b >= 0xa0:
+            page.put(bytes([b]).decode('latin-1'))
+        i += 1
+    return page.text()
+
+
+# Parameter bytes of the ESC/P (Epson) and IBM-mode (Canon BJ) commands the phones' drivers send; ESC [ c nL nH
+# carries nL + 256 nH bytes. Unknown commands take none.
+_ESCP_ARGS = {**dict.fromkeys(b'xRlQN+3AkpwWJjIS!-atrqsUe/i%&', 1), **dict.fromkeys(b'\\$dX*', 2)}
+
+
+def escp_text(job):
+    """The text of an ESC/P or IBM-mode job: commands skipped, ESC J / LF / VT = a new line, CR = column 0."""
+    page, i = _Page(), 0
+    while i < len(job):
+        b = job[i]
+        if b == 0x1b and i + 1 < len(job):
+            c, i = job[i + 1], i + 2
+            if c == ord('['):                         # ESC [ c nL nH data
+                i += 3 + (job[i + 1] | job[i + 2] << 8 if i + 2 < len(job) else 0)
+            elif c == ord('C'):                       # page length: ESC C n, or ESC C NUL n
+                i += 2 if i < len(job) and job[i] == 0 else 1
+            elif c == ord('J'):
+                if i < len(job) and job[i]:
+                    page.newline()
+                i += 1
+            elif c == ord('*') and i + 2 < len(job):  # bit image: ESC * m nL nH, then nL + 256 nH columns of
+                m = job[i]                            # 1 (8-pin modes), 3 (24-pin: 32..40) or 6 (48-dot) bytes
+                i += 3 + (job[i + 1] | job[i + 2] << 8) * (3 if 32 <= m <= 40 else 6 if m >= 64 else 1)
+            else:
+                i += _ESCP_ARGS.get(c, 0)
+            continue
+        if b in (0x0a, 0x0b):
+            page.newline()
+        elif b == 0x0d:
+            page.x = 0
+        elif b == 0x0c:
+            page.newline(2)
+        elif 0x20 <= b < 0x7f or b >= 0xa0:
+            page.put(bytes([b]).decode('latin-1'))
+        i += 1
+    return page.text()
+
+
+# HP PCL3 raster, as the 9500's HP driver sends it [V: a job, 2026-12-02]: 11000 NULs, UEL, @PJL ENTER LANGUAGE=PCL3,
+# 600 dpi, *r4800S (width), *v6W = 24-bit RGB by pixel, *g12W raster configuration, then per row *p<y>Y and
+# *b<n>W with the row in compression method 10 (a 0-byte row repeats the one above), *b<n>Y skips rows.
+WHITE = 0xFFFFFF
+
+
+def _mode10_color(data, i, above):
+    """A new pixel: 2 bytes 1rrrrrgggggbbbbb = signed deltas to the pixel above (blue in steps of 2), or 3 bytes
+    0rrrrrrr rggggggg gbbbbbbb = the colour with blue's lowest bit dropped."""
+    if data[i] & 0x80:
+        v = data[i] << 8 | data[i + 1]
+        d = [((v >> s) & 31) - (32 if (v >> s) & 16 else 0) for s in (10, 5, 0)]
+        r, g, b = (above >> 16) + d[0], (above >> 8 & 255) + d[1], (above & 255) + 2 * d[2]
+        return (r & 255) << 16 | (g & 255) << 8 | b & 255, i + 2
+    v = data[i] << 16 | data[i + 1] << 8 | data[i + 2]
+    return (v >> 15 & 255) << 16 | (v >> 7 & 255) << 8 | (v & 127) << 1, i + 3
+
+
+def _mode10_count(data, i, n, full):
+    """A count at its field's maximum continues in the next bytes, added up until one is not 255."""
+    if n == full:
+        while True:
+            n, i = n + data[i], i + 1
+            if data[i - 1] != 255:
+                break
+    return n, i
+
+
+def mode10_row(data, seed):
+    """One row in compression method 10. Each command byte: bit 7 run (else literal pixels), bits 6-5 the first
+    pixel's source (new colour, west, north-east, the last new colour), bits 4-3 pixels kept from the row above
+    (3: more bytes), bits 2-0 the count (run: + 2, literal: + 1; 7: more bytes, after the first pixel) [V data]."""
+    width, row, x, i, cache = len(seed), list(seed), 0, 0, WHITE
+    while i < len(data) and x < width:
+        c = data[i]
+        keep, i = _mode10_count(data, i + 1, c >> 3 & 3, 3)
+        x += keep
+        if x >= width:
+            break
+        src = c >> 5 & 3
+        if src == 0:
+            p, i = _mode10_color(data, i, seed[x])
+            cache = p
+        else:
+            p = (row[x - 1] if x else WHITE) if src == 1 else (seed[x + 1] if x + 1 < width else WHITE) if src == 2 \
+                else cache
+        count, i = _mode10_count(data, i, c & 7, 7)
+        if c & 0x80:
+            row[x:x + count + 2] = [p] * min(count + 2, width - x)
+            x += count + 2
+            continue
+        row[x] = p
+        x += 1
+        for _ in range(count):
+            if i >= len(data) or x >= width:
+                break
+            p, i = _mode10_color(data, i, seed[x])
+            cache, row[x], x = p, p, x + 1
+    return row[:width]
+
+
+def pcl_to_png(job, path):
+    """An HP raster job to a PNG: 24-bit colour (*v6W, the 9500's PCL3, compression method 10) or monochrome."""
+    if b'\x1b*v6W' in job:
+        return pcl_rgb_to_png(job, path)
+    return pcl_mono_to_png(job, path)
+
+
+def pcl_rgb_to_png(job, path):
+    import re
+    from PIL import Image
+    width, y, seed, rows, i = 4800, 0, None, {}, 0
+    cmd = re.compile(rb'\x1b([*&][a-z])(-?\d*)([A-Za-z])')
+    while (i := job.find(b'\x1b', i)) >= 0:
+        m = cmd.match(job, i)
+        if not m:
+            i += 1
+            continue
+        grp, n, t = m.group(1), int(m.group(2) or 0), m.group(3)
+        i = m.end()
+        if grp == b'*r' and t == b'S':
+            width = n
+        elif grp == b'*p' and t == b'Y':
+            y = n
+        elif grp == b'*b' and t == b'Y':
+            y, seed = y + n, None
+        elif grp == b'*b' and t == b'W':
+            seed = seed or [WHITE] * width
+            rows[y] = seed = mode10_row(job[i:i + n], seed) if n else seed
+            i, y = i + n, y + 1
+    if not rows:
+        raise ValueError('no raster rows')
+    y0 = min(rows)
+    img = Image.new('RGB', (width, max(rows) - y0 + 1), 'white')
+    for y, row in rows.items():
+        img.paste(Image.frombytes('RGB', (width, 1), b''.join(p.to_bytes(3, 'big') for p in row)), (0, y - y0))
+    box = Image.eval(img, lambda v: 255 - v).getbbox()
+    (img.crop(box) if box else img).save(path)
+
+
+def ps_text(job):
+    """The text of a PostScript job: Ghostscript's txtwrite device when gs is there, else the strings the page shows
+    (the parenthesised ones between %%Page: and the trailer; GEOS's driver passes each run of text as one)."""
+    import shutil, subprocess, tempfile
+    if shutil.which('gs'):
+        with tempfile.NamedTemporaryFile(suffix='.ps') as f:
+            f.write(job)
+            f.flush()
+            r = subprocess.run(['gs', '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=txtwrite', '-sOutputFile=-',
+                                f.name], capture_output=True)
+        if r.returncode == 0:
+            return '\n'.join(l.strip() for l in r.stdout.decode('latin-1').splitlines()).strip('\n') + '\n'
+    import re
+    page = job[job.find(b'%%Page:'):] if b'%%Page:' in job else job
+    page = page[:page.find(b'%%Trailer')] if b'%%Trailer' in page else page
+    strings = re.findall(rb'\(((?:[^()\\]|\\.)*)\)', page)
+    return '\n'.join(re.sub(rb'\\(.)', rb'\1', s).decode('latin-1') for s in strings) + '\n'
+
+
+def ps_to_png(src, path, dpi=150):
+    """Render a PostScript job's first page with Ghostscript, cropped to what is printed. False: no gs."""
+    import shutil, subprocess
+    if not shutil.which('gs'):
+        return False
+    r = subprocess.run(['gs', '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dFirstPage=1', '-dLastPage=1',
+                        '-sDEVICE=png16m', '-r%d' % dpi, '-sOutputFile=%s' % path, src], capture_output=True)
+    if r.returncode or not os.path.exists(path):
+        raise ValueError('gs failed: %s' % r.stderr.decode(errors='replace').strip()[:200])
+    from PIL import Image, ImageOps
+    img = Image.open(path).convert('RGB')
+    box = ImageOps.invert(img.convert('L')).getbbox()
+    (img.crop(box) if box else img).save(path)
+    return True
+
+
+def pcl_commands(job):
+    """The PCL escape sequences of a job: (group, value, letter, data) for each parameter of a parameterised command
+    (ESC * b 16 W = ('*b', '16', 'W', the 16 bytes); combined ones like ESC & l 1 o 0 L give one entry each)."""
+    import re
+    param = re.compile(rb'([-+]?[0-9.]*)([@-~])')
+    i = 0
+    while (i := job.find(b'\x1b', i)) >= 0 and i + 2 < len(job):
+        c = job[i + 1]
+        if not 0x21 <= c <= 0x2f or not 0x60 <= job[i + 2] <= 0x7e:
+            i += 2
+            continue
+        grp, i = job[i + 1:i + 3].decode('latin-1'), i + 3
+        while i < len(job):
+            m = param.match(job, i)
+            if not m:
+                break
+            v, t, i = m.group(1).decode(), m.group(2).decode('latin-1'), m.end()
+            data = b''
+            if t in 'Ww':
+                n = int(float(v or 0))
+                data, i = job[i:i + n], i + n
+            yield grp, v, t.upper(), data
+            if t.isupper():
+                break
+
+
+def pcl_rle_row(data, method, seed):
+    """One monochrome raster row: method 0 unencoded, 1 run-length, 2 TIFF PackBits, 3 delta row (from seed)."""
+    if method == 0:
+        return bytes(data)
+    out, i = bytearray(), 0
+    if method == 1:
+        while i + 1 < len(data):
+            out += bytes([data[i + 1]]) * (data[i] + 1)
+            i += 2
+    elif method == 2:
+        while i < len(data):
+            c = data[i] - 256 if data[i] > 127 else data[i]
+            if c >= 0:
+                out += data[i + 1:i + 2 + c]
+                i += 2 + c
+            elif c > -128:
+                out += bytes([data[i + 1]]) * (1 - c)
+                i += 2
+            else:
+                i += 1
+    elif method == 3:
+        out, x = bytearray(seed), 0
+        while i < len(data):
+            n, off = (data[i] >> 5) + 1, data[i] & 31
+            i += 1
+            if off == 31:
+                while i < len(data):
+                    off, i = off + data[i], i + 1
+                    if data[i - 1] != 255:
+                        break
+            x += off
+            out[len(out):] = bytes(max(0, x + n - len(out)))
+            out[x:x + n] = data[i:i + n]
+            i, x = i + n, x + n
+    else:
+        raise ValueError('raster compression method %d' % method)
+    return bytes(out)
+
+
+def pcl_mono_to_png(job, path):
+    """Monochrome HP raster (the 9000's and 9110's GEOS PCL driver: 300 dpi, a *r1A ... *b<n>W ... *rB block per
+    row placed with *p<y>Y *p<x>X) to a PNG, cropped to what is printed."""
+    from PIL import Image
+    units, res, method = 300, 300, 0
+    cx = cy = 0.0
+    rows = []                           # (x dot, y dot, bytes), 1 = black, most significant bit leftmost
+    rx = ry = 0
+    seed = b''
+    for grp, v, t, data in pcl_commands(job):
+        n = float(v or 0)
+        rel = v[:1] in ('+', '-')
+        if grp == '&u' and t == 'D':
+            units = n or 300
+        elif grp == '*t' and t == 'R':
+            res = n or 300
+        elif grp == '*p' and t in 'XY':
+            if t == 'X':
+                cx = cx + n if rel else n
+            else:
+                cy = cy + n if rel else n
+        elif grp == '*r' and t == 'A':
+            rx = round(cx * res / units) if n == 1 else 0
+            ry, seed = round(cy * res / units), b''
+        elif grp == '*b' and t == 'M':
+            method = int(n)
+        elif grp == '*b' and t == 'Y':
+            ry += int(n)
+            seed = b''
+        elif grp == '*b' and t == 'W':
+            seed = pcl_rle_row(data, method, seed)
+            rows.append((rx, ry, seed))
+            ry += 1
+        elif grp == '*r' and t in 'BC':
+            cy += (ry - round(cy * res / units)) * units / res
+    rows = [r for r in rows if any(r[2])]
+    if not rows:
+        raise ValueError('no raster rows')
+    x0, y0 = min(r[0] for r in rows), min(r[1] for r in rows)
+    w = max(r[0] + 8 * len(r[2]) for r in rows) - x0
+    h = max(r[1] for r in rows) - y0 + 1
+    img = Image.new('1', (w, h), 1)
+    for x, y, b in rows:
+        img.paste(Image.frombytes('1', (8 * len(b), 1), bytes(255 - c for c in b)), (x - x0, y - y0))
+    box = Image.eval(img.convert('L'), lambda p: 255 - p).getbbox()
+    (img.crop(box) if box else img).save(path)
+
+
+def irlpt_listener(lmp, out_dir, jobs):
+    """The IrLMP listener of the printer LSAP: confirms the connection (no TinyTP: just LM-Connect confirm) and
+    returns the job that takes its data."""
+    def accept(theirs, udata):
+        job = RawPrintJob(out_dir)
+        jobs.append(job)
+        lmp.send(theirs, IRLPT_LSAP, bytes([LM_CONNECT_CNF, 0]), ctl=True)
+        log('IrLPT connection from LSAP %d' % theirs, 1)
+        return job
+    return accept
+
+
+def receive_printer_session(lap, nickname, out_dir):
+    """Serve one IrLAP connection from a phone printing: IAS class IrLPT, then its LM-Connect to that LSAP (answered
+    with an LM-Connect confirmation, or the phone says "Printer not responding"). Returns the jobs saved."""
+    lmp = IrLmp(lap, nickname)
+    lmp.ias[(b'IrLPT', b'IrDA:IrLMP:LsapSel')] = IRLPT_LSAP
+    jobs = []
+    lmp.listeners[IRLPT_LSAP] = irlpt_listener(lmp, out_dir, jobs)
+
+    def save_idle_jobs():
+        for job in jobs:
+            if job.idle():
+                job.finish()
+    lap.on_wait = save_idle_jobs     # the 9500 stops polling after a job: the save must not wait for its next poll
+    try:
+        while True:
+            lmp.pump()
+            save_idle_jobs()
+    except Disconnected:
+        pass
+    finally:
+        for job in jobs:
+            job.finish()
+    return [p for j in jobs for p in j.jobs]
+
+
+def receive_printer_files(a, link):
+    os.makedirs(a.out, exist_ok=True)
+    nick = a.nick.encode('latin-1')
+    end = None if a.wait is None else time.monotonic() + a.wait
+    total, prev = [], None
+    log('waiting for a phone to print to "%s" (Print, Connection type: Infrared); jobs go to %s' % (a.nick, a.out))
+    while True:
+        lap = IrLap(link, ftimer=a.ftimer, link_timeout=a.timeout)
+        if prev is not None:
+            lap.pending, lap.rd, lap.saddr = prev.pending, prev.rd, prev.saddr
+        dev = lap.listen(end if end is not None else time.monotonic() + 3600, nick)
+        if not dev:
+            if end is not None:
+                break
+            continue
+        log('"%s" connected' % dev[1], 1)
+        try:
+            total += receive_printer_session(lap, nick, a.out)
+        except LinkLost as e:
+            log('printer link lost: %s' % e)
+        if a.once:
+            break
+        prev = lap
+    log('%d print job(s) received' % len(total))
+    return 0 if total or not a.once else 1
+
+
 # ---------------------------------------------------------------- main
 
 EXT_TYPES = {'.vcf': 'text/x-vcard', '.vcs': 'text/x-vcalendar', '.jad': 'text/vnd.sun.j2me.app-descriptor',
@@ -1768,6 +2268,7 @@ def main():
                     'guessed from the name)')
     ap.add_argument('--out', default='.', help='receive: folder for the files (default: the current one)')
     ap.add_argument('--once', action='store_true', help='receive: stop after the first connection')
+    ap.add_argument('--printer', action='store_true', help='receive as an IrLPT printer: a phone\'s Print, Connection type Infrared (default: an OBEX inbox)')
     ap.add_argument('--nick', default='qembian', help='our device name, as the phone lists it (default qembian)')
     ap.add_argument('--wait', type=float, default=None, help='seconds to look for (send, default 120) or wait '
                     'for (receive, default for ever) the phone')
@@ -1780,9 +2281,12 @@ def main():
     a = ap.parse_args()
     VERBOSE = a.verbose + 1
     DISCOVERY_HINTS = (bytes.fromhex(a.hints) if a.hints is not None else
+                       PRINTER_HINTS if a.printer else
                        (bytes([0x80, 0x24]) if a.protocol == 'irtranp' else bytes([0x80, 0x20])))
     link = Link(a.link)
     try:
+        if a.printer:
+            return receive_printer_files(a, link)
         if a.protocol == 'irtranp':
             return send_irtranp_files(a, link) if a.files else receive_irtranp_files(a, link)
         return send_files(a, link) if a.files else receive_files(a, link)
