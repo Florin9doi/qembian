@@ -160,6 +160,14 @@ SIR mode with frames by DMA (`nokia9500_ir.h`, H-ra2-ir; evidence and correction
     # send: Calendar (F7), Edit day (F9), type a description, Done (F12), Menu, File, Send, Via infrared;
     # on the host first:
     python3 eka1/tools/ngage_irsend.py --out DIR     # gets cal.vcs
+    # print: a document, Ctrl+P, Print (F9), Connection type Infrared, printer General; on the host first:
+    python3 eka1/tools/ngage_irsend.py --printer --out DIR     # gets print-*.bin
+
+Printing is IrLPT [V run, 2026-12-02]: the phone looks for a device with the Printer hint bit, asks its IAS for
+IrDA:IrCOMM Parameters, IrModem and IrLPT `IrDA:IrLMP:LsapSel`, LM-Connects to that LSAP without user data (no
+TinyTP; it waits for the LM-Connect confirm, else "Printer not responding"), then sends the job as raw IrLMP data.
+With the printer "General" the job is plain text (spaces, LF, CR, a form feed at the end). The phone then stops
+polling and keeps the connection, so the script saves a job after 2 s without data.
 
 Files of any size go through (8 KB tried: four 2048-byte frames). The phone is the IrLAP primary when it sends and the secondary when it receives; both switch 9600 -> 115200
 after UA. Receiving an item kills MMFControllerProxyServer ("Program closed", KERN-EXEC 3: a NULL load at

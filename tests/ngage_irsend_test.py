@@ -148,6 +148,13 @@ class NicknameUnicode(unittest.TestCase):
     def test_no_name(self):
         self.assertEqual(I.discovery_nickname(bytes([0x92])), '?')
 
+    def test_regression_9000_name_had_garbage_after_its_nul(self):
+        """The 9000 sends its name NUL-terminated with stale buffer bytes after it: "Nokia 9000\xba\xba\xd4\xd2f"
+        was printed (2026-12-04)."""
+        di = bytes([0xb3, 0x04, 0x00]) + b'Nokia 9000\0\xba\xba\xd4\xd2f'
+        self.assertEqual(I.discovery_nickname(di), 'Nokia 9000')
+        self.assertEqual(I.discovery_nickname(bytes([0x04, 0xFF]) + 'EPOC\0x'.encode('utf-16-le')), 'EPOC')
+
 
 class PipeStream(I.IrCommStream):
     """IrCommStream over two in-memory queues instead of TinyTP: the SCEP layer without the IrDA link."""
@@ -326,6 +333,144 @@ class IrTranP(unittest.TestCase):
         s = PipeStream(q, queue.Queue())
         with self.assertRaisesRegex(I.LinkLost, 'PPP'):
             s.read_pdu()
+
+
+class Printer(unittest.TestCase):
+    """IrLPT printing, as the Nokia 9500's Print (Connection type: Infrared) does it [V run]: discovery with the
+    Printer hint, IAS queries (IrCOMM, IrModem, IrLPT), an LM-Connect to the printer LSAP without user data, then
+    the raw print data in IrLMP data frames."""
+
+    def test_printer_hint_bit(self):
+        self.assertEqual(I.PRINTER_HINTS[0] & 0x08, 0x08)
+        self.assertEqual(I.PRINTER_HINTS[0] & 0x04, 0)        # never the Computer bit (see DISCOVERY_HINTS)
+
+    def test_ias_answers_irlpt_lsap(self):
+        lmp = I.IrLmp(None)
+        lmp.ias[(b'IrLPT', b'IrDA:IrLMP:LsapSel')] = I.IRLPT_LSAP
+        cls, attr = b'IrLPT', b'IrDA:IrLMP:LsapSel'
+        r = lmp._ias_answer(bytes([0x80 | I.IAS_GET_VALUE_BY_CLASS, len(cls)]) + cls + bytes([len(attr)]) + attr)
+        self.assertEqual((r[6], struct.unpack('>I', r[7:11])[0]), (1, I.IRLPT_LSAP))
+
+    def test_regression_connect_was_not_confirmed(self):
+        """The first printer attempt never answered the phone's LM-Connect to the printer LSAP: "Printer not
+        responding". The confirm is a control frame to the phone's LSAP with no TinyTP credit."""
+        import tempfile
+        lmp, jobs = I.IrLmp(None), []
+        with tempfile.TemporaryDirectory() as d:
+            lmp.listeners[I.IRLPT_LSAP] = I.irlpt_listener(lmp, d, jobs)
+            lmp._rx(bytes([0x80 | I.IRLPT_LSAP, 0x03, I.LM_CONNECT, 0x00]))
+            self.assertEqual(lmp.outq, [bytes([0x80 | 0x03, I.IRLPT_LSAP, I.LM_CONNECT_CNF, 0x00])])
+            lmp._rx(bytes([I.IRLPT_LSAP, 0x03]) + b'\n\ntest\r\x0c')          # raw data, no framing
+            self.assertEqual(bytes(jobs[0].buf), b'\n\ntest\r\x0c')
+            lmp._rx(bytes([0x80 | I.IRLPT_LSAP, 0x03, I.LM_DISCONNECT, 0x01]))  # the connection ends the job
+            self.assertEqual(len(jobs[0].jobs), 1)
+            self.assertEqual(open(jobs[0].jobs[0], 'rb').read(), b'\n\ntest\r\x0c')
+
+    def test_job_saved_after_a_quiet_period(self):
+        """The 9500 ends a job with a form feed and keeps the connection: the job is saved when data stops."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            job = I.RawPrintJob(d)
+            self.assertFalse(job.idle())
+            job.data(b'abc\x0c')
+            self.assertFalse(job.idle())
+            job.last -= I.RawPrintJob.IDLE + 1
+            self.assertTrue(job.idle())
+            job.finish()
+            job.data(b'second')
+            job.finish()
+            self.assertEqual([open(p, 'rb').read() for p in job.jobs], [b'abc\x0c', b'second'])
+
+    def test_regression_job_waited_for_a_poll(self):
+        """The 9500 stops polling once its job is sent: the save hung on the next poll until the link timed out.
+        The secondary now calls lap.on_wait while the phone is silent."""
+        lap = connected_lap(FakeLink())
+        lap._link_up(False)
+        lap.link_timeout = 1.2
+        calls = []
+        lap.on_wait = lambda: calls.append(time.monotonic())
+        with self.assertRaises(I.LinkLost):
+            lap.respond([])
+        self.assertGreaterEqual(len(calls), 1)
+
+
+# A GEOS-style PostScript job (the 9000's / 9110's PostScript driver): DSC header, the page's text in strings
+GEOS_PS = (b'%!PS-Adobe-3.0\r\n%%BoundingBox: 0 0 595 842\r\n%%Title: Note\r\n%%EndComments\r\n'
+           b'%%Page: 1 1\r\n/Helvetica findfont 12 selectfont 72 700 moveto (notes \\(1\\)) show\r\n'
+           b'showpage\r\n%%Trailer\r\n')
+
+
+def mono_pcl_job(rows, x=200, y=100):
+    """A job as the 9000's / 9110's GEOS PCL driver sends it: 300 dpi, one *r1A ... *b<n>W ... *rB block per row,
+    each placed with *p<y>Y *p<x>X; combined parameters in the set-up (ESC & l 1 o 0 L)."""
+    out = b'\x1bE\x1b&l1o0L\x1b*t300R'
+    for i, row in enumerate(rows):
+        out += b'\x1b*p%dY\x1b*p%dX\x1b*r1A\x1b*b%dW' % (y + i, x, len(row)) + row + b'\x1b*rB'
+    return out + b'\x0c\x1bE'
+
+
+class PrintConversion(unittest.TestCase):
+    """What a print job is turned into: the 9000's and 9110's GEOS jobs (PostScript and monochrome PCL raster)."""
+
+    def test_regression_geos_postscript_was_taken_for_escp(self):
+        """A GEOS PostScript job was saved as .prn and its "text" was the PostScript program (2026-12-04)."""
+        import tempfile
+        self.assertEqual(I.job_kind(GEOS_PS), 'ps')
+        self.assertEqual(I.job_kind(b'\x1b%-12345X@PJL ENTER LANGUAGE=POSTSCRIPT\r\n%!PS'), 'ps')
+        self.assertEqual(I.job_kind(mono_pcl_job([b'\xff'])), 'pcl')
+        self.assertEqual(I.job_kind(b'\x1b@hello\x0c'), 'other')
+        with tempfile.TemporaryDirectory() as d:
+            job = I.RawPrintJob(d)
+            job.data(GEOS_PS)
+            job.finish()
+            self.assertTrue(job.jobs[0].endswith('.ps'))
+            self.assertIn('notes', open(job.jobs[0][:-3] + '.txt').read())
+
+    def test_ps_text_without_ghostscript(self):
+        from unittest import mock
+        with mock.patch('shutil.which', return_value=None):
+            self.assertEqual(I.ps_text(GEOS_PS).strip(), 'notes (1)')
+
+    def test_regression_mono_pcl_raster_was_not_rendered(self):
+        """The GEOS PCL driver's 1-bit rows (no *v6W colour set-up) went to the 9500's colour decoder: no PNG
+        (2026-12-04). A 4 x 3 black block must come out as such."""
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow')
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            png = os.path.join(d, 'p.png')
+            I.pcl_to_png(mono_pcl_job([b'\xf0', b'\xf0', b'\xf0']), png)
+            img = Image.open(png).convert('L')
+            self.assertEqual(img.size, (4, 3))
+            self.assertEqual(set(img.getdata()), {0})
+
+    def test_mono_rows_keep_their_positions(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow')
+        import os, tempfile
+        job = mono_pcl_job([b'\x80'], x=200, y=100) + mono_pcl_job([b'\x80'], x=210, y=105)[2:]
+        with tempfile.TemporaryDirectory() as d:
+            png = os.path.join(d, 'p.png')
+            I.pcl_to_png(job, png)
+            img = Image.open(png).convert('L')
+            self.assertEqual(img.size, (11, 6))
+            self.assertEqual((img.getpixel((0, 0)), img.getpixel((10, 5)), img.getpixel((5, 3))), (0, 0, 255))
+
+    def test_combined_parameters_split(self):
+        cmds = [(g, v, t) for g, v, t, _ in I.pcl_commands(b'\x1b&l1o0L\x1b*b2Wab\x1b*rB')]
+        self.assertEqual(cmds, [('&l', '1', 'O'), ('&l', '0', 'L'), ('*b', '2', 'W'), ('*r', '', 'B')])
+
+    def test_raster_compression_methods(self):
+        self.assertEqual(I.pcl_rle_row(b'\x02\xaa\x00\x55', 1, b''), b'\xaa\xaa\xaa\x55')
+        self.assertEqual(I.pcl_rle_row(b'\x01\x11\x22\xfe\x33', 2, b''), b'\x11\x22\x33\x33\x33')
+        # delta row: 1 byte at offset 2 replaced, the rest kept from the seed
+        self.assertEqual(I.pcl_rle_row(b'\x02\x99', 3, b'\x00\x01\x02\x03'), b'\x00\x01\x99\x03')
+        with self.assertRaises(ValueError):
+            I.pcl_rle_row(b'', 5, b'')
 
 
 if __name__ == '__main__':
