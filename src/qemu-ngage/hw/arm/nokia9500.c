@@ -46,6 +46,7 @@
 #include "nokia9500_xbus.h"
 #include "nokia9500_cover.h"
 #include "nokia9500_kbd.h"
+#include "nokia9500_cam.h"
 #include "nokia7710_input.h"
 #include "nokia6630_soc.h"
 #include "nokia9500_ir.h"
@@ -1252,6 +1253,7 @@ static void ra2_devices_9500(MachineState *machine, struct omap_mpu_state_s *mpu
     ra2_cover_init(mpu);                /* the cover panel on Microwire CS0: graphic console 1 */
     ra2_kbd_init(OBJECT(machine), mpu); /* keyboard controller and lid on I2C 0x56, MPUIO 2 */
     ra2_codec_init(mpu);                /* TLV320AIC23 on I2C 0x1A */
+    ra2_cam_init(mpu);                  /* the camera sensor on I2C 0x3C */
 }
 
 static void ra2_devices_7710(MachineState *machine, struct omap_mpu_state_s *mpu)
