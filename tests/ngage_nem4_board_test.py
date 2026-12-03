@@ -1,7 +1,7 @@
 """Checks on the N-Gage (NEM-4) board and the N-Gage / N-Gage QD split that need no emulator run.
 
--M ngagenem4 is the first N-Gage (NEM-4, ngage.c ngage_nem4, nos_standin.S built with its ekern addresses);
--M ngage is the N-Gage QD (RH-29, ngage_rh29). Each value of ngage_nem4 is re-read here from the NEM-4 ROM
+-M ngage is the first N-Gage (NEM-4, ngage.c ngage_nem4, nos_standin.S built with its ekern addresses);
+-M ngageqd is the N-Gage QD (RH-29, ngage_rh29). Each value of ngage_nem4 is re-read here from the NEM-4 ROM
 the way it was found (docs/devices/nokia-ngage-nem4/bring-up.md), and the QD's known values are read the same
 way from its ROM, so the method itself is checked too.
 
@@ -74,7 +74,7 @@ class MethodOnQd(unittest.TestCase):
         self.assertEqual(r.export('ekern.exe', 64), 0x5032f0c4)
         self.assertEqual(r.nosstarter(), (0x5149e4c4, 0x8000c378))
         self.assertEqual(r.nos_imports(), [0x514a1c90, 0x514a260c])
-        self.assertEqual(build_line('ngage')[0], 0x5149e4c4)
+        self.assertEqual(build_line('ngage')[0], 0x5149e4c4)    # build.sh's C prefix, not the machine
 
 
 @unittest.skipUnless((NEM4 / 'ROM.bin').exists(), 'NEM-4 ROM not extracted in eka1/nem4')
@@ -177,40 +177,151 @@ class Nem4Keypad(unittest.TestCase):
 
 
 class MachineLinks(unittest.TestCase):
-    """ngage = N-Gage QD (RH-29), ngagenem4 = N-Gage (NEM-4): machine, model and files stay paired.
-    Regression "ngage_renamed_to_nem4" (PR #3 review): -M ngage / --model ngage must stay the QD, whose phones
-    (build/ngage/phones/ngage.flash) and extraction (eka1/output, eka1/extracted) predate the NEM-4."""
+    """ngage = N-Gage (NEM-4), ngageqd = N-Gage QD (RH-29): machine, model and files stay paired, each phone's files
+    in its own eka1/ folder (PR #3, done with a migration on 2026-12-03: until then -M ngage was the QD, with its
+    extraction straight in eka1/). Regression "ngage_renamed_to_nem4": the first review kept -M ngage the QD because
+    existing QD phones would have booted the NEM-4 ROM; ngage.c now refuses such a flash file (FlashModelGuard)."""
 
     def test_machines(self):
         t = (HW / 'ngage.c').read_text()
-        self.assertIn('.name = "ngagenem4",', model('ngage_nem4'))
-        self.assertIn('.name = "ngage",', model('ngage_rh29'))
-        self.assertIn('mc->init = ngage_init_rh29;', t.split('static void ngage_machine_class_init', 1)[1]
+        self.assertIn('.name = "ngage",', model('ngage_nem4'))
+        self.assertIn('.name = "ngageqd",', model('ngage_rh29'))
+        self.assertIn('mc->init = ngage_init_nem4;', t.split('static void ngage_machine_class_init', 1)[1]
                       .split('\n}\n', 1)[0])
-        self.assertIn('MACHINE_TYPE_NAME("ngagenem4")', t)
-        self.assertIn('mc->init = ngage_init_nem4;', t.split('static void ngage_nem4_class_init', 1)[1]
+        self.assertIn('MACHINE_TYPE_NAME("ngageqd")', t)
+        self.assertNotIn('ngagenem4', t)
+        self.assertIn('mc->init = ngage_init_rh29;', t.split('static void ngage_rh29_class_init', 1)[1]
                       .split('\n}\n', 1)[0])
 
     def test_tools(self):
         spec = importlib.util.spec_from_file_location('nr', REPO / 'eka1/tools/ngage_run.py')
         nr = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(nr)
-        ng, qd = nr.MODELS['ngagenem4'], nr.MODELS['ngage']
-        self.assertEqual((ng['machine'], qd['machine']), ('ngagenem4', 'ngage'))
+        ng, qd = nr.MODELS['ngage'], nr.MODELS['ngageqd']
+        self.assertNotIn('ngagenem4', nr.MODELS)
+        self.assertEqual((ng['machine'], qd['machine']), ('ngage', 'ngageqd'))
         self.assertEqual(ng['root'], REPO / 'eka1/nem4')
-        self.assertEqual(qd['root'], REPO / 'eka1')
+        self.assertEqual(qd['root'], REPO / 'eka1/rh29')
         self.assertIn('/eka1/nem4/', str(ng['rom']) + str(ng['ppm']))
-        self.assertEqual(qd['rom'], REPO / 'eka1/output/rom/ROM.bin')
-        self.assertEqual(qd['ppm'], REPO / 'eka1/extracted/RH2941.026')
+        self.assertEqual(qd['rom'], REPO / 'eka1/rh29/output/rom/ROM.bin')
+        self.assertEqual(qd['ppm'], REPO / 'eka1/rh29/extracted/RH2941.026')
 
     def test_defaults_are_the_qd(self):
-        """a bare ngage_phone / ngage_sess / ngage_run is the QD (the phone name defaults to the model's)"""
-        for tool in ('ngage_phone.py', 'ngage_sess.py', 'ngage_run.py'):
-            src = (REPO / 'eka1/tools' / tool).read_text()
-            self.assertRegex(src, r"'--model', default=(os\.environ\.get\('NGAGE_MODEL', )?'ngage'", tool)
+        """a bare ngage_phone / ngage_sess / ngage_run / boot check is still the QD (the phone name defaults to the
+        model's: ngageqd.flash)"""
+        for tool in ('eka1/tools/ngage_phone.py', 'eka1/tools/ngage_sess.py', 'eka1/tools/ngage_run.py',
+                     'tests/ngage-boot-check.py'):
+            src = (REPO / tool).read_text()
+            self.assertRegex(src, r"'--model', default=(os\.environ\.get\('NGAGE_MODEL', )?'ngageqd'", tool)
+
+    def test_own_folders(self):
+        """every phone's firmware and extraction in its own git-ignored folder; the tools write nothing of the QD's
+        into eka1/ itself"""
         gi = (REPO / '.gitignore').read_text().split()
-        for d in ('/eka1/extracted/', '/eka1/output/', '/eka1/nem4/', '/eka1/nem4_rom/'):
+        for d in ('/eka1/rh29/', '/eka1/rh29_rom/', '/eka1/nem4/', '/eka1/nem4_rom/'):
             self.assertIn(d, gi)
+        for d in ('/eka1/extracted/', '/eka1/output/', '/eka1/ngage_rom/'):
+            self.assertIn(d, gi)        # the old locations stay ignored: a checkout not yet migrated holds firmware there
+        for tool in ('name_from_lib.py', 'ekern_align.py', 'identify_kernel.py', 'port_exports.py'):
+            src = (REPO / 'eka1/tools' / tool).read_text()
+            self.assertIn('rh29', src, tool)
+
+    def test_no_old_names_left(self):
+        """no tracked text still names -M ngagenem4 or the QD's old folders (docs included)"""
+        import subprocess
+        out = subprocess.run(['git', 'grep', '-lE', r'ngagenem4|eka1/(output|extracted|ngage_rom)\b', '--',
+                              ':!tests/ngage_nem4_board_test.py', ':!eka1/tools/ngage_migrate.py',
+                              ':!docs/pr-review.md', ':!.gitignore', ':!eka1/README.md',
+                              ':!docs/devices/nokia-ngage-nem4/bring-up.md', ':!docs/research/ngage-first-boot-slow.md'],
+                             cwd=REPO, capture_output=True, text=True).stdout.split()
+        self.assertEqual(out, [])
+
+
+FLASH_TOOL = REPO / 'eka1/tools/ngage_flash.py'
+
+
+class FlashModelGuard(unittest.TestCase):
+    """Saved flash files name their model (NGFL2, 2026-12-03): another model's file is refused, and a model-less
+    NGFL1 file (saved before the rename) is refused by -M ngage, whose meaning changed (it was the QD)."""
+
+    def test_board_checks_model(self):
+        t = (HW / 'ngage.c').read_text()
+        persist = t.split('static void ngage_flash_persist(void)', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('"NGFL2"', persist)
+        self.assertIn('strcmp(model, ngm->name)', persist)
+        self.assertIn('!strcmp(ngm->name, "ngage")', persist)
+        save = t.split('static void ngage_flash_save(Notifier *n, void *data)', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('fwrite("NGFL2", 1, 6, f);', save)
+
+    def test_tag_tool(self):
+        import os, subprocess, sys, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'qd.flash')
+            rec = struct.pack('<II', 1, 0x10000) + b'\xab' * 0x10000
+            Path(p).write_bytes(b'NGFL1\0' + rec)
+            run = lambda *a: subprocess.run([sys.executable, str(FLASH_TOOL)] + list(a), capture_output=True, text=True)
+            self.assertIn('NGFL1', run('show', p).stdout)
+            self.assertEqual(run('tag', p, 'ngageqd').returncode, 0)
+            b = open(p, 'rb').read()
+            self.assertEqual(b[:6], b'NGFL2\0')
+            self.assertEqual(b[6:22].rstrip(b'\0'), b'ngageqd')
+            self.assertEqual(b[22:], rec)                       # the records are untouched
+            self.assertIn('ngageqd', run('show', p).stdout)
+            r = run('tag', p, 'ngage')                          # already tagged for another model: refused
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(open(p, 'rb').read(), b)
+            self.assertNotEqual(run('tag', p, 'nosuchphone').returncode, 0)
+
+
+class Migration(unittest.TestCase):
+    """eka1/tools/ngage_migrate.py on a fake checkout: the QD's files into eka1/rh29*, ngage.flash -> ngageqd.flash
+    (tagged), the NEM-4's ngagenem4.flash into the freed ngage.flash (tagged ngage), session models renamed, the
+    tracked kernel map kept, a second run a no-op (it must not rename ngage again)."""
+
+    def test_migrate(self):
+        import os, subprocess, sys, tempfile
+        rec = struct.pack('<II', 0, 0) + b'\x11' * 0x10000
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            for f in ('eka1/ngage_rom/RH2941.0C1', 'eka1/output/rom/ROM.bin', 'eka1/extracted/RH2941.026/s.bin',
+                      'eka1/analysis/user-exports.tsv', 'eka1/analysis/kernel-api-map.json',
+                      'build/evidence/ngage/boot-ref-timequery.png'):
+                (r / f).parent.mkdir(parents=True, exist_ok=True)
+                (r / f).write_text(f)
+            ph = r / 'build/ngage/phones'
+            ph.mkdir(parents=True)
+            for n in ('ngage', 'ngagenem4', 'test', 'other'):
+                (ph / (n + '.flash')).write_bytes(b'NGFL1\0' + rec)
+            for sess, m in (('phone-ngage', 'ngage'), ('phone-ngagenem4', 'ngagenem4'), ('agent-ngchk', 'ngage')):
+                (r / 'build/ngage' / ('sess-' + sess)).mkdir()
+                (r / 'build/ngage' / ('sess-' + sess) / 'model').write_text(m)
+            env = dict(os.environ, NGAGE_MIGRATE_ROOT=d)
+            run = lambda *a: subprocess.run([sys.executable, str(REPO / 'eka1/tools/ngage_migrate.py')] + list(a),
+                                            env=env, capture_output=True, text=True)
+            dry = run()
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertTrue((ph / 'ngagenem4.flash').exists() and (r / 'eka1/output').exists())   # nothing moved
+            out = run('--apply')
+            self.assertEqual(out.returncode, 0, out.stderr)
+            for f in ('eka1/rh29_rom/RH2941.0C1', 'eka1/rh29/output/rom/ROM.bin', 'eka1/rh29/extracted/RH2941.026/s.bin',
+                      'eka1/rh29/analysis/user-exports.tsv', 'eka1/analysis/kernel-api-map.json',
+                      'build/evidence/rh29/boot-ref-timequery.png'):
+                self.assertTrue((r / f).exists(), f)
+            for f in ('eka1/output', 'eka1/extracted', 'eka1/ngage_rom', 'eka1/analysis/user-exports.tsv'):
+                self.assertFalse((r / f).exists(), f)
+            tag = lambda n: (ph / n).read_bytes()[:22]
+            self.assertEqual(tag('ngageqd.flash'), b'NGFL2\0' + b'ngageqd'.ljust(16, b'\0'))   # the QD phone
+            self.assertEqual(tag('ngage.flash'), b'NGFL2\0' + b'ngage'.ljust(16, b'\0'))       # the NEM-4 phone
+            self.assertEqual(tag('test.flash'), b'NGFL2\0' + b'ngageqd'.ljust(16, b'\0'))
+            self.assertEqual(tag('other.flash')[:6], b'NGFL1\0')                                # unknown: left
+            self.assertFalse((ph / 'ngagenem4.flash').exists())
+            ng = r / 'build/ngage'
+            self.assertEqual((ng / 'sess-phone-ngageqd/model').read_text(), 'ngageqd')
+            self.assertEqual((ng / 'sess-phone-ngage/model').read_text(), 'ngage')
+            self.assertEqual((ng / 'sess-agent-ngchk/model').read_text(), 'ngageqd')
+            again = run('--apply')
+            self.assertIn('already migrated', again.stdout)
+            self.assertEqual((ng / 'sess-phone-ngage/model').read_text(), 'ngage')
 
 
 def known_set(addr):

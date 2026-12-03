@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """ngage_phone: an emulator window for the virtual EKA1 phones (N-Gage, N-Gage QD, 6600, 7650, 3230, 6630, 7710, 9500, P800, P900, P910i; like `sydb phone`).
 
-  python3 eka1/tools/ngage_phone.py [--model ngage|ngagenem4|nokia6600|nokia7650|nokia7710|nokia9500|p800|p900|p910i] [--phone NAME] [--fresh]
+  python3 eka1/tools/ngage_phone.py [--model ngageqd|ngage|nokia6600|nokia7650|nokia7710|nokia9500|p800|p900|p910i] [--phone NAME] [--fresh]
                                     [--scale 2] [--keep] [--irda a|b|udp:...]
 
---model picks the phone (default ngage = N-Gage QD; ngagenem4 = N-Gage, NEM-4; nokia6600 = Nokia 6600, -M nokia6600); --phone
+--model picks the phone (default ngageqd = N-Gage QD; ngage = N-Gage, NEM-4; nokia6600 = Nokia 6600, -M nokia6600); --phone
 names its flash file (default: the model's name).
 
 One command: it starts the phone (an ngage session, eka1/tools/ngage_sess.py, named phone-NAME)
@@ -93,7 +93,7 @@ for i in range(10):
 
 
 TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'Nokia 3660',
-          'ngage': 'N-Gage QD', 'ngagenem4': 'N-Gage', 'nokia6600': 'Nokia 6600',
+          'ngageqd': 'N-Gage QD', 'ngage': 'N-Gage', 'nokia6600': 'Nokia 6600',
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
           'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90',
@@ -175,7 +175,7 @@ RAE3_HOST.update({Qt.Key.Key_Delete: 'delete'})
 
 
 class Phone(QtWidgets.QWidget):
-    def __init__(self, session, scale, model='ngage'):
+    def __init__(self, session, scale, model='ngageqd'):
         super().__init__()
         self.session, self.scale, self.model = session, scale, model
         self.qmp = ns.Qmp(session)
@@ -421,8 +421,8 @@ class Phone(QtWidgets.QWidget):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--scale', type=int, default=2)
-    ap.add_argument('--model', default='ngage', choices=sorted(TITLES),
-                    help='which phone model (ngage = N-Gage QD, ngagenem4 = N-Gage (NEM-4), nokia6600 = Nokia 6600, nokia7650 = Nokia 7650, '
+    ap.add_argument('--model', default='ngageqd', choices=sorted(TITLES),
+                    help='which phone model (ngageqd = N-Gage QD, ngage = N-Gage (NEM-4), nokia6600 = Nokia 6600, nokia7650 = Nokia 7650, '
                          'nokia9500 = Nokia 9500 Communicator, p910i = Sony Ericsson P910i, nokia7710 = Nokia 7710, p800 = Sony Ericsson P800, p900 = Sony Ericsson P900, nokia3230 = Nokia 3230, nokia7610 = Nokia 7610, nokia6670 = Nokia 6670, nokia6260 = Nokia 6260)')
     ap.add_argument('--phone', help="which phone (its flash file); default: the model's name")
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')

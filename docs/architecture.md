@@ -5,7 +5,7 @@ The phone's own ROM always runs unmodified. What qembian supplies depends on the
 | Path | Phones | Kernel | Machine | Started with |
 |---|---|---|---|---|
 | **EKA2 on QEMU** (main) | Symbian 9.1 and later: S60 3rd/5th, Symbian^3, Anna, Belle, UIQ 3 | ours, from the open-source EKA2 + a personality | QEMU `-M syborg` | `tools/sydb/sydb.py phone NAME` |
-| **EKA1 on QEMU** | Symbian 6.0 to 8.1: S60 1st/2nd, Series 80/90, UIQ 2, N-Gage | the phone's own | a QEMU board per chip (`-M ngage`, `nokia6630`, `p910i`, ...) | `eka1/tools/ngage_phone.py --model M` |
+| **EKA1 on QEMU** | Symbian 6.0 to 8.1: S60 1st/2nd, Series 80/90, UIQ 2, N-Gage | the phone's own | a QEMU board per chip (`-M ngageqd`, `nokia6630`, `p910i`, ...) | `eka1/tools/ngage_phone.py --model M` |
 | **Hosted EKA2** (experimental) | N95 8GB, 808 | ours, as a 32-bit ARM Linux process | none: the phone's code runs natively | `tools/hosted/phone.py` |
 
 ```
@@ -115,7 +115,7 @@ QEMU's `syborg-modem` device. That device answers in one of two ways:
 
 No open-source EKA1 kernel exists, so these phones run their whole ROM, kernel included, on a QEMU board modelled
 after their chip, separate from the Syborg board (`src/qemu-ngage/`, built into `build/qemu-ngage/` by
-`scripts/build-qemu-ngage.sh`): `ngage` (N-Gage QD; DCT4 variants for the 7650, 6600, 3230), QEMU's OMAP1510 for
+`scripts/build-qemu-ngage.sh`): `ngage` (N-Gage QD and N-Gage; DCT4 variants for the 7650, 6600, 3230), QEMU's OMAP1510 for
 the 9500 and 7710 (made an OMAP1610 for the 6630 and N70), `nokia9210`, and a Philips PNX4000 board for the
 P800 and P910i, the last ones modelled from the phone's own code. The phone's modem side (NOS, OSE) is a stand-in
 on the board. Start with `docs/eka1-ngage.md` and each phone's `docs/devices/<id>/bring-up.md`; the method for a

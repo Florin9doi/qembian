@@ -1,9 +1,9 @@
 # Nokia N-Gage (NEM-4) bring-up
 
 The first N-Gage (2003, "taco"), firmware V 4.03 (`nem440.3c1` MCU, `nem440.326` PPM/variant). Symbian 6.1, S60 1st
-Edition, EKA1, DCT4 UPP SoC: the N-Gage QD's generation. Board `-M ngagenem4` (`ngage.c` `ngage_nem4`); the QD stays
-`-M ngage` (`ngage_rh29`). Everything that applies to both (the board file, its options `ppm=`, `isi=`, `flash=`,
-`mmc=`, the ISI table, `ngage_*` names) keeps its name.
+Edition, EKA1, DCT4 UPP SoC: the N-Gage QD's generation. Board `-M ngage` (`ngage.c` `ngage_nem4`); the QD is
+`-M ngageqd` (`ngage_rh29`; it was `-M ngage` until 2026-12-03, PR #3). Everything that applies to both (the board file,
+its options `ppm=`, `isi=`, `flash=`, `mmc=`, the ISI table, `ngage_*` names) keeps its name.
 
 Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 
@@ -63,10 +63,12 @@ select are taken from the 6600 [I]. 0xB6 is a key the QD lacks (host F6); where 
 
 ## Tools
 
-- `eka1/tools/ngage_phone.py --model ngagenem4` (window; phone flash `build/ngage/phones/ngagenem4.flash`),
-  `ngage_sess.py --model ngagenem4`, `ngage_run.py --model ngagenem4`; the QD is `--model ngage`.
+- `eka1/tools/ngage_phone.py --model ngage` (window; phone flash `build/ngage/phones/ngage.flash`),
+  `ngage_sess.py --model ngage`, `ngage_run.py --model ngage`; the QD is `--model ngageqd` (the tools' default).
+  A phone saved as `ngagenem4.flash` before the rename: `eka1/tools/ngage_migrate.py --apply` renames it to
+  `ngage.flash` (after moving a QD's `ngage.flash` to `ngageqd.flash`) and tags both with their model.
 - `tests/ngage_nem4_board_test.py` (no emulator): the values above, the key grid, and the machine/model/folder links.
-- `tests/ngage-boot-check.py --model ngagenem4` (reference `build/evidence/nem4/boot-ref-timequery.png`, made with
+- `tests/ngage-boot-check.py --model ngage` (reference `build/evidence/nem4/boot-ref-timequery.png`, made with
   `--save-ref` once the first UI screen is known good).
 
 ## Status

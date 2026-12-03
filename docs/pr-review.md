@@ -19,7 +19,7 @@ both repos, with the checks that caught real problems in PR #3 (Florin9doi, 2026
 |---|---|---|
 | Firmware or binaries | `git diff --numstat BASE refs/pr/N \| awk '$1=="-"'`; big hex arrays: are they generated from sources in the PR? | none; stub headers rebuild byte-for-byte from the PR's `.S` (`nos-standin/build.sh` into a scratch copy) |
 | .gitignore | every removed line: does a local dir of that name hold firmware? | `/eka1/extracted/`, `/eka1/output/` dropped: 100 MB of QD firmware would have been staged |
-| Renames of public names | machine names, `--model` values, default paths, flash file names | `-M ngage` became the NEM-4: a bare `ngage_phone.py` would boot the NEM-4 ROM on the owner's QD flash |
+| Renames of public names | machine names, `--model` values, default paths, flash file names | `-M ngage` became the NEM-4: a bare `ngage_phone.py` would boot the NEM-4 ROM on the owner's QD flash. Taken later (2026-12-03) with a migration: flash files name their model and the board refuses another model's, `eka1/tools/ngage_migrate.py` moves old checkouts, the old ignore lines stay |
 | Agent rules | diffs to `CLAUDE.md`, `.claude/skills/` | the PR changed the bring-up skill's agent policy (sonnet, fewer agents): an owner decision |
 | Shared code | `ngage.c`, `patches/qemu-ngage/*`, `omap_dma.c` patches: is every new behaviour gated to the new machine? | IrDA on, 0x0C120050, RTC, OMAP DMA registers all switched on for existing boards |
 | Guest-sized buffers | every buffer index or allocation from a guest register | 9500 IrDA TXFL (13 bits) into a 0x810-byte buffer: heap overflow; 6630 camera `g_realloc` from DMA counts |

@@ -5,7 +5,7 @@
  * This is the discovery stage (roadmap P1): only what the ROM is known to need is modelled,
  * every other physical access goes to a logging catch-all that remembers what was written
  * (reads return the last value, else 0), so polling loops and probes show up in the log:
- *   qemu-system-arm -M ngage -bios ROM.bin -d unimp,guest_errors -D ngage.log
+ *   qemu-system-arm -M ngageqd -bios ROM.bin -d unimp,guest_errors -D ngage.log
  *
  * The memory map and each modelled device answer a question in docs/eka1-ngage-questions.md:
  *   0x00000000  flash chip 0 (Intel CFI, x16), ROM.bin offsets 0..0xEFFFFF     Q1 Q4 Q12
@@ -22,7 +22,7 @@
  *               GPIO 0x0C15020C/0x0C150210 bits 7/8, frames by DMA from 0x0C150554)
  *   0x0C000000  UPP peripherals and internal SRAM (0x0C004000), virtual 0x58000000: catch-all
  *
- * Machines: -M ngage (N-Gage QD, RH-29), -M ngagenem4 (N-Gage, NEM-4) and -M nokia6600 (Nokia 6600, NHL-10, Symbian 7.0s,
+ * Machines: -M ngage (N-Gage, NEM-4), -M ngageqd (N-Gage QD, RH-29) and -M nokia6600 (Nokia 6600, NHL-10, Symbian 7.0s,
  * docs/devices/nokia-6600-nhl10/bring-up.md). Both are the same DCT4 UPP SoC; what differs per
  * phone (flash chips, ROM split, NOS entry, kernel addresses the workarounds use) is an
  * NgageModel below. Comments name N-Gage addresses unless they say otherwise.
@@ -2323,13 +2323,16 @@ static char *ngage_mmc_file;         /* -M ngage,mmc=FILE: the memory card image
 /*
  * Persistent flash (Q55): the phone's writes to its flash (C:, the internal user disk, and any
  * other block the OS programs) survive a restart. At exit every 64 KB block that differs from
- * the freshly composed image is saved to FILE ("NGFL1" + {chip, offset, 64 KB} records); at
+ * the freshly composed image is saved to FILE ("NGFL2", the model's name in 16 bytes, then {chip, offset, 64 KB}
+ * records; files saved before 2026-12-03 are "NGFL1" without the model, read as before and saved as NGFL2); at
  * start the image is composed as usual and the records are applied. So a changed ROM or stand-in
  * stays in effect for the blocks the phone never wrote, and without FILE nothing persists (each
  * boot formats C: and runs the first-boot factory settings again: ~75 s).
  */
 static uint8_t *ngage_flash_chip[NGAGE_MAX_CHIPS], *ngage_flash_pristine[NGAGE_MAX_CHIPS];
 static Notifier ngage_flash_exit;
+
+#define NGAGE_FLASH_MODEL_LEN 16        /* NGFL2: the model (machine) name the file belongs to, NUL-padded */
 
 static void ngage_flash_save(Notifier *n, void *data)
 {
@@ -2341,7 +2344,11 @@ static void ngage_flash_save(Notifier *n, void *data)
         error_report("ngage: flash=%s: cannot write: %s", ngage_flash_file, strerror(errno));
         return;
     }
-    fwrite("NGFL1", 1, 6, f);
+    char model[NGAGE_FLASH_MODEL_LEN] = { 0 };
+
+    strncpy(model, ngm->name, sizeof(model) - 1);
+    fwrite("NGFL2", 1, 6, f);
+    fwrite(model, 1, sizeof(model), f);
     for (uint32_t c = 0; c < ngm->nchips; c++) {
         for (uint32_t o = 0; o < NGAGE_FLASH_SIZE; o += NGAGE_FLASH_SECTOR) {
             if (memcmp(ngage_flash_chip[c] + o, ngage_flash_pristine[c] + o, NGAGE_FLASH_SECTOR)) {
@@ -2367,7 +2374,25 @@ static void ngage_flash_persist(void)
         ngage_flash_pristine[c] = g_memdup2(ngage_flash_chip[c], NGAGE_FLASH_SIZE);
     }
     if (g_file_get_contents(ngage_flash_file, &buf, &n, NULL)) {
-        if (n < 6 || memcmp(buf, "NGFL1", 6)) {
+        if (n >= 6 + NGAGE_FLASH_MODEL_LEN && !memcmp(buf, "NGFL2", 6)) {
+            char model[NGAGE_FLASH_MODEL_LEN + 1] = { 0 };
+
+            memcpy(model, buf + 6, NGAGE_FLASH_MODEL_LEN);
+            if (strcmp(model, ngm->name)) {
+                /* another phone's flash (regression flash_of_other_model: a QD phone booted as the NEM-4) */
+                error_report("ngage: flash=%s belongs to -M %s, not -M %s", ngage_flash_file, model, ngm->name);
+                exit(1);
+            }
+            pos = 6 + NGAGE_FLASH_MODEL_LEN;
+        } else if (n >= 6 && !memcmp(buf, "NGFL1", 6)) {
+            if (!strcmp(ngm->name, "ngage")) {
+                /* -M ngage was the N-Gage QD until 2026-12-03: an NGFL1 file under it is most likely a QD phone */
+                error_report("ngage: flash=%s was saved before -M ngage became the N-Gage (NEM-4) and has no model: "
+                             "a QD phone runs as -M ngageqd; tag a NEM-4 phone's file with "
+                             "eka1/tools/ngage_flash.py tag FILE ngage", ngage_flash_file);
+                exit(1);
+            }
+        } else {
             error_report("ngage: flash=%s: not a saved flash file", ngage_flash_file);
             exit(1);
         }
@@ -2461,7 +2486,7 @@ static const uint32_t ngage_rh29_nos_exports[][2] = {
 };
 
 static const NgageModel ngage_rh29 = {
-    .name = "ngage",
+    .name = "ngageqd",
     .nchips = 2,
     .rom_map = { { 0, 0x00f00000, 0 }, { 0x00f00000, 0x01100000, 1 } },
     .nrom_map = 2,
@@ -2490,7 +2515,7 @@ static const uint32_t ngage_nem4_nos_exports[][2] = {
 };
 
 static const NgageModel ngage_nem4 = {
-    .name = "ngagenem4",
+    .name = "ngage",
     .nchips = 3,
     .rom_map = { { 0, 0x00700000, 0 }, { 0x00700000, 0x00400000, 1 }, { 0x00b00000, 0x006c0000, 2 } },
     .nrom_map = 3,
@@ -3175,8 +3200,8 @@ static void ngage_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "ppm",
         "directory of extracted PPM flash segments (segment_*_<flash address>.bin)");
 
-    mc->desc = "Nokia N-Gage QD (RH-29, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
-    mc->init = ngage_init_rh29;
+    mc->desc = "Nokia N-Gage (NEM-4, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_nem4;
     mc->ignore_memory_transaction_failures = true;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("ti925t");
     mc->default_ram_size = 16 * MiB;           /* Q3 */
@@ -3190,21 +3215,21 @@ static const TypeInfo ngage_machine_type = {
     .interfaces = arm_machine_interfaces,
 };
 
-/* N-Gage (NEM-4): the same board and options, its own NgageModel. -M ngage stays the QD (the first machine of this
-   board; existing phones' flash files are QD phones) */
-static void ngage_nem4_class_init(ObjectClass *oc, const void *data)
+/* N-Gage QD (RH-29): the same board and options, its own NgageModel. Until 2026-12-03 the QD was -M ngage; flash
+   files saved before then carry no model and are refused by -M ngage (ngage_flash_persist) */
+static void ngage_rh29_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ngage_machine_class_init(oc, data);
-    mc->desc = "Nokia N-Gage (NEM-4, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
-    mc->init = ngage_init_nem4;
+    mc->desc = "Nokia N-Gage QD (RH-29, DCT4 UPP, Symbian 6.1 EKA1) bring-up board";
+    mc->init = ngage_init_rh29;
 }
 
-static const TypeInfo ngage_nem4_machine_type = {
-    .name = MACHINE_TYPE_NAME("ngagenem4"),
+static const TypeInfo ngage_rh29_machine_type = {
+    .name = MACHINE_TYPE_NAME("ngageqd"),
     .parent = TYPE_MACHINE,
-    .class_init = ngage_nem4_class_init,
+    .class_init = ngage_rh29_class_init,
     .interfaces = arm_machine_interfaces,
 };
 
@@ -3392,7 +3417,7 @@ static void ngage_machine_init(void)
     type_register_static(&ngage_rh51_machine_type);
     type_register_static(&ngage_rh67_machine_type);
     type_register_static(&ngage_machine_type);
-    type_register_static(&ngage_nem4_machine_type);
+    type_register_static(&ngage_rh29_machine_type);
     type_register_static(&ngage_nhl2_machine_type);
     type_register_static(&ngage_nhl8_machine_type);
     type_register_static(&ngage_nhl8x_machine_type);

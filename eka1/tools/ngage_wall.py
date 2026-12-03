@@ -3,7 +3,7 @@
 
   python3 eka1/tools/ngage_wall.py MODEL[:NAME] [MODEL[:NAME] ...] [--cols N] [--scale 2] [--fresh] [--keep]
 
-  e.g.  ngage_wall.py ngage ngagenem4 nokia6600 nokia7650
+  e.g.  ngage_wall.py ngageqd ngage nokia6600 nokia7650
         ngage_wall.py nokia6600 nokia6600:6600-b        two 6600s, each with its own flash
 
 Each phone is an ngage session (eka1/tools/ngage_sess.py) named phone-NAME with its flash in

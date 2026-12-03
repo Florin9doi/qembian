@@ -5,7 +5,7 @@
 #   src/qemu-ngage/nos-standin/build-clang.sh
 # Needs clang (integrated assembler), ld.lld and llvm-objcopy/llvm-nm; the generated headers are committed,
 # so building QEMU does not need them (tests/clang_toolchain_test.py: same bytes as the GCC build).
-#   nos_standin.S       -> ../hw/arm/ngage_nos_stub.h        (N-Gage QD, -M ngage)
+#   nos_standin.S       -> ../hw/arm/ngage_nos_stub.h        (N-Gage QD, -M ngageqd)
 #   nos_standin_nhl10.S -> ../hw/arm/ngage_nhl10_nos_stub.h  (Nokia 6600, -M nokia6600)
 #   nos_standin.S (NHL2) -> ../hw/arm/ngage_nhl2_nos_stub.h  (Nokia 7650, -M nokia7650)
 #   nos_standin_nhl10.S (RM-51) -> ../hw/arm/ngage_rm51_nos_stub.h (Nokia 3230, -M nokia3230)

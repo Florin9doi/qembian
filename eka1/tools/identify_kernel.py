@@ -4,10 +4,11 @@ Does not recover SDK symbols. Reads the original ordinal map, never overwrites i
 """
 import argparse, hashlib, json, pathlib, re, struct, urllib.parse, urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+QD = ROOT / 'rh29'                  # the N-Gage QD's extraction (kernel-api-map.json is its ekern, tracked in eka1/analysis)
 
 def build():
     original = json.loads((ROOT/'analysis/kernel-api-map.json').read_text())
-    rom = (ROOT/'output/rom/ROM.bin').read_bytes()
+    rom = (QD/'output/rom/ROM.bin').read_bytes()
     exports = {r['ordinal']: r for r in original['exports']}
     execs = {r['id']: r for r in original['exec']}
     def word(a): return struct.unpack_from('<I', rom, a-0x50000000)[0]
@@ -125,8 +126,8 @@ def build():
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--apply',action='store_true');ap.add_argument('--server',default='http://127.0.0.1:8089');a=ap.parse_args()
-    result=build();out=ROOT/'analysis/kernel-identifications.json';out.write_text(json.dumps(result,indent=2)+'\n')
-    rows=result['functions'];(ROOT/'analysis/kernel-identifications.tsv').write_text('kind\tid_or_ordinal\taddress\tname\tconfidence\tevidence\n'+''.join('\t'.join(str(r.get(k,'')) for k in ['kind','number','address','name','confidence','evidence'])+'\n' for r in rows))
+    result=build();out=QD/'analysis/kernel-identifications.json';out.write_text(json.dumps(result,indent=2)+'\n')
+    rows=result['functions'];(QD/'analysis/kernel-identifications.tsv').write_text('kind\tid_or_ordinal\taddress\tname\tconfidence\tevidence\n'+''.join('\t'.join(str(r.get(k,'')) for k in ['kind','number','address','name','confidence','evidence'])+'\n' for r in rows))
     if a.apply:
         def request(path,params=None):
             data=json.dumps(params).encode() if params is not None else None
@@ -143,7 +144,7 @@ def main():
             if 'prototype' in r:actions.append(('set_function_prototype',{'address':r['address'],'function_address':r['address'],'prototype':r['prototype']}))
             for endpoint,params in actions:
                 reply=request(endpoint,params);log.append(dict(address=r['address'],endpoint=endpoint,reply=reply))
-                (ROOT/'analysis/kernel-identifications-apply.json').write_text(json.dumps(log,indent=2)+'\n')
+                (QD/'analysis/kernel-identifications-apply.json').write_text(json.dumps(log,indent=2)+'\n')
                 response=json.loads(reply)
                 if 'error' in response or response.get('status') in ('error','failed'):raise SystemExit(reply)
         print('Applied',len(rows),'annotations')

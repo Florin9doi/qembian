@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Name another EKA1 ROM's user-side exports by ordinal from the N-Gage's named list.
 
-  port_exports.py ROM.bin FILES.json OUT.tsv [--names eka1/analysis/user-exports.tsv] [--base 0x50000000]
+  port_exports.py ROM.bin FILES.json OUT.tsv [--names eka1/rh29/analysis/user-exports.tsv] [--base 0x50000000]
 
 Symbian freezes export ordinals, so a module that exists in both ROMs keeps its names at the same
 ordinals (EUser 621/812 RThread::Kill/Panic sit 0x58 apart in the N-Gage's and the P910i's EUser).
@@ -22,7 +22,7 @@ def main():
     ap.add_argument('rom')
     ap.add_argument('files')
     ap.add_argument('out')
-    ap.add_argument('--names', default='eka1/analysis/user-exports.tsv')
+    ap.add_argument('--names', default='eka1/rh29/analysis/user-exports.tsv')
     ap.add_argument('--base', type=lambda s: int(s, 0), default=0x50000000)
     a = ap.parse_args()
     rom = open(a.rom, 'rb').read()

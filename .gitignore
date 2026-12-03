@@ -14,10 +14,14 @@ __pycache__/
 src/standins/_shared/isireplies.h
 # N-Gage (EKA1): firmware, extractions, generated analysis, Ghidra project, third-party sources
 # (eka1/README.md says how to regenerate each)
+# N-Gage QD (RH-29, -M ngageqd)
+/eka1/rh29_rom/
+/eka1/rh29/
+# the QD's locations before 2026-12-03 (firmware bytes in checkouts not yet moved by eka1/tools/ngage_migrate.py)
 /eka1/ngage_rom/
 /eka1/extracted/
 /eka1/output/
-# N-Gage (NEM-4, EKA1)
+# N-Gage (NEM-4, EKA1, -M ngage)
 /eka1/nem4_rom/
 /eka1/nem4/
 /eka1/analysis/*

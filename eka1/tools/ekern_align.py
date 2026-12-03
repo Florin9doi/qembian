@@ -13,7 +13,7 @@ Facts this relies on (see docs/eka1-ngage.md and docs/eka1-ngage-questions.md):
 Output: for every gap between anchors, the ordinal range, the candidate names and whether
 the gap is exact (as many names as slots: the mapping inside it is determined).
 
-usage: ekern_align.py WINS_EKERN.DLL [--out analysis/ekern-align.tsv]
+usage: ekern_align.py WINS_EKERN.DLL [--out rh29/analysis/ekern-align.tsv]
 """
 import argparse, pathlib, struct, subprocess, sys
 
@@ -61,7 +61,7 @@ def pe_export_names(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('wins_ekern', type=pathlib.Path)
-    ap.add_argument('--out', type=pathlib.Path, default=HERE.parent / 'analysis/ekern-align.tsv')
+    ap.add_argument('--out', type=pathlib.Path, default=HERE.parent / 'rh29/analysis/ekern-align.tsv')
     ap.add_argument('--apply', action='store_true', help='name the anchor/exact exports in Ghidra (REST)')
     ap.add_argument('--server', default='http://127.0.0.1:8089')
     ap.add_argument('--rom', type=pathlib.Path, default=HERE.parent / 'output/rom/ROM.bin')

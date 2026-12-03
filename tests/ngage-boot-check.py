@@ -2,8 +2,8 @@
 """Boot check for the ngage board's phones: the ROM still boots to its first UI screen, no fault.
 
 Run after every change to the ngage board (src/qemu-ngage/): the phones share it.
-  --model ngage (default): N-Gage QD (RH-29); reference = the time query on the idle wallpaper.
-  --model ngagenem4: N-Gage (NEM-4); reference = its first UI screen (build/evidence/nem4/).
+  --model ngageqd (default): N-Gage QD (RH-29); reference = the time query on the idle wallpaper.
+  --model ngage: N-Gage (NEM-4); reference = its first UI screen (build/evidence/nem4/).
   --model nokia7650: Nokia 7650; reference = the first-boot time query.
   --model nokia6600: Nokia 6600; reference = the first-boot time query. It also covers the 6600
     bring-up stalls (docs/devices/nokia-6600-nhl10/bring-up.md), e.g. regression isa_frame_heap
@@ -11,7 +11,7 @@ Run after every change to the ngage board (src/qemu-ngage/): the phones share it
     fails the check.
 Boots a throw-away session (agent-<model>chk) on a copy of a kept flash file, so C: needs no
 format, takes a screenshot every 2 s and passes when the screen matches the model's reference
-closely enough. References are firmware on screen: build/evidence/<model>/boot-ref-timequery.png
+closely enough. References are firmware on screen: build/evidence/<type code>/boot-ref-timequery.png (rh29, nem4, nhl10, nhl2)
 (git-ignored); --save-ref writes it from this run.
 
   python3 tests/ngage-boot-check.py [--model nokia6600] [--flash FILE] [--secs 90] [--save-ref]
@@ -40,11 +40,11 @@ closely enough. References are firmware on screen: build/evidence/<model>/boot-r
 import argparse, datetime, pathlib, shutil, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-FLASH = {'ngage': ROOT / 'build/ngage/phones/test.flash',
-         'ngagenem4': ROOT / 'build/ngage/phones/nem4-agent.flash',
+FLASH = {'ngageqd': ROOT / 'build/ngage/phones/test.flash',
+         'ngage': ROOT / 'build/ngage/phones/nem4-agent.flash',
          'nokia6600': ROOT / 'build/ngage/phones/nhl10-agent.flash',
          'nokia7650': ROOT / 'build/ngage/phones/nhl2-agent.flash'}
-EVIDENCE = {'ngage': 'ngage', 'ngagenem4': 'nem4', 'nokia6600': 'nhl10', 'nokia7650': 'nhl2'}
+EVIDENCE = {'ngageqd': 'rh29', 'ngage': 'nem4', 'nokia6600': 'nhl10', 'nokia7650': 'nhl2'}
 
 
 def load(p):
@@ -178,7 +178,7 @@ def camera(sess, tmp, idle_done=False, has_slide=True):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--model', default='ngage', choices=sorted(FLASH))
+    ap.add_argument('--model', default='ngageqd', choices=sorted(FLASH))
     ap.add_argument('--flash', help="a kept flash file to copy (default: the model's test phone)")
     ap.add_argument('--secs', type=float, default=90)
     ap.add_argument('--limit', type=float, default=6.0, help='mean difference that counts as a match')
@@ -190,7 +190,7 @@ def main():
     a = ap.parse_args()
     joy = 0.0
     SESS = [sys.executable, str(ROOT / 'eka1/tools/ngage_sess.py'), '-s',
-            'agent-ngchk' if a.model == 'ngage' else 'agent-%schk' % a.model]
+            'agent-ngchk' if a.model == 'ngageqd' else 'agent-%schk' % a.model]
     REF = ROOT / 'build/evidence' / EVIDENCE[a.model] / 'boot-ref-timequery.png'
     a.flash = a.flash or str(FLASH[a.model])
     if a.clock:
@@ -260,7 +260,7 @@ def main():
 # kernel time words [V 7650 ekern: UniversalTime 0x5030ABF8 = base + ticks * 15625 us]: base TTime (64-bit), the
 # 64-bit tick count (1/64 s), and the base's TTime for 2000-01-01 00:00 (ngage.c NGAGE_TTIME_2000)
 # (found by the 7650 UniversalTime's code: the same words in the N-Gage, QD, 3650 and 3660 kernels [V])
-KTIME = {m: (0x80006758, 0x800004ec) for m in ('ngagenem4', 'nokia3650', 'nokia3660')}
+KTIME = {m: (0x80006758, 0x800004ec) for m in ('ngage', 'nokia3650', 'nokia3660')}
 TTIME_2000 = 0x00e03ab44a676000
 
 

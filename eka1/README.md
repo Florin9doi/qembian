@@ -2,20 +2,24 @@
 
 The N-Gage work as a whole (status, running, debugging, next steps) is in
 [docs/eka1-ngage.md](../docs/eka1-ngage.md). This directory has the tools that turn the
-phone's flash files into the inputs the `ngage` QEMU board and the analysis need. Each phone's
-extraction has its own subfolder (`nem4/` for the N-Gage, `nhl10/` for the 6600, ...; the QD, the first, uses `output/` and `extracted/`).
+phone's flash files into the inputs the `ngage` QEMU board and the analysis need. Each phone has two folders:
+`<type>_rom/` for its flash files and `<type>/` for their extraction (`output/`, `extracted/`, `analysis/`):
+`rh29` for the N-Gage QD (`-M ngageqd`), `nem4` for the N-Gage (`-M ngage`), `nhl10` for the 6600, ...
+
+A checkout from before 2026-12-03 has the QD's files straight in `eka1/` (`ngage_rom/`, `output/`, `extracted/`,
+the generated part of `analysis/`) and `-M ngage` meaning the QD: `python3 tools/ngage_migrate.py` lists what it moves
+and renames (phones, sessions, flash file tags), `--apply` does it.
 
 ## What is tracked and what stays local
 
 | Path | In git | What it is |
 |---|---|---|
 | `tools/` | yes | extraction, naming, runner, session and window tools |
-| `dct4_extract.py`, `test_dct4_extract.py` | yes | the first DCT4 container extractor: it writes the PPM segments the board loads (`extracted/RH2941.026/`) |
-| `analysis/kernel-api-map.{json,tsv}` | yes | ekern's export and exec tables (addresses, ordinal labels) from a Ghidra pass; input to `identify_kernel.py`; no tool regenerates it |
-| `ngage_rom/` | no | the flash files `RH2941.0C1` (MCU) and `RH2941.026` (PPM) |
-| `extracted/`, `output/` | no | the QD's extracted firmware bytes (ROM.bin, the Z: tree, PPM segments) |
-| `nem4_rom/`, `nem4/` | no | N-Gage (NEM-4 V 4.03) flash files `nem440.3c1` / `nem440.326` and their extraction ([docs/devices/nokia-ngage-nem4/bring-up.md](../docs/devices/nokia-ngage-nem4/bring-up.md)) |
-| `analysis/` (the rest) | no | generated tables (commands below; `name_from_lib.py`, `identify_kernel.py`); eka1_extract.py's reports go next to its output (`-o`) |
+| `dct4_extract.py`, `test_dct4_extract.py` | yes | the first DCT4 container extractor: it writes the PPM segments the board loads (`rh29/extracted/RH2941.026/`) |
+| `analysis/kernel-api-map.{json,tsv}` | yes | the N-Gage QD's ekern export and exec tables (addresses, ordinal labels) from a Ghidra pass; input to `identify_kernel.py`; no tool regenerates it. Nothing else lives in `analysis/` |
+| `rh29_rom/` | no | N-Gage QD (RH-29 V 04.10) flash files `RH2941.0C1` (MCU) and `RH2941.026` (PPM) |
+| `rh29/` | no | their extraction: `output/` (ROM.bin, the Z: tree), `extracted/` (PPM segments), `analysis/` (generated tables: eka1_extract.py's reports, `name_from_lib.py`, `identify_kernel.py`, `ekern_align.py`) |
+| `nem4_rom/`, `nem4/` | no | N-Gage (NEM-4 V 4.03) flash files `nem440.3c1` / `nem440.326` and their extraction ([docs/devices/nokia-ngage-nem4/bring-up.md](../docs/devices/nokia-ngage-nem4/bring-up.md))
 | `tmp/` | no | the Ghidra project (`tmp/ghidra`) |
 | `references/` | no | third-party sources (TriX, EKA2L1, dumprom): naming references only, no code is copied |
 | `nhl10_rom/`, `nhl10/` | no | Nokia 6600 (NHL-10) flash files and their extraction ([docs/devices/nokia-6600-nhl10/bring-up.md](../docs/devices/nokia-6600-nhl10/bring-up.md)) |
@@ -24,26 +28,26 @@ Firmware bytes, extractions and screenshots are never committed (CLAUDE.md).
 
 ## Regenerating everything from the flash files
 
-Put `RH2941.0C1` and `RH2941.026` (RH-29 V 04.10) in `eka1/ngage_rom/`, then from `eka1/`:
+Put `RH2941.0C1` and `RH2941.026` (RH-29 V 04.10) in `eka1/rh29_rom/`, then from `eka1/`:
 
 ```sh
-# 1. ROM.bin, the Z: tree and the PPM overlay, with the reports next to it
+# 1. ROM.bin, the Z: tree and the PPM overlay, with the reports next to it (rh29/analysis)
 PYTHONDONTWRITEBYTECODE=1 python3 tools/eka1_extract.py \
-    ngage_rom/RH2941.0C1 ngage_rom/RH2941.026 -o output --report
-# 2. the PPM segments the board loads (-M ngage,ppm=eka1/extracted/RH2941.026)
-python3 dct4_extract.py ngage_rom/RH2941.0C1 ngage_rom/RH2941.026 -o extracted
+    rh29_rom/RH2941.0C1 rh29_rom/RH2941.026 -o rh29/output --report
+# 2. the PPM segments the board loads (-M ngageqd,ppm=eka1/rh29/extracted/RH2941.026)
+python3 dct4_extract.py rh29_rom/RH2941.0C1 rh29_rom/RH2941.026 -o rh29/extracted
 # 3. names of user-side exports from the Series 60 1.2 SDK import libraries
-python3 tools/name_from_lib.py <SDK>/epoc32/release/armi/urel      # -> analysis/user-exports.tsv
+python3 tools/name_from_lib.py <SDK>/epoc32/release/armi/urel      # -> rh29/analysis/user-exports.tsv
 # 4. kernel names (from analysis/kernel-api-map.json and the evidence file)
-python3 tools/identify_kernel.py                                    # -> analysis/kernel-*
-python3 tools/ekern_align.py <Series 60 0.9 SDK WINS EKERN.DLL>     # -> analysis/ekern-align.tsv
+python3 tools/identify_kernel.py                                    # -> rh29/analysis/kernel-*
+python3 tools/ekern_align.py <Series 60 0.9 SDK WINS EKERN.DLL>     # -> rh29/analysis/ekern-align.tsv
 ```
 
 `--apply` on steps 3 and 4 also labels the open ROM.bin in Ghidra (REST plugin, port 8089).
 `ngage_run.py`, `ngage_sess.py` and the stack scans name addresses from
-`output/rom/manifest.json` and `analysis/user-exports.tsv`, so run steps 1 and 3 first.
+`<type>/output/rom/manifest.json` and `<type>/analysis/user-exports.tsv`, so run steps 1 and 3 first.
 
-The N-Gage (NEM-4) the same way, into its own folder (`-M ngagenem4`, `--model ngagenem4`):
+The N-Gage (NEM-4) the same way, into its own folder (`-M ngage`, `--model ngage`):
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 tools/eka1_extract.py \

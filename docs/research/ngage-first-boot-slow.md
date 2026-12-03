@@ -5,7 +5,7 @@ the "freeze" was a different bug, fixed:** euart1.pdd's endless UART transmitter
 docs/devices/nokia-ngage-nem4/bring-up.md "Status"); a fresh NEM-4 now reaches the Time query in ~4 min. The notes
 below are the earlier (2026-11-26 morning) investigation of slow flash writes.
 
-Original status: **open** (2026-11-26). Expected: a factory-fresh N-Gage QD (`-M ngage` on HEAD f40e28d, RH-29 V 04.10)
+Original status: **open** (2026-11-26). Expected: a factory-fresh N-Gage QD (`-M ngage` on HEAD f40e28d, today `-M ngageqd`; RH-29 V 04.10)
 reaches SysAp in 1-2 min (docs/eka1-ngage.md says ~40 s to the logo, ~95 s to the UI, measured 2026-11-11).
 Observed: after 5-10 min it is still at the start-up stage with a white screen. A kept flash (second boot) is
 not affected. The N-Gage NEM-4 port (stashed, see the end) behaves the same, so this is a board problem.
@@ -15,10 +15,10 @@ Marks: [V] verified (run or code), [I] inferred.
 ## Reproduce
 
 ```sh
-# factory-fresh QD, session tools (baseline tree, eka1/output + eka1/extracted)
+# factory-fresh QD, session tools (extraction in eka1/rh29/)
 S="python3 eka1/tools/ngage_sess.py -s agent-qdfresh"
 rm -f build/ngage/phones/qdfresh-agent.flash
-$S start --model ngage --flash build/ngage/phones/qdfresh-agent.flash
+$S start --model ngageqd --flash build/ngage/phones/qdfresh-agent.flash
 $S objects | head -12; wc -l build/ngage/sess-agent-qdfresh/serial      # SysAp prints "CSysApAppUi..."
 ```
 
@@ -105,11 +105,12 @@ whether the idle WFI is involved.
   not (they hit the pflash command interface).
 - A/B against old commits: `git worktree add --detach DIR COMMIT`, symlink `downloads/`, run its
   `scripts/build-qemu-ngage.sh` (first build ~10 min, then incremental), run that binary on
-  `eka1/output/rom/ROM.bin` with `-M ngage,ppm=...,isi=...,flash=NEW` and wait for "SysAp" in the serial file.
+  the QD's ROM.bin with `-M ngage,ppm=...,isi=...,flash=NEW` (commits before 2026-12-03: `-M ngage` was the QD, its
+  ROM in `eka1/output/rom/`; today `-M ngageqd`, `eka1/rh29/output/rom/`) and wait for "SysAp" in the serial file.
 
 ## Related work (staged with this note)
 
-The first N-Gage (NEM-4 V 4.03) is `-M ngagenem4` (`--model ngagenem4` in the tools); the QD stays `-M ngage`, its
-extraction in `eka1/output/` and `eka1/extracted/`, the NEM-4's in `eka1/nem4/` (flash files `eka1/nem4_rom/`,
+The first N-Gage (NEM-4 V 4.03) is `-M ngage` (`--model ngage` in the tools); the QD is `-M ngageqd`, its
+extraction in `eka1/rh29/`, the NEM-4's in `eka1/nem4/` (flash files `eka1/rh29_rom/`, `eka1/nem4_rom/`,
 git-ignored). NEM-4 reached the NOKIA logo on its first boot, then the same slow flash phase:
 docs/devices/nokia-ngage-nem4/bring-up.md. The "Reproduce" commands above are the QD's.

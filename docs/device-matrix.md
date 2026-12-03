@@ -89,7 +89,8 @@ instance's `[overrides.sim]`).
 | E90 Communicator (`nokia-e90-ra6`) | S60 3rd FP1 | idle (Offline) on the inner display 800x352; the lid switches to the cover display 240x320 = HAL screen 1, its own panel in QEMU (2026-11-17) | GLES 1.1 on the host GPU (sygl; glprobe1 full screen) | - | - | personality sym92l91 (as N81/E71), lid = EKeyDeviceA/B + QEMU active panel (H-e90-two-panels; closing the lid during boot: white screen); QWERTY letters typed (5730 map, E90 matrix not read) (docs/devices/nokia-e90-ra6/bring-up.md) |
 | 6720 classic (`nokia-6720-rm424`) | S60 3rd FP2 | home screen after the first-boot region/date/time and Phone setup queries (2026-11-17) | software | as the E52 | - | its Hal.dll declares 2 screens (TV-out): patched to 1 (H-6720-one-screen); before, the window server died on the empty second screen and the phone stayed black (docs/devices/nokia-6720-rm424/bring-up.md) |
 | E52, E72, E5-00, N86, N97, N81 8GB, E71 | 3rd FP2 / 5th / FP1 | first-boot wizard or earlier (see `models/registry.toml`) | - | - | - | profile drafts |
-| N-Gage QD (RH-29, `-M ngage`, EKA1) | S60 1.x / Symbian 6.1 | idle, Menu, games from an MMC card image as E: (`-M ngage,mmc=`): Snakes plays, Crash Nitro Kart races (software 3D, >= 21 frames/s) | framebuffer (screen chunk) | - | stand-in NOS + ISI table; Bluetooth module minimal (stack starts, off) | the first EKA1 board; ~0.4 % host CPU at idle (docs/eka1-ngage.md) |
+| N-Gage QD (RH-29, `-M ngageqd`, EKA1) | S60 1.x / Symbian 6.1 | idle, Menu, games from an MMC card image as E: (`-M ngageqd,mmc=`): Snakes plays, Crash Nitro Kart races (software 3D, >= 21 frames/s) | framebuffer (screen chunk) | - | stand-in NOS + ISI table; Bluetooth module minimal (stack starts, off) | the first EKA1 board; ~0.4 % host CPU at idle (docs/eka1-ngage.md) |
+| N-Gage (NEM-4 V 4.03, `-M ngage`, the `ngage` board, EKA1) | S60 1.x / Symbian 6.1 | home screen (kept flash: first-boot Time query in ~2 min) | framebuffer (screen chunk) | - | stand-in NOS + ISI table | the QD's model at its own addresses (docs/devices/nokia-ngage-nem4/bring-up.md) |
 | 7650 (NHL-2NA, `-M nokia7650`, the `ngage` board, EKA1) | S60 1.0 / Symbian 6.1 | home screen after the first-boot time and date queries (2026-11-18); keypad and joystick; camera with a board test pattern (viewfinder, capture to JPEG) and the keypad slide (2026-11-26) | framebuffer (screen chunk, 12 bpp) | - | stand-in NOS (N-Gage replies) | docs/devices/nokia-7650-nhl2/bring-up.md |
 | 7610 / 6670 (RH-51 / RH-67 V 4.20, `-M nokia7610` / `nokia6670`, the `ngage` board, EKA1) | S60 2nd FP1 / Symbian 7.0s | home screen and Menu (joystick navigation) after the first-boot time and date queries (2026-11-26) | framebuffer (screen chunk, RGB565) | silent (the 3230's DevSound replies) | stand-in NOS over ISA_IF (the 3230's); no network | the 3230's ekern 0x22000 lower; docs/devices/nokia-7610-rh51/bring-up.md |
 | 6260 (RM-25 V 5.0536, `-M nokia6260`, the `ngage` board, EKA1) | S60 2nd FP1 / Symbian 7.0s | home screen and Menu after the first-boot time and date queries; keypad (its own 6x6 grid, line 5 on GPIO bit 19) and joystick (2026-11-26) | framebuffer (screen chunk, RGB565) | silent (the 3230's DevSound replies) | stand-in NOS over ISA_IF (the 3230's); no network | the 3230's ekern 0x4000 higher; docs/devices/nokia-6260-rm25/bring-up.md |
@@ -157,7 +158,8 @@ sydb): `eka1/tools/ngage_phone.py --model M` is the window, `eka1/tools/ngage_se
 
 | Phone | Board | Storage | Modem side | Display | State (2026-11-18) |
 |---|---|---|---|---|---|
-| N-Gage QD (RH-29) | `ngage` (DCT4 UPP: interrupt controller, timers, CBUS/UEM, MMC + DMA, Bluetooth LPRF) | NOR flash, kept per phone | NOS stand-in + ISI table | screen chunk | home screen, games from a card |
+| N-Gage QD (RH-29) | `ngageqd` (the `ngage` board, DCT4 UPP: interrupt controller, timers, CBUS/UEM, MMC + DMA, Bluetooth LPRF) | NOR flash, kept per phone | NOS stand-in + ISI table | screen chunk | home screen, games from a card |
+| N-Gage (NEM-4) | `ngage` (the QD's model at the NEM-4's addresses, three flash chips) | NOR flash, kept per phone | NOS stand-in + ISI table | screen chunk | home screen (docs/devices/nokia-ngage-nem4/bring-up.md) |
 | 7650 (NHL-2NA) | `nokia7650` (ngage variant) | NOR | NOS stand-in (N-Gage replies) | screen chunk 12 bpp | home screen, keypad, camera (test pattern) |
 | 3230 (RM-51) | `nokia3230` (ngage variant) | NOR (AMD command set, CFI02) | NOS stand-in over ISA_IF | screen chunk RGB565 | home screen, Menu |
 | 7610 (RH-51) / 6670 (RH-67) | `nokia7610` / `nokia6670` (ngage variant) | NOR (AMD command set, CFI02) | NOS stand-in over ISA_IF | screen chunk RGB565 | home screen, Menu |
@@ -239,8 +241,10 @@ Tested device (the reference) and the phones that work today (2026-11-18; detail
 - **EKA1 phones (Symbian 6.1-7.0s).** These run their own, unmodified kernel on a QEMU board per chip
   (`src/qemu-ngage/`, tools in `eka1/tools/`; one command each: `python3 eka1/tools/ngage_phone.py --model M`;
   overview in `docs/device-matrix.md` 2.2b):
-  - **N-Gage QD** (RH-29, Symbian 6.1, `--model ngage`): home screen, menu, games from a memory card image as E:
+  - **N-Gage QD** (RH-29, Symbian 6.1, `--model ngageqd`): home screen, menu, games from a memory card image as E:
     (`eka1/tools/ngage_card.py`): Snakes plays, Crash Nitro Kart races (`docs/eka1-ngage.md`).
+  - **N-Gage** (NEM-4 V 4.03, the first N-Gage, `--model ngage`): home screen
+    (`docs/devices/nokia-ngage-nem4/bring-up.md`).
   - **Nokia 7650** (NHL-2NA, Symbian 6.1, the first S60 phone, `--model nokia7650`) and **Nokia 6600** (NHL-10,
     Symbian 7.0s, `--model nokia6600`): start-up, first-boot time/date queries, home screen, keypad and joystick.
   - **Nokia 9500 Communicator** (RA-2, S80 2nd / Symbian 7.0s, `--model nokia9500`, on QEMU's OMAP1510 model):

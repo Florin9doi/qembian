@@ -4,7 +4,7 @@
 Reads ARMI import libraries (GCC 2.9 dlltool archives of PE-ARM COFF members:
 the idata$5 word is 0x80000000|ordinal, the external non-__imp_ symbol is the mangled name)
 and the ROM's TRomImageHeader export directories (e32rom.h, EKA1: iExportDirCount at 0x3C,
-iExportDir at 0x40). Writes analysis/user-exports.tsv; --apply labels the open ROM.bin in
+iExportDir at 0x40). Writes rh29/analysis/user-exports.tsv (the N-Gage QD's); --apply labels the open ROM.bin in
 Ghidra over the REST plugin (port 8089).
 
 A library is used for a ROM module only when its highest ordinal fits the module's export
@@ -84,7 +84,7 @@ def main():
     ap.add_argument('libdir', type=pathlib.Path, help='SDK epoc32/release/armi/urel (the .lib files)')
     ap.add_argument('--rom', type=pathlib.Path, default=ROOT / 'output/rom/ROM.bin')
     ap.add_argument('--manifest', type=pathlib.Path, default=ROOT / 'output/rom/manifest.json')
-    ap.add_argument('--out', type=pathlib.Path, default=ROOT / 'analysis/user-exports.tsv')
+    ap.add_argument('--out', type=pathlib.Path, default=ROOT / 'rh29/analysis/user-exports.tsv')
     ap.add_argument('--apply', action='store_true', help='label/rename in Ghidra (REST)')
     ap.add_argument('--server', default='http://127.0.0.1:8089')
     ap.add_argument('--only', help='comma-separated module names (e.g. euser.dll)')

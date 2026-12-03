@@ -141,7 +141,7 @@ Addresses are physical unless marked virtual. ROM offsets equal physical address
     - Starter runs RRfsClient::PerformRfs, the first-boot "restore factory settings"
       (43-68 s).
     Both happen because C: was blank on every boot.
-  - Board: `-M ngage,flash=FILE` saves the changed 64 KB flash blocks at exit and applies
+  - Board: `-M ngageqd,flash=FILE` (then `-M ngage`, the QD's name until 2026-12-03) saves the changed 64 KB flash blocks at exit and applies
     them at start. The second boot reaches the UI at ~90 s.
   - [V] The ~40 s pause left on later boots was Starter in PerformRfs again: RfsServer runs
     RFormat::Next, because NOS item 12 = 105 tells Starter "format the user area". With a
@@ -533,7 +533,7 @@ Addresses are physical unless marked virtual. ROM offsets equal physical address
   - [V] That entry's digest matches the MD5 of tree + data. So the bootstrap check is plain
     MD5 over flash, and Q12's mismatch on the MCU entry must come from MCU bytes that differ
     from flash, i.e. the scrambled NOS (Q20).
-  - Board: `-M ngage,ppm=eka1/extracted/RH2941.026` (the runner's default) loads the
+  - Board: `-M ngageqd,ppm=eka1/rh29/extracted/RH2941.026` (the runner's default) loads the
     segments: the boot block before the patches, the rest into the chips.
 
 - **Q22. The power model.** [V] The kernel init (0x5032b924) calls the power model at
