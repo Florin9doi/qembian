@@ -14,7 +14,7 @@ command is answered with that error (KErrNotReady).
 | 1001 | LightsOn | i32 target, i32 intensity 0..100 (0 = current), i32 fadeIn | display: on at intensity |
 | 1002 | LightsOnSensor | i32 target, i32 sensitivity, i32 fadeIn | display: on at the sensitivity level (no light sensor on the host) [I] |
 | 1003 | LightsBlink | target, intensity, i32 onMs, i32 offMs | shown lit |
-| 1004 | LightsOff | target, i32 fadeOut | display: brightness 0 + panel off (the 808's screen-off: there is no other call) |
+| 1004 | LightsOff | target, i32 fadeOut | display: brightness 0 + panel off (the 808's screen-off: there is no other call); on an OLED host (HOST_PANEL=oled) while the display is in partial mode (the GL channel's GLCHAN_W_PARTIAL: the big-clock screensaver): brightness HOST_IDLE_BRIGHTNESS % and the GL server shows only the band (`panel=idle`, H-idle-band, docs/research/808-idle-screen.md) |
 | 1005 | SetIntensity | target, intensity | the level for 1001 with 0, applied if lit by 1001 |
 | 1006 | SetSensorSensitivity | i32 1..100 | the level while lit by 1002, applied at once |
 | 1007 | SetColor | target, u8 r, g, b, pad, i32 default | KErrNotSupported |

@@ -152,7 +152,14 @@ TBool VirtualFree(LPVOID aAddr, SIZE_T aSize, DWORD aType)
 		{
 		TUint32 size = ((TUint32)aAddr + aSize + 0xfff - base) & ~0xfffu;
 		HostedGuestMemChanged(base, size);
-		hdiscard(base, size);				// zero on next commit
+		// zero on next commit. Review 2026-12-02: a failed discard was ignored, and the next commit would show the old
+		// process's bytes: it stops the kernel instead (the nucleus's hole punch on a memfd: not expected to fail)
+		TInt d = hdiscard(base, size);
+		if (d != 0)
+			{
+			hprintf("HOSTED: decommit %08x+%x: discard failed (%d): stopping\n", base, size, d);
+			hexit(70);
+			}
 		ok = hprotect(base, size, 0) == 0;
 		SetState(base, size, 1);
 		}

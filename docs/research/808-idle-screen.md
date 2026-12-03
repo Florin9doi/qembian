@@ -70,7 +70,48 @@ shows the clock. On the Pixel the same `panel=off` becomes `GLCHAN_W_PANEL` -> g
    (hacks.md: panel effects only on the VM's own screen copy) and the key strip stays drawn while lit.
    Not a cause: the screensaver itself works (drawn, updated each minute) [V].
 
-## 4. Proposal (not implemented)
+## 4. As built (2026-12-01, H-idle-band)
+
+- **Guest protocol** (device profile): `models/nokia-808-rm807/model.toml` d_display `config = { partial = 0,
+  partial_belle = 1 }`. `src/standins/d_display/d_display.cpp` `BellePartialCtl`: ctl 7 {start, end, a3, a4} checks the
+  band against the panel rows (end inclusive; end = panel rows taken as the last row, as for the N95's ctl 3) and
+  programs PARTIAL_START/END/MODE (on, full colour, rows) through `SetPartial`, logging `SYBSTUB: DisplayDriver partial
+  display (Belle) panel rows S..E`; ctl 8 clears it; ctl 9 writes 0 (r_display ord24 = `DoControl(9, &v)` with v = 0
+  before the call, returns v [V Ghidra]; the screensaver went on to ctl 7 after 0 [V]; meaning [I]). The band is shown in
+  full colour, a3/a4 ignored [I]. QEMU (syborg_fb) and the hosted board (`HostedFbCompose`) already render the band.
+- **Band to the GL server**: `hboard.cpp` FbWrite of PARTIAL_MODE (written last by SetPartial) -> `HostedGlPartial`
+  (`hgl.cpp`) -> GLCHAN_W_PARTIAL / _START / _END (words 178-180, `syborg_glchan.h`) + a ring.
+- **Host panel** (host profile, `tools/hosted/host_panel.py`): `[host] panel = "oled" | "lcd"` (default lcd; anything else
+  refused at bundle time), `idle_brightness = 1..100` (percent of max_brightness, default 5). google-sargo: oled, 5.
+  The bundle's run.sh gives the KMS GL server `--panel P --idle-brightness N --backlight DIR`; the light service gets
+  HOST_PANEL / HOST_IDLE_BRIGHTNESS like every [host] key.
+- **Decision** (`glserver.c` `panel_tick`, rule `sygl_panel_state` in `syborg_gl_present.h`): light on = lit; light off +
+  band + oled = idle (DPMS on, backlight idle level, `kms_overlay` clears everything outside `sygl_band_rect` to black,
+  key strip included, `sygl_strip_hit` ignored in both touch readers); light off otherwise = dark (DPMS off, as before).
+  Darker states wait 500 ms (the old panel-off delay), lighter ones apply at once; a band that moves re-presents the
+  frame. The applied state is published in GLCHAN_W_PANEL_SHOWN (181; 1 + lit/idle/dark), also without a panel.
+- **Light service**: LightsOff on an OLED host while the channel's band is on writes the idle level instead of 0 and
+  logs `panel=idle` (otherwise the panel would go black for the 500 ms before glserver takes over).
+
+Tests: `tests/oled_idle_test.py` (state rule incl. `test_808_idle_clock_not_blanked_on_oled_host`, lcd still dark, band
+rows at 3x, band moving per minute, strip black), `tests/glserver_panel_test.py` (the server loop: oled idle, lcd dark,
+the delay, band moves, partial left -> dark, re-entered -> idle at once), `tests/hostbridge_hwrm_test.py` LightIdleClock
+(light.py levels, profile defaults), `tests/hosted_host_profile_test.py` HostPanelTest (keys, defaults, bad values
+refused, run.sh), `tests/touch_mt_test.c` (strip inert while idle), hosted `kn_gl` (registers -> channel words).
+
+Verified 2026-12-01 (`build/evidence/idle-screen/as-built/`):
+- QEMU, isolated session (seed, stock settings, ROM composed with the change): at 137.37 s ctl 9 -> 0, ctl 7 {60, 172} ->
+  `partial display (Belle) panel rows 60..172`; LightsOff target 7 at ~141 s; the window shows only the clock band
+  (`idle-qemu.png`); at 190.46 s the band moved to 65..177 with the minute (`idle-qemu-moved.png`); the Menu key ->
+  ctl 8 `partial display (Belle) left` and the full lock screen (`woken.png`).
+- Hosted VM (htest --phone --gl): the same ctl 9/7 sequence, the board's composed screen shows only the band
+  (`hosted-idle.png`) and the GL channel carries PARTIAL 7 / 60 / 172. Two bugs found on the way, both with regression
+  tests: the hosted test loader cut the board config at 510 chars (the 808's is 537: `d_display.rows=640` was lost,
+  320 panel rows; tests/boardconfig_fits_test.py), and the hosted window (tools/hosted/phone.py) showed the GL frame
+  over the board's partial composition (tests/oled_idle_test.py HostedWindow).
+- Not yet seen on the Pixel's own panel (KMS idle path): see phone-services.md checklist row 3b.
+
+## 5. Proposal (as written before the build)
 
 Two separate facts, two places (docs/devices.md: no per-device literals in code):
 - **The guest's protocol** (device profile): declare Belle's partial-mode controls on the d_display stand-in, e.g.

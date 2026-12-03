@@ -112,6 +112,7 @@ public:
 	TInt iExeDataFd;
 	TLinAddr iExeDataAlias;
 	SLocalSpace* iLocalSpace;		// hosted: its process-local chunks (NULL until the first)
+	TInt iWsdFd;					// hosted: its memory file of the WSD window (large DLL data, KWsdWinBase), -1 = none
 	};
 
 /******************************************************************
@@ -119,14 +120,18 @@ public:
  ******************************************************************/
 // hosted: DLL .data+.bss of at least this many bytes are swapped by mapping (DWin32CodeSeg::iWsdMap)
 const TInt KWsdMapMin = 0x4000;
+// hosted: such DLLs' data is placed in one window of the DLL data region; each process holds all of its large DLL
+// data in one sparse memory file (offset = address - KWsdWinBase), and a process switch maps that file over the
+// window once, whatever the number of DLLs (mutils.cpp HostedWsdWinSwitch)
+const TLinAddr KWsdWinBase = 0x7c000000u, KWsdWinSize = 0x02000000u;
 
 struct SProcessDllDataBlock
 	{
 	DWin32CodeSeg* iCodeSeg;
 	TAny* iDataCopy;			// copy of .data
 	TAny* iBssCopy;				// copy of .bss
-	TInt iFd;					// hosted: a large RAM DLL's .data+.bss: this process's memory file (iDataCopy is
-								// its kernel view, mapped at the DLL's address on switch-in), else -1
+	TInt iFd;					// hosted: a large RAM DLL's .data+.bss (in the WSD window): the process's window file
+								// (iWsdFd, not owned; iDataCopy is the kernel's view of its pages), else -1
 	};
 
 /********************************************

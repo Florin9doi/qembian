@@ -11,7 +11,7 @@
 
 extern void HostedStartSystemTimer(TInt aPeriodUs);
 extern TInt HostedExecTrapInit(TLinAddr aLo, TLinAddr aHi);
-extern volatile TUint32 HostedExecTraps;
+extern volatile TUint32 HostedExecCalls;
 
 static TUint32 Base, Size, ExpDir, StubLo, StubHi;
 static char RomPath[128];
@@ -101,11 +101,11 @@ static void UserFn(TAny*)
 	TInt len = ((TStrLen)Export(596))(hello);
 	TInt cmp = ((TCompare)Export(523))(hello, 6, other, 7);
 	TInt same = ((TCompare)Export(523))(hello, 6, hello, 6);
-	TUint32 traps0 = HostedExecTraps;
+	TUint32 traps0 = HostedExecCalls;
 	TUint tick = ((TTick)Export(674))();
 	TUint ntick = ((TTick)Export(2103))();
 	TUint fc = ((TTick)Export(584))();
-	TUint32 traps = HostedExecTraps - traps0;
+	TUint32 traps = HostedExecCalls - traps0;
 	me.iInKernel = 1;
 	HCHECK(len == 6, "Nokia User::StringLength(\"hosted\") = %d", len);
 	HCHECK(cmp < 0 && same == 0, "Nokia Mem::Compare: %d (hosted < hostile), %d (equal)", cmp, same);

@@ -26,6 +26,8 @@ typedef struct xj_extra {
 	uint32_t status;		/* 0 ok; 1 emit failed; 2 read_state disagreed with the exit's state; 3 lift failed */
 	uint32_t blocks, faults_by_signal, host_insns, guest_insns;
 	uint32_t rechecks;		/* XB_EXIT_RECHECK exits (XB_OPT_CHECKS) */
+	uint32_t data_blocks;		/* blocks that began in the scratch page: its data run as code (a computed branch
+					 * there), which the case's own stores may change (xfuzz.py jit_diffs) */
 } xj_extra;
 
 #define CODE_BASE ((void *)0x6000000000ull)
@@ -211,6 +213,7 @@ static void run_eval(const xt_case *c, xt_result *r, xj_extra *x)
 			break;
 		xe_result res;
 		x->blocks++;
+		x->data_blocks += ctx.r[15] >= XT_SCRATCH_PAGE && ctx.r[15] < XT_SCRATCH_PAGE + XT_SCRATCH_SIZE;
 		if (xe_run(&b, &ctx, &env, Temps, 8192, &res) != XE_OK) {
 			r->kind = XT_OTHER;
 			r->pc = ctx.r[15];
@@ -319,6 +322,7 @@ static void run_jit(const xt_case *c, xt_result *r, xj_extra *x)
 		if (lift(&ctx, &b, r, x, recheck ? 1 : 64, XB_LIFT_OPTIONS(Opts)))
 			break;
 		x->blocks++;
+		x->data_blocks += ctx.r[15] >= XT_SCRATCH_PAGE && ctx.r[15] < XT_SCRATCH_PAGE + XT_SCRATCH_SIZE;
 		/* XB_OPT_LITERAL: the case's code region is the read-only window (cases never store into it [inferred]: a
 		 * mismatch here would show one) */
 		uint32_t pc = ctx.r[15], rb = pc >= XT_THUMB_REGION ? XT_THUMB_REGION : XT_ARM_REGION;
@@ -801,6 +805,387 @@ static int dump_mode(void)
 	return 0;
 }
 
+/* --preempt (review 2026-12-02): the scheduler parks a thread at any host instruction and runs another. Thread A runs a
+ * guest atomic (swp, swpb, an ldrex/add/strex increment, the same with ldrexd/strexd) with a brk at host instruction k;
+ * the SIGTRAP handler puts the word back and runs thread B's whole atomic on the same word (its own copy of the block),
+ * then A resumes at k. For every k the outcome must be one of the two serial orders. Before the fix (swp = load + store,
+ * strex = reservation check + plain store) A and B both read the old value at some k */
+static xr_thread ThrB __attribute__((aligned(64)));
+static xg_context PCtxA, PCtxB;
+static uint8_t *PCodeA, *PCodeB;
+static uint32_t PTrapOff, PTrapWord, PKind;
+static volatile int PTrapped;
+#define PADDR (XT_SCRATCH_PAGE + 0x100u)
+static const uint32_t PProg[4][4] = {
+	{ 0xe1020091u },					/* swp r0, r1, [r2] */
+	{ 0xe1420091u },					/* swpb r0, r1, [r2] */
+	{ 0xe1920f9fu, 0xe2800001u, 0xe1823f90u },		/* ldrex r0, [r2]; add r0, r0, #1; strex r3, r0, [r2] */
+	{ 0xe1b24f9fu, 0xe2844001u, 0xe1a23f94u },		/* ldrexd r4, r5, [r2]; add r4, r4, #1; strexd r3, r4, r5, [r2] */
+};
+static const uint32_t PLen[4] = { 1, 1, 3, 3 };
+
+static void p_ctx(xg_context *c, uint32_t val)
+{
+	memset(c, 0, sizeof *c);
+	c->r[1] = val;
+	c->r[2] = PADDR;
+	c->r[3] = 7;
+	c->r[15] = XT_ARM_REGION;
+}
+
+/* one pass of the atomic on thread t (until its strex succeeds); 0 = ok */
+static int p_run(xr_thread *t, xg_context *c, uint8_t *code)
+{
+	for (int tries = 0; tries < 64; tries++) {
+		c->r[15] = XT_ARM_REGION;
+		t->ctx = c;
+		t->epoch = FakeEpoch;
+		uint32_t target = 0;
+		uint32_t why = xb_a64_run(t, code, &target);
+		if (why != XB_EXIT_BRANCH && why != XB_EXIT_LINK)
+			return 1;
+		if (PKind < 2 || c->r[3] == 0)
+			return 0;
+	}
+	return 2;
+}
+
+static void on_trap(int sig, siginfo_t *si, void *uv)
+{
+	(void)sig;
+	(void)si;
+	ucontext_t *uc = uv;
+	if (uc->uc_mcontext.pc != (uint64_t)(uintptr_t)(PCodeA + PTrapOff)) {
+		sig_write("xj_harness: a trap outside the patched word\n");
+		_exit(5);
+	}
+	memcpy(PCodeA + PTrapOff, &PTrapWord, 4);
+	flush(PCodeA + PTrapOff, 4);
+	PTrapped = 1;
+	p_ctx(&PCtxB, 2);
+	if (p_run(&ThrB, &PCtxB, PCodeB))
+		PTrapped = 2;
+}
+
+static uint32_t p_emit(uint8_t *at)
+{
+	memcpy(Arm, PProg[PKind], 4 * PLen[PKind]);
+	xi_block b;
+	xi_init(&b, XT_ARM_REGION, 0, Ops, 4096, Insns, 256);
+	xi_lift_limits lim = { (uint16_t)PLen[PKind], XB_LIFT_OPTIONS(Opts), 0, 0 };
+	if (xi_lift_block(Arm, 4 * PLen[PKind], XT_ARM_REGION, 0, &lim, &b) != XI_OK)
+		return 0;
+	xb_out o = { .code = at, .code_size = 0x10000, .faults = Faults, .max_faults = 4096, .opts = Opts, .sites = Sites,
+	             .max_sites = 1024, .rstub = RStub };
+	xb_work w = { Work, sizeof Work };
+	if (xb_a64_emit_block(&b, &o, &w) != XB_OK)
+		return 0;
+	flush(at, o.code_used);
+	return o.code_used / 4;
+}
+
+static int preempt_mode(void)
+{
+	ThrB = Thr;
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = on_trap;
+	sa.sa_flags = SA_SIGINFO;
+	sigaction(SIGTRAP, &sa, 0);
+	PCodeA = Code;
+	PCodeB = Code + 0x20000;
+	int bad = 0;
+	for (PKind = 0; PKind < 4; PKind++) {
+		uint32_t na = p_emit(PCodeA), nb = p_emit(PCodeB), hit = 0;
+		if (!na || !nb) {
+			printf("FAIL kind %u: lift/emit\n", PKind);
+			bad++;
+			continue;
+		}
+		for (uint32_t k = 0; k < na; k++) {
+			volatile uint64_t *m = (volatile uint64_t *)(uintptr_t)PADDR;
+			*m = 0;
+			p_ctx(&PCtxA, 1);
+			PTrapOff = 4 * k;
+			memcpy(&PTrapWord, PCodeA + PTrapOff, 4);
+			uint32_t brk = 0xd4200000u;
+			memcpy(PCodeA + PTrapOff, &brk, 4);
+			flush(PCodeA + PTrapOff, 4);
+			PTrapped = 0;
+			int ra = p_run(&Thr, &PCtxA, PCodeA);
+			if (!PTrapped) {	/* not on the path taken: put it back */
+				memcpy(PCodeA + PTrapOff, &PTrapWord, 4);
+				flush(PCodeA + PTrapOff, 4);
+				continue;
+			}
+			hit++;
+			uint64_t mem = *m;
+			int ok;
+			if (PKind < 2) {	/* exchange: A put 1, B put 2, each got what was there */
+				uint32_t a0 = PCtxA.r[0], b0 = PCtxB.r[0];
+				ok = (a0 == 0 && b0 == 1 && mem == 2) || (b0 == 0 && a0 == 2 && mem == 1);
+			} else {		/* two increments */
+				ok = mem == 2 && PCtxA.r[3] == 0 && PCtxB.r[3] == 0;
+			}
+			if (ra || PTrapped != 1 || !ok) {
+				printf("FAIL kind %u host insn %u: run %d/%d A r0 %u r3 %u B r0 %u r3 %u memory %llu\n", PKind, k, ra,
+				       PTrapped, PCtxA.r[0], PCtxA.r[3], PCtxB.r[0], PCtxB.r[3], (unsigned long long)mem);
+				bad++;
+			}
+		}
+		printf("kind %u: %u host instructions, %u stopped at\n", PKind, na, hit);
+	}
+	printf("preempt failures %d\n", bad);
+	return bad != 0;
+}
+
+/* --preempt-random SEED N (tools/xlat/fuzz/xfuzz.py mode atomic): --preempt with random programs. Thread A and B each
+ * run one atomic of a random kind (swp, swpb, ldrex{,b,h,d}/add/strex*) with random registers, increments, values, a
+ * random 8-aligned address and random memory; A stops at every host instruction of its block, B runs its whole atomic
+ * there, A resumes. The memory and both register files must equal one of the two serial orders (a model of the kinds,
+ * below). Failures print a FAIL line with the seed and case */
+typedef struct rprog {
+	uint32_t kind;		/* 0 swp, 1 swpb, 2 word, 3 doubleword, 4 byte, 5 halfword increment (ldrex/add/strex) */
+	uint32_t rd, rm, rn, rs, imm;
+	uint32_t w[3], len;
+} rprog;
+static rprog RA, RB;
+static xg_context RCtxB0;
+static volatile int RTrapped;
+static uint64_t RState;
+
+static uint32_t rrand(void)
+{
+	RState ^= RState << 13;
+	RState ^= RState >> 7;
+	RState ^= RState << 17;
+	return (uint32_t)(RState >> 11);
+}
+
+static uint32_t rpick(uint32_t used)
+{
+	for (;;) {
+		uint32_t r = rrand() % 13;
+		if (!(used >> r & 1))
+			return r;
+	}
+}
+
+static void rmake(rprog *p)
+{
+	p->kind = rrand() % 6;
+	uint32_t used = 0;
+	if (p->kind < 2) {
+		p->rn = rpick(0);
+		p->rm = rpick(1u << p->rn);
+		p->rd = rrand() % 4 ? rpick(1u << p->rn) : p->rm;	/* swp rd, rd, [rn] too */
+		p->w[0] = (p->kind ? 0xe1400090u : 0xe1000090u) | p->rn << 16 | p->rd << 12 | p->rm;
+		p->len = 1;
+		return;
+	}
+	if (p->kind == 3) {
+		p->rd = 2 * (rrand() % 6);		/* even, r0..r10 (rt2 = rd + 1) */
+		used = 3u << p->rd;
+	} else {
+		p->rd = rpick(0);
+		used = 1u << p->rd;
+	}
+	p->rn = rpick(used);
+	p->rs = rpick(used | 1u << p->rn);
+	p->imm = 1 + rrand() % 255;
+	static const uint32_t ld[6] = { 0, 0, 0xe1900f9fu, 0xe1b00f9fu, 0xe1d00f9fu, 0xe1f00f9fu };
+	static const uint32_t st[6] = { 0, 0, 0xe1800f90u, 0xe1a00f90u, 0xe1c00f90u, 0xe1e00f90u };
+	p->w[0] = ld[p->kind] | p->rn << 16 | p->rd << 12;
+	p->w[1] = 0xe2800000u | p->rd << 16 | p->rd << 12 | p->imm;
+	p->w[2] = st[p->kind] | p->rn << 16 | p->rs << 12 | p->rd;
+	p->len = 3;
+}
+
+/* the model: p run whole on registers r and the 8 bytes at m */
+static void rapply(const rprog *p, uint32_t *r, uint8_t *m)
+{
+	uint32_t v;
+	switch (p->kind) {
+	case 0:
+		memcpy(&v, m, 4);
+		memcpy(m, &r[p->rm], 4);
+		r[p->rd] = v;
+		return;
+	case 1:
+		v = m[0];
+		m[0] = (uint8_t)r[p->rm];
+		r[p->rd] = v;
+		return;
+	case 2:
+		memcpy(&v, m, 4);
+		v += p->imm;
+		memcpy(m, &v, 4);
+		break;
+	case 3:
+		memcpy(&v, m, 4);
+		v += p->imm;
+		memcpy(m, &v, 4);
+		memcpy(&r[p->rd + 1], m + 4, 4);
+		break;
+	case 4:
+		v = m[0] + p->imm;
+		m[0] = (uint8_t)v;
+		break;
+	default: {
+		uint16_t h;
+		memcpy(&h, m, 2);
+		v = (uint32_t)h + p->imm;
+		h = (uint16_t)v;
+		memcpy(m, &h, 2);
+		break;
+	}
+	}
+	r[p->rd] = v;
+	r[p->rs] = 0;
+}
+
+static uint32_t remit(const rprog *p, uint8_t *at)
+{
+	memcpy(Arm, p->w, 4 * p->len);
+	xi_block b;
+	xi_init(&b, XT_ARM_REGION, 0, Ops, 4096, Insns, 256);
+	xi_lift_limits lim = { (uint16_t)p->len, XB_LIFT_OPTIONS(Opts), 0, 0 };
+	if (xi_lift_block(Arm, 4 * p->len, XT_ARM_REGION, 0, &lim, &b) != XI_OK)
+		return 0;
+	xb_out o = { .code = at, .code_size = 0x10000, .faults = Faults, .max_faults = 4096, .opts = Opts, .sites = Sites,
+	             .max_sites = 1024, .rstub = RStub };
+	xb_work w = { Work, sizeof Work };
+	if (xb_a64_emit_block(&b, &o, &w) != XB_OK)
+		return 0;
+	flush(at, o.code_used);
+	return o.code_used / 4;
+}
+
+static int rrun(const rprog *p, xr_thread *t, xg_context *c, uint8_t *code)
+{
+	for (int tries = 0; tries < 64; tries++) {
+		c->r[15] = XT_ARM_REGION;
+		t->ctx = c;
+		t->epoch = FakeEpoch;
+		uint32_t target = 0;
+		uint32_t why = xb_a64_run(t, code, &target);
+		if (why != XB_EXIT_BRANCH && why != XB_EXIT_LINK)
+			return 1;
+		if (p->kind < 2 || c->r[p->rs] == 0)
+			return 0;
+	}
+	return 2;
+}
+
+static void on_rtrap(int sig, siginfo_t *si, void *uv)
+{
+	(void)sig;
+	(void)si;
+	ucontext_t *uc = uv;
+	if (uc->uc_mcontext.pc != (uint64_t)(uintptr_t)(PCodeA + PTrapOff)) {
+		sig_write("xj_harness: a trap outside the patched word\n");
+		_exit(5);
+	}
+	memcpy(PCodeA + PTrapOff, &PTrapWord, 4);
+	flush(PCodeA + PTrapOff, 4);
+	RTrapped = 1;
+	PCtxB = RCtxB0;
+	if (rrun(&RB, &ThrB, &PCtxB, PCodeB))
+		RTrapped = 2;
+}
+
+static int preempt_random(uint64_t seed, uint32_t n)
+{
+	ThrB = Thr;
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = on_rtrap;
+	sa.sa_flags = SA_SIGINFO;
+	sigaction(SIGTRAP, &sa, 0);
+	PCodeA = Code;
+	PCodeB = Code + 0x20000;
+	int bad = 0;
+	uint32_t stops = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		RState = (seed * 0x9e3779b97f4a7c15ull) ^ (i + 1) * 0xbf58476d1ce4e5b9ull;
+		if (!RState)
+			RState = 1;
+		rmake(&RA);
+		rmake(&RB);
+		uint32_t addr = XT_SCRATCH_PAGE + 0x100u + 8u * (rrand() % 64);
+		uint8_t m0[8];
+		for (int j = 0; j < 8; j++)
+			m0[j] = (uint8_t)(rrand() % 4 ? rrand() : (rrand() & 1) * 0xff);
+		xg_context a0, b0;
+		memset(&a0, 0, sizeof a0);
+		memset(&b0, 0, sizeof b0);
+		for (int r = 0; r < 13; r++) {
+			a0.r[r] = rrand();
+			b0.r[r] = rrand();
+		}
+		a0.r[RA.rn] = addr;
+		b0.r[RB.rn] = addr;
+		RCtxB0 = b0;
+		/* the two serial orders */
+		uint32_t ab_a[16], ab_b[16], ba_a[16], ba_b[16];
+		uint8_t ab_m[8], ba_m[8];
+		memcpy(ab_a, a0.r, sizeof ab_a);
+		memcpy(ab_b, b0.r, sizeof ab_b);
+		memcpy(ba_a, a0.r, sizeof ba_a);
+		memcpy(ba_b, b0.r, sizeof ba_b);
+		memcpy(ab_m, m0, 8);
+		memcpy(ba_m, m0, 8);
+		rapply(&RA, ab_a, ab_m);
+		rapply(&RB, ab_b, ab_m);
+		rapply(&RB, ba_b, ba_m);
+		rapply(&RA, ba_a, ba_m);
+		PKind = 0;
+		uint32_t na = remit(&RA, PCodeA), nb = remit(&RB, PCodeB);
+		if (!na || !nb) {
+			printf("FAIL seed %llu case %u: lift/emit (kinds %u %u)\n", (unsigned long long)seed, i, RA.kind, RB.kind);
+			bad++;
+			continue;
+		}
+		for (uint32_t k = 0; k < na; k++) {
+			volatile uint8_t *mm = (volatile uint8_t *)(uintptr_t)addr;
+			for (int j = 0; j < 8; j++)
+				mm[j] = m0[j];
+			PCtxA = a0;
+			PTrapOff = 4 * k;
+			memcpy(&PTrapWord, PCodeA + PTrapOff, 4);
+			uint32_t brk = 0xd4200000u;
+			memcpy(PCodeA + PTrapOff, &brk, 4);
+			flush(PCodeA + PTrapOff, 4);
+			RTrapped = 0;
+			int ra = rrun(&RA, &Thr, &PCtxA, PCodeA);
+			if (!RTrapped) {
+				memcpy(PCodeA + PTrapOff, &PTrapWord, 4);
+				flush(PCodeA + PTrapOff, 4);
+				continue;
+			}
+			stops++;
+			uint8_t got[8];
+			for (int j = 0; j < 8; j++)
+				got[j] = mm[j];
+			int ab = !memcmp(got, ab_m, 8) && !memcmp(PCtxA.r, ab_a, 13 * 4) && !memcmp(PCtxB.r, ab_b, 13 * 4);
+			int ba = !memcmp(got, ba_m, 8) && !memcmp(PCtxA.r, ba_a, 13 * 4) && !memcmp(PCtxB.r, ba_b, 13 * 4);
+			if (ra || RTrapped != 1 || !(ab || ba)) {
+				uint64_t gm, m0v;
+				memcpy(&gm, got, 8);
+				memcpy(&m0v, m0, 8);
+				printf("FAIL seed %llu case %u host insn %u: kinds %u %u A %08x %08x %08x B %08x %08x %08x run %d/%d "
+				       "memory %016llx from %016llx\n", (unsigned long long)seed, i, k, RA.kind, RB.kind, RA.w[0],
+				       RA.w[1], RA.w[2], RB.w[0], RB.w[1], RB.w[2], ra, RTrapped, (unsigned long long)gm,
+				       (unsigned long long)m0v);
+				bad++;
+				break;
+			}
+		}
+	}
+	printf("preempt-random failures %d cases %u stops %u\n", bad, n, stops);
+	return bad != 0;
+}
+
 static int selftest(void)
 {
 	int bad = 0;
@@ -858,9 +1243,43 @@ static int selftest(void)
 	return bad != 0;
 }
 
+/* --stream (tools/xlat/fuzz/xfz.c: one process for a whole fuzzing run): batches of cases, each after a header that sets
+ * the emitter options and the epoch bump (as XJ_OPTS / XJ_EPOCH_BUMP), the results flushed at the end of each batch */
+#define XJ_MAGIC_BATCH 0x31424a58u	/* "XJB1" */
+typedef struct xj_batch {
+	uint32_t magic, opts, bump, n;
+} xj_batch;
+
+static int stream_mode(void)
+{
+	static xt_case c;
+	static xt_result r[2];
+	static xj_extra x[2];
+	xj_batch h;
+	while (fread(&h, sizeof h, 1, stdin) == 1) {
+		if (h.magic != XJ_MAGIC_BATCH)
+			return 2;
+		Opts = h.opts;
+		Thr.guest_base = (Opts & XB_OPT_GBASE) ? VIEW : 0;
+		EpochBump = h.bump != 0;
+		for (uint32_t i = 0; i < h.n; i++) {
+			if (fread(&c, sizeof c, 1, stdin) != 1 || c.magic != XT_MAGIC_CASE)
+				return 2;
+			run_eval(&c, &r[0], &x[0]);
+			run_jit(&c, &r[1], &x[1]);
+			fwrite(r, sizeof r, 1, stdout);
+			fwrite(x, sizeof x, 1, stdout);
+			fflush(stdout);	/* case by case: when a case kills the process, the results read name it */
+		}
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	setup();
+	if (argc > 1 && !strcmp(argv[1], "--stream"))
+		return stream_mode();
 	if (argc > 1 && !strcmp(argv[1], "--selftest"))
 		return selftest();
 	if (argc > 1 && !strcmp(argv[1], "--expansion"))
@@ -869,6 +1288,10 @@ int main(int argc, char **argv)
 		return blocks_mode();
 	if (argc > 1 && !strcmp(argv[1], "--dump"))
 		return dump_mode();
+	if (argc > 1 && !strcmp(argv[1], "--preempt"))
+		return preempt_mode();
+	if (argc > 3 && !strcmp(argv[1], "--preempt-random"))
+		return preempt_random(strtoull(argv[2], 0, 0), (uint32_t)strtoul(argv[3], 0, 0));
 	static xt_case c;
 	static xt_result r[2];
 	static xj_extra x[2];

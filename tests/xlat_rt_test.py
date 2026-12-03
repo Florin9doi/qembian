@@ -786,6 +786,12 @@ class Optimised(unittest.TestCase):
         self.assertGreaterEqual(r['st_region_reuses'], 1)
         self.assertEqual(r['st_cache_held'], 0)
         self.assertNotIn('park_second_exit', r)
+        # the longest flush is reported with its parts (2026-12-02: the Pixel's 168 ms flush had no breakdown)
+        self.assertGreater(r['st_flush_max_ticks'], 0)
+        parts = r['st_flush_max_blocks_ticks'] + r['st_flush_max_pages_ticks'] + r['st_flush_max_pick_ticks']
+        self.assertGreater(parts, 0)
+        self.assertLessEqual(parts, r['st_flush_max_ticks'])
+        self.assertLessEqual(r['st_flush_max_protect_calls'], r['st_flush_max_protect_pages'])
 
     def test_regression_retire_asks_threads_to_leave_instead_of_unlinking(self):
         """Bug 2026-12-02 (Pixel, the 808, 128 MB cache): every cache full undid every link of the retired region (one
@@ -953,9 +959,13 @@ class Lazy(unittest.TestCase):
 
     def test_region_holds_no_fault_tables_or_refs(self):
         # rocode: code-ro pages (the phone's ROM and code segments), else XR_OPT_LAZY keeps a copy of every block's bytes
-        a = run('lz_basic', BASIC, opts=ALL, rocode=1)
-        b = run('lz_basic_l', BASIC, opts=ALL | LAZY, rocode=1)
-        c = run('lz_basic_ll', BASIC, opts=ALL | LAZYLINKS, rocode=1)
+        # rocode=2: the program is the ROM (XG_PAGE_ROM): only ROM blocks go without a table (review 2026-12-02)
+        a = run('lz_basic', BASIC, opts=ALL, rocode=2)
+        b = run('lz_basic_l', BASIC, opts=ALL | LAZY, rocode=2)
+        c = run('lz_basic_ll', BASIC, opts=ALL | LAZYLINKS, rocode=2)
+        d = run('lz_basic_lram', BASIC, opts=ALL | LAZY, rocode=1)     # a loaded code segment: tables kept
+        self.assertEqual(d['out'], a['out'])
+        self.assertGreater(d['st_cache_used'], b['st_cache_used'])
         self.assertEqual(b['out'], a['out'])
         self.assertEqual(c['out'], a['out'])
         # no fault tables but a hash word per block (with shared checks a block of this program has few fault entries:
@@ -966,27 +976,27 @@ class Lazy(unittest.TestCase):
         self.assertEqual(c['st_translations'], a['st_translations'])
 
     def test_stale_block_fault(self):
-        """a block whose page is invalidated while Main is inside it (a helper call) faults later: rebuilt exactly when
-        its bytes are unchanged (memory, hash) or kept (a page the guest may write: the copy); when read-only code was
-        rewritten under it the entry cannot be rebuilt: counted (meta_misses) and reported at the block's first
-        instruction [doubt: the thread runs code that is gone]"""
+        """a block whose page is invalidated while Main is inside it (a helper call) faults later. Exact when its bytes
+        are unchanged (rebuilt from memory), kept (a page the guest may write: the copy) or when it is a loaded code
+        segment rewritten under it (its fault table is kept: regression for the review of 2026-12-02, finding 4, which
+        before was reported at the block's first instruction with registers from later on). Only the ROM rebuilds from
+        memory; ROM rewritten under a running block (impossible on the phone) is still a counted miss"""
         nop2 = 0xe1a01001       # mov r1, r1: another nop
         for g, ro, act, exact, lz in ((g, ro, act, exact, lz) for g in (0, 1) for lz in (LAZY, LAZYLINKS)
-                                      for ro, act, exact in ((1, 1, True), (0, 8, True), (1, 8, False))):
-            if True:
-                r = run('lz_stale_%d_%d_%d_%x' % (g, ro, act, lz), STALE, mode='park', act=act, n=1, helper=1, rocode=ro,
-                        pw='pw', pv=nop2, opts=ALL | lz, gbase=g)
-                s = r['syms']
-                self.assertEqual(r['park_in_helper'], [1])
-                self.assertEqual(r['main_exit'], ['fault 1 40000000 0'], (g, ro, act))
-                pc = regs(r['main_regs'][0])[0][15]
-                if exact:
-                    self.assertEqual(pc, s['pw'] + 8, (g, ro, act))      # the ldr after the qadd
-                    self.assertEqual(r['st_meta_misses'], 0)
-                else:
-                    self.assertEqual(pc, s['_start'], (g, ro, act))
-                    self.assertEqual(r['st_meta_misses'], 1)
-
+                                      for ro, act, exact in ((1, 1, True), (0, 8, True), (1, 8, True), (2, 1, True),
+                                                             (2, 8, False))):
+            r = run('lz_stale_%d_%d_%d_%x' % (g, ro, act, lz), STALE, mode='park', act=act, n=1, helper=1, rocode=ro,
+                    pw='pw', pv=nop2, opts=ALL | lz, gbase=g)
+            s = r['syms']
+            self.assertEqual(r['park_in_helper'], [1])
+            self.assertEqual(r['main_exit'], ['fault 1 40000000 0'], (g, ro, act))
+            pc = regs(r['main_regs'][0])[0][15]
+            if exact:
+                self.assertEqual(pc, s['pw'] + 8, (g, ro, act))      # the ldr after the qadd
+                self.assertEqual(r['st_meta_misses'], 0, (g, ro, act))
+            else:
+                self.assertEqual(pc, s['_start'], (g, ro, act))
+                self.assertEqual(r['st_meta_misses'], 1)
 
 RSTACK = 0x400   # speed round 2: XR_OPT_RSTACK (the shadow return stack)
 
@@ -1473,6 +1483,27 @@ class Run(unittest.TestCase):
         self.assertGreaterEqual(r['st_oneshots'], 2)
         self.assertEqual(r['h_conv_bad'], 0)
         self.assertGreater(r['h_conv_checks'], 0)
+
+    def test_regression_failed_protect_makes_page_volatile_not_watched(self):
+        """review 2026-12-02: watch() ignored protect()'s result and marked the page watched; the guest's write then did
+        not fault and the old translation ran (output 1, 2). Now the page turns volatile (self-checking blocks). The
+        last write, into the running block without an IMB, may run the old or the new instruction (ARM asks for an IMB)"""
+        for keys in ({'pfail': 1}, {'pfail': 1, 'mfail': 1}, {'pfail': 1, 'mfail': 1, 'gbase': 1}):
+            r = run('smc', SMC, **keys)
+            self.assertEqual(r['out'][:2], [1, 6], keys)
+            self.assertIn(r['out'][2], (7, 106), keys)
+            self.assertEqual(r['exited'], 1, keys)
+            self.assertGreaterEqual(r['st_protect_failures'], 1, keys)
+            self.assertGreaterEqual(r['st_volatile_pages'], 1, keys)
+
+    def test_regression_failed_restore_faults_instead_of_retrying(self):
+        """review 2026-12-02: a write fault released the page but ignored a failed restore and claimed a retry; the write
+        faulted again (the stale-release path retried it forever). Now the guest gets the data abort at the store"""
+        r = run('smc', SMC, rfail=1)
+        self.assertEqual(r['out'], [1])
+        self.assertGreaterEqual(r['st_protect_failures'], 1)
+        self.assertEqual(r['st_write_faults'], 0)
+        self.assertIn('main_exit fault 1', '\n'.join(r['lines']))
 
     def test_smc_thumb(self):
         r = run('tsmc', THUMB_SMC)

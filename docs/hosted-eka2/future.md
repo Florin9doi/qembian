@@ -57,6 +57,10 @@ own address space; the ROM, the hosted kernel's text, the kernel data and heap (
 - Thread creation in another process: an agent thread per process, parked on a futex, creates threads
   on request; kill = `tgkill` with a signal whose handler runs the exit path.
 - IPC copies: the target chunk's memfd mapped at a scratch range (cached), or `process_vm_readv`.
+- **Translated code would be duplicated per process** (hosted-arm64): today one Linux process holds one code
+  cache, so Qt's and the UI libraries' blocks exist once; split into processes, each copies and patches its own
+  (chaining, relocation). Sharing them as Rosetta 2 does needs read-only mapped units and per-process exit
+  tables: `src/hosted/xlat/unit/README.md` "Sharing translated code between processes". Decide it with the split.
 
 ## 5. SMP
 
@@ -81,6 +85,8 @@ Symbian has an SMP nanokernel (`nkernsmp`, used from Symbian^3 on multi-core pho
   and for using several host cores at once [inferred: little gain for the N95, which is single core].
 
 ## 6. CPUs without AArch32: translation (JIT and ahead-of-time)
+
+**Superseded by the full plan: `arm64/plan.md` (2026-12-01).** The sketch below is kept for history.
 
 Hosting needs the host CPU to execute 32-bit ARM. Phone cores from about 2022 (Cortex-X3/A715 on, Pixel
 7+), Apple silicon and x86-64 cannot. For them the ROM's ARM/Thumb code must be translated. Design

@@ -1,7 +1,8 @@
 /* Hosted glserver: the touch panel's multitouch (Linux evdev protocol B) into the board's pointer ring.
    Included by glserver.c (input_thread) after ring_ptr / ring_key; tests/touch_mt_test.c includes it with stubs.
    Needs: ring_ptr(x, y, down, edge, slot, cancel), ring_key(key, down), ring_server(), PanelW/H, GuestW/H, StripOn,
-   StripPressed, KmsRedraw, sygl_place/axis/touch/strip_hit (syborg_gl_present.h), <linux/input.h>. */
+   StripPressed, KmsRedraw, PanelShown (OLED idle: the strip is inert), sygl_place/axis/touch/strip_hit
+   (syborg_gl_present.h), <linux/input.h>. */
 #ifndef TOUCH_MT_H
 #define TOUCH_MT_H
 /* ---- the panel's multitouch (protocol B: slots with tracking ids), 2026-11-28. Each contact is one finger from the
@@ -96,7 +97,7 @@ static void mt_report(void)
         int palm = Mt[s].tool == MT_TOOL_PALM;
         if (Mt[s].mode == MT_NONE) {            /* a new contact: where it starts decides what it is */
             Mt[s].cid = Mt[s].id;
-            int hit = StripOn ? sygl_strip_hit(pw, ph, p, px, py) : -1, n = 0;
+            int hit = StripOn && PanelShown != SYGL_PANEL_IDLE ? sygl_strip_hit(pw, ph, p, px, py) : -1, n = 0;
             while (n < MT_PTRS && (MtUsed & (1 << n))) n++;
             if (palm) {
                 Mt[s].mode = MT_IGNORED;
@@ -129,7 +130,7 @@ static void mt_report(void)
             Mt[s].gx = gx;                      /* a drag; outside the picture: along its edge */
             Mt[s].gy = gy;
             ring_ptr(gx, gy, 1, 0, Mt[s].ptr, 0);
-        } else if (Mt[s].mode == MT_KEY && (StripOn ? sygl_strip_hit(pw, ph, p, px, py) : -1) != Mt[s].key) {
+        } else if (Mt[s].mode == MT_KEY && (StripOn && PanelShown != SYGL_PANEL_IDLE ? sygl_strip_hit(pw, ph, p, px, py) : -1) != Mt[s].key) {
             mt_end(s, 0);                       /* slid off the key: released, the rest of the contact ignored */
             Mt[s].mode = MT_IGNORED;
             Mt[s].cid = Mt[s].id;

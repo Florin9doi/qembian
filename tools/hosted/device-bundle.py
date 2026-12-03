@@ -155,11 +155,14 @@ if [ "$GL" = 1 ]; then
     # KMS=1 also gives the GL server the touchscreen and the buttons (into phone.shm's rings; gl/keys.txt: the
     # device's key scan codes); STRIP=0: no key strip under the picture. gl/buttons.txt: the host profile's [[buttons]]
     # (evdev device names -> the phone's keys: tools/hosted/host_buttons.py); empty without --host (by capability)
+    # KMS=1: the host profile's panel (tools/hosted/host_panel.py): OLED keeps the idle clock's band lit (no DPMS) while
+    # the display light is off in partial mode, at idle_brightness on the backlight; LCD: panel off
     # KMS=1: OpenVG MSAA off when the guest is shown 1:1 on the panel (H-pixel-msaa: 4x at 1080x1920 cost the Pixel 3a
     # a third of its frames), the profile's when it is scaled up (stock 808: 360x640 at 3x); MSAA=N: N in any case.
     # QEMU and the PC keep the profile's value.
     "$B/build/hosted/glserver/glserver" --chan "$RUN/gl.chan" @GLARGS@ \
         ${KMS:+--kms --phone-shm "$RUN/phone.shm" --keys "$B/gl/keys.txt" --screen @SCREEN@ --msaa-at-1x "${MSAA:-0}"} \
+        ${KMS:+@PANELARGS@} \
         ${MSAA:+--msaa "$MSAA"} \
         ${KMS:+$( [ -s "$B/gl/buttons.txt" ] && echo --buttons "$B/gl/buttons.txt" )} \
         $( [ "$STRIP" = 0 ] && echo --no-strip ) \
@@ -512,6 +515,7 @@ def main():
     # the device's keys for the GL server's panel input (glserver --keys): "name 0xSCAN" from the keymap
     os.makedirs(os.path.join(out, 'gl'), exist_ok=True)
     open(os.path.join(out, 'gl', 'keys.txt'), 'w').write(keys_txt(a.rom))
+    import host_panel           # the host's panel (glserver --panel/--idle-brightness/--backlight; lcd without --host)
     import host_buttons         # the host's buttons by evdev name (glserver --buttons; empty without --host)
     open(os.path.join(out, 'gl', 'buttons.txt'), 'w').write(host_buttons.buttons_txt(a.host, a.rom))
     for x in qa:
@@ -559,7 +563,8 @@ def main():
     fbw = next((x.split('=', 1)[1] for x in qa if x.startswith('syborg-fb.width=')), '0')
     fbh = next((x.split('=', 1)[1] for x in qa if x.startswith('syborg-fb.height=')), '0')
     sh = RUN_SH.replace('@DEVICE@', a.rom).replace('@GL@', '1' if gl else '0').replace('@SCREEN@', '%sx%s' % (fbw, fbh)) \
-               .replace('@GLARGS@', ' '.join(glargs)).replace('@HOSTENV@', host_env(a.host))
+               .replace('@GLARGS@', ' '.join(glargs)).replace('@HOSTENV@', host_env(a.host)) \
+               .replace('@PANELARGS@', ' '.join(shlex.quote(x) for x in host_panel.glserver_args(a.host)))
     for k, v in list(host_net(a.host).items()) + list(host_wlan(a.host).items()):
         sh = sh.replace('@%s@' % k.upper(), shlex.quote(v) if v else '')
     open(os.path.join(out, 'run.sh'), 'w').write(sh)

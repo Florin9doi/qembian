@@ -317,13 +317,19 @@ xe_status xe_run(const xi_block *b, xg_context *ctx, const xe_env *env, uint64_t
 					ctx->excl_valid = 1;
 					ctx->excl_addr = addr;
 					ctx->excl_size = size_of(k);
+					ctx->excl_value = r;
 				}
 			} else if (o->op == XI_STOREEX) {
+				/* the reservation, then a compare-and-store against the value the ldrex read (the translator's host
+				 * atomic, qemu-arm's rule too): memory written since then fails the strex */
+				r = 1;
 				if (ctx->excl_valid && ctx->excl_addr == addr && ctx->excl_size == size_of(k)) {
-					e = do_write(env, addr, k, fl, C);
-					r = 0;
-				} else {
-					r = 1;
+					uint64_t now = 0;
+					e = do_read(env, addr, k, fl, &now);
+					if (!e && now == ctx->excl_value) {
+						e = do_write(env, addr, k, fl, C);
+						r = 0;
+					}
 				}
 				if (!e)
 					ctx->excl_valid = 0;

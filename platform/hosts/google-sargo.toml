@@ -11,6 +11,11 @@ battery = "/sys/class/power_supply/qcom-battery"    # [verified 2026-11-29] qcom
 charger = "/sys/class/power_supply/pm660-charger"   # [verified 2026-11-29] type USB, online
 rtc = "/dev/rtc0"                                   # [inferred] rtc_pm8xxx
 alsa_card = "sdm670"                                # [inferred] the sound card id (/proc/asound/cards)
+# display panel (tools/hosted/host_panel.py): OLED keeps the 808's idle clock band lit while the display light is off
+# (glserver --panel oled, docs/research/808-idle-screen.md); lcd = panel off (DPMS). idle_brightness: that band's
+# backlight, percent of max_brightness
+panel = "oled"                                      # [verified] public spec: 5.6" OLED (Samsung AMOLED)
+idle_brightness = 5
 # identity (tools/hosted/host_identity.py, run.sh): the addresses the phone's WLAN and BT report (1B 23 / 1B 17);
 # IMEI/IMSI come from ModemManager (mmcli), no key here
 wlan_if = "wlan0"                                   # [inferred] ath10k_snoc on sdm670

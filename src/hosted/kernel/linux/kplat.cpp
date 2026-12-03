@@ -278,8 +278,8 @@ void A::StartCrashDebugger(const TAny* a0, TInt a1)
 	TInt n = Min(msg.Length(), (TInt)sizeof(m) - 1);
 	memcpy(m, msg.Ptr(), n);
 	m[n] = 0;
-	extern volatile TUint32 HostedExecTraps;
-	hprintf("KERNEL FAULT: %s %d (0x%x), %u exec calls trapped so far\n", m, a1, a1, HostedExecTraps);
+	extern volatile TUint32 HostedExecCalls;
+	hprintf("KERNEL FAULT: %s %d (0x%x), %u exec calls so far\n", m, a1, a1, HostedExecCalls);
 	HostedBacktrace();
 	hexit(100);
 	}

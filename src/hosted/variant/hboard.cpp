@@ -560,6 +560,14 @@ static void FbWrite(TAny*, TUint32 aOff, TUint32 aValue)
 		}
 	else if (r == 4)
 		FbRegs[4] = aValue & 3;
+	else if (r == 16)
+		{
+		// PARTIAL_MODE, written after START/END (d_display SetPartial): the band to the GL server too, which draws the
+		// panel itself on a phone (KMS: the 808's big clock stays lit on an OLED host, docs/research/808-idle-screen.md)
+		FbRegs[16] = aValue & 7;
+		extern TBool HostedGlPartial(TUint32 aMode, TUint32 aStart, TUint32 aEnd);
+		HostedGlPartial(FbRegs[16], FbRegs[14], FbRegs[15]);
+		}
 	else if (r && r != 17 && r != 18 && r < 0x200)
 		FbRegs[r] = aValue;
 	}

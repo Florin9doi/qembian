@@ -63,6 +63,9 @@ void nu_store_opened(const char *name, int64_t fd);
 int64_t nu_store_reserve(uint64_t len);
 /* periodic (the kernel's flush): writes the boot set once the boot window is over */
 void nu_store_tick(void);
+/* one writer per store directory (review 2026-12-02): an exclusive flock on <dir>/writer.lock for the process's life;
+ * 0 = ours, else -errno (another process writes this store: run without it) */
+int64_t nu_store_writer_lock(const char *dir);
 const struct nu_store_counters *nu_store_counters_of(void);
 
 #endif

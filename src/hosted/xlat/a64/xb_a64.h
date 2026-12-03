@@ -267,13 +267,15 @@ typedef struct xb_backend {
 /* the a64 emitter's code version (xb_backend.code_version): 1 = P3a/P3b/P4 as first committed; 2 = the code-size
  * work (xb_size_stats, XB_OPT_COMPACT, FLAGS, LITERAL, CHECKS); 3 = XB_OPT_CHECKS group members addressed [base, #off]
  * (xb_fault_entry.addr_off) */
-#define XB_A64_CODE_VERSION 12u	/* 4: inline exits (XB_SITE_EXIT_BL); 5: XB_OPT_CHECKS failures are rechecks;
+#define XB_A64_CODE_VERSION 14u	/* 4: inline exits (XB_SITE_EXIT_BL); 5: XB_OPT_CHECKS failures are rechecks;
 					   6: link exits without the target word (XB_EXIT_LINK), inline-cache stop merged;
 					   7: speed round 2, XB_OPT_GBASE (guest-base addressing, x8 reserved under it);
 					   8: XB_OPT_RSTACK (shadow return stack), XB_OPT_TRACE;
 					   9: P4b, XB_OPT_RELOC (relocatable guest addresses);
 					   10: speed round 3, XB_OPT_SVC_FAST (the exec fast path);
-					   11: XB_OPT_CTRACE (traces across calls); 12: XB_OPT_CSEL */
+					   11: XB_OPT_CTRACE (traces across calls); 12: XB_OPT_CSEL;
+					   13: swp and strex as host atomics (README "Atomic guest accesses");
+					   14: unaligned accesses check their last byte against 0xC0000000 (without XB_OPT_GBASE) */
 
 extern const xb_backend xb_a64_backend;
 

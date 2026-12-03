@@ -11,7 +11,7 @@
 
 extern void HostedStartSystemTimer(TInt aPeriodUs);
 extern TInt HostedExecTrapInit(TLinAddr aLo, TLinAddr aHi);
-extern volatile TUint32 HostedExecTraps;
+extern volatile TUint32 HostedExecCalls;
 extern EXPORT_C TInt Dispatch(TInt aFunction, TInt* aArgs);
 
 __asm__(
@@ -112,7 +112,7 @@ static void MainFn(TAny*)
 	Done.iOwningThread = NKern::CurrentThread();
 	NThread& me = *static_cast<NThread*>(NKern::CurrentThread());
 	EnterUser();
-	TUint32 traps0 = HostedExecTraps;
+	TUint32 traps0 = HostedExecCalls;
 	HCHECK(ExecFast1(41) == 42, "fast exec 1: 41 -> 42");
 	HCHECK(ExecFast2(1, 2, 3, 4) == 4321, "fast exec 2 with 4 arguments: %d", ExecFast2(1, 2, 3, 4));
 	HCHECK(ExecSlow0(21) == 42, "slow exec 0");
@@ -121,7 +121,7 @@ static void MainFn(TAny*)
 	HCHECK(ExecSlow2(3, 4) == 3004, "slow exec with preprocessing: arg 0 replaced (%d)", ExecSlow2(3, 4));
 	HCHECK(ExecFastBad(1) == -5 && ExecSlowBad(1) == -5 && InvalidCalls == 2, "invalid fast and slow numbers -> invalid handler (%d)", InvalidCalls);
 	HCHECK(me.iInKernel == 0, "kernel entry balanced after every exec, the invalid ones too (iInKernel %d)", me.iInKernel);
-	HCHECK(HostedExecTraps - traps0 >= 8, "they all came through the trap (%u)", HostedExecTraps - traps0);
+	HCHECK(HostedExecCalls - traps0 >= 8, "they all reached the exec dispatcher (%u)", HostedExecCalls - traps0);
 	BackToKernel();
 
 	// fast exec 0 blocks until a request is signalled

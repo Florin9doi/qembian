@@ -171,7 +171,7 @@ void HostedSchedTraceDump()
 	for (TUint32 i = first; i < n; ++i)
 		{
 		const SSchedTrace& t = SchedRing[i & 16383];
-		hprintf("SCHED %u.%03u %08x %08x\n", t.iUs / 1000000, (t.iUs / 1000) % 1000, t.iFrom, t.iTo);
+		hprintf("SCHED %u.%06u %08x %08x\n", t.iUs / 1000000, t.iUs % 1000000, t.iFrom, t.iTo);
 		}
 	SchedRingN = 0;
 	}
@@ -182,6 +182,8 @@ static void SwitchThreads(NThread& aCurrent, NThread& aNext)
 //
 	{
 	++HostedSwitches;
+	extern void HostedTickOnSwitch(NThreadBase* aNext);
+	HostedTickOnSwitch(&aNext);			// a timesliced thread with a ready peer: the tick thread plans its slice end
 	// the ldrex reservation of the thread switched away from ends (plan 5.3; the ARM kernel clears the monitor); used by
 	// the translator's engine, the native engine has the CPU's own monitor
 	aCurrent.iGuest.excl_valid = 0;

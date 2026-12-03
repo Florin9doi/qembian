@@ -170,11 +170,33 @@ MMP_INCLUDES = {}      # .mmp -> its USERINCLUDE dirs (mmp_sources fills it)
 
 # EPL sources that clang does not accept as they are: compiled from a generated copy with the same meaning
 # (source -> [(text, replacement)]). Each replacement must be what the phone's compiler made of it.
+# the dynamic tick (src/hosted/nkern/linux/nkhost.cpp, N9 2026-12-02): NTimerQ's count is brought up to the clock
+# before a timer starts from it or anything reads it, and a newly queued timer may wake the tick thread early
+DYNAMIC_TICK_DECLS = 'void HostedTimerSync();\nvoid HostedTimerAdded();\nTUint32 HostedTickCount();\n'
 SOURCE_FIXES = {
     # `a1<0` on a TAny*: GCC/RVCT compare pointers unsigned, never true; clang refuses ordered
     # pointer/zero comparisons
     'drivers/ecomm/d_comm.cpp': [('if (a1<0)', 'if ((TUint)a1<0u)')],
+    'nkern/nk_timer.cpp': [
+        ('#include "nk_priv.h"\n', '#include "nk_priv.h"\n' + DYNAMIC_TICK_DECLS),
+        # OneShot(aTime, aDfc) and OneShot(aTime, TDfc&): from the count as of now
+        ('\tiTriggerTime=TheTimerQ.iMsCount+(TUint32)aTime;\n\tTheTimerQ.Add(this);',
+         '\tHostedTimerSync();\n\tiTriggerTime=TheTimerQ.iMsCount+(TUint32)aTime;\n\tTheTimerQ.Add(this);\n\tHostedTimerAdded();'),
+        # Again: the "requested time is in the past" check against the count as of now
+        ('\tTUint32 nextTick=TheTimerQ.iMsCount;', '\tHostedTimerSync();\n\tTUint32 nextTick=TheTimerQ.iMsCount;'),
+        ('\tiTriggerTime=trigger;\n\tTheTimerQ.Add(this);', '\tiTriggerTime=trigger;\n\tTheTimerQ.Add(this);\n\tHostedTimerAdded();'),
+        # the timer DFC's transfers into the final queues (from the ordered and holding queues) may bring work closer
+        # than the tick thread's plan
+        ('\tiPresent |= (1<<i);\n\taTimer->iState=NTimer::EFinal;\n\tpQ->Add(aTimer);',
+         '\tiPresent |= (1<<i);\n\taTimer->iState=NTimer::EFinal;\n\tpQ->Add(aTimer);\n\tHostedTimerAdded();'),
+        ],
+    'nkern/nkerns.cpp': [
+        ('EXPORT_C TUint32 NKern::TickCount()\n\t{\n\treturn NTickCount();',
+         'TUint32 HostedTickCount();\nEXPORT_C TUint32 NKern::TickCount()\n\t{\n\treturn HostedTickCount();'),
+        ],
     'kernel/stimer.cpp': [
+        ('#include "execs.h"\n', '#include "execs.h"\n' + DYNAMIC_TICK_DECLS),
+        ('NTickCount()', 'HostedTickCount()'),
         ('void msCallBack(TAny* aPtr)', 'TUint32 DiagMs, DiagMsAdded, DiagTickDfc, DiagSetTime;\nvoid msCallBack(TAny* aPtr)'),
         ('''	TTickQ& q=*(TTickQ*)aPtr;
 	q.iTickDfc.Add();''', '''	TTickQ& q=*(TTickQ*)aPtr;
@@ -355,8 +377,9 @@ def build_a64():
                 sorted(glob.glob(os.path.join(NKLINUX, '*.cpp'))) + sorted(glob.glob(os.path.join(NKLINUX, 'a64', '*.cpp'))):
             o = os.path.join(out, 'nkobj', os.path.relpath(src, os.path.dirname(NKLINUX) if src.startswith(NKLINUX) else EKA).replace('/', '_') + '.o')
             os.makedirs(os.path.dirname(o), exist_ok=True)
-            if newer(o, [src] + khdrs):
-                run(CC_A64_KERNEL + kf + ['-c', src, '-o', o])
+            fs = fixed_source(src) if src.startswith(EKA) else src
+            if newer(o, [fs] + khdrs):
+                run(CC_A64_KERNEL + kf + ['-c', fs, '-o', o])
             nk.append(o)
     tests = []
     # the kernel layer and the kn_* tests (P3a step 4): ILP32 images combined with the nucleus
@@ -606,8 +629,9 @@ def build():
         for s in srcs:
             o = os.path.join(BOUT, 'nkobj', os.path.basename(s) + '.o')
             os.makedirs(os.path.dirname(o), exist_ok=True)
-            if newer(o, [s] + khdrs):
-                run(CC32 + kernel_flags() + ['-c', s, '-o', o])
+            fs = fixed_source(s) if s.startswith(EKA) else s
+            if newer(o, [fs] + khdrs):
+                run(CC32 + kernel_flags() + ['-c', fs, '-o', o])
             nk.append(o)
     def link_kn(o, name, objs):
         exe = os.path.join(BOUT, 't', name)

@@ -21,6 +21,17 @@ fit = true
 # 2026-12-02, "i tap right, it taps left" with swap alone]
 touch_transform = "swap,invx"
 
+# The GL server in the real-time class (2026-12-03, docs/research/n9-hosted-808.md): one CPU, so a GL request's bell
+# hands the CPU to the server at once instead of queueing it behind the next Symbian thread. Menu scroll 10.5 ->
+# 12.4 fps [verified, 4 runs]. Only the server: the hosted kernel's threads spin on locks with sched_yield, which
+# livelocks under SCHED_FIFO (h-irq 60% in sched_yield, 4 fps). start.sh turns the kernel's RT throttling on.
+# The window's swap and page flip on a thread of their own (2026-12-03): TI's eglSwapBuffers waits until the GPU has
+# drawn the frame (~21 ms of each scroll frame, the one CPU idle), so the server answers the phone meanwhile. Menu
+# scroll 15.4 -> 19.2 fps [verified, 3 warm runs each]. Off: GLSURF=--window-bound.
+[glserver]
+rt_priority = 10
+present_thread = true
+
 # Buttons (owner 2026-12-02): Power = the 808's lock key / held: power menu; Volume up = Menu; Volume down = End.
 # [verified] /proc/bus/input/devices: "TWL4030 Keypad" (event0) sends KEY_VOLUMEUP/DOWN, "twl4030_pwrbutton" KEY_POWER.
 [[buttons]]

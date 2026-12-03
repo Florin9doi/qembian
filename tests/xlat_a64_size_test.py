@@ -275,8 +275,11 @@ class Size(unittest.TestCase):
             self.assertLess(rc['code_bytes'] - rc['cont_code_bytes'], r['code_bytes'] * 1.05)
             self.assertLess(rc['region_bytes'] - rc['cont_region_bytes'], r['region_bytes'])
             r7 = measure(workload_808(trace=False), 0x7f, META_KEPT)     # the code-size round's leaders and options
-            self.assertLess(code_ratio(r7), 10.5)
-            self.assertLess(r7['region_bytes'] / r7['guest_bytes'], 21.0)
+            # 2026-12-03: an access that may be unaligned checks its last byte against 0xC0000000 too (4 instructions
+            # instead of 2; the fuzzer found ldr at 0xbffffffe reading kernel bytes): 10.20 -> 11.00 [measured]. Only
+            # without XB_OPT_GBASE (the phone's fallback); the guest view leaves the boundary to the MMU
+            self.assertLess(code_ratio(r7), 11.2)
+            self.assertLess(r7['region_bytes'] / r7['guest_bytes'], 21.3)     # 20.24 -> 21.03 with the same checks
 
 
 if __name__ == '__main__':

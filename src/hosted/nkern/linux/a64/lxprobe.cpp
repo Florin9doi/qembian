@@ -12,6 +12,20 @@ TBool LxCpuFaultFixup(TInt aSig, hucontext* aUc)
 	return HostedSignalHook && HostedSignalHook(aSig, (TUint32)aUc->mc.fault_address, aUc);
 	}
 
+// a copy that survives a bad address (arm/lxprobe.cpp: a fault-recovered routine there): here still process_vm_readv
+// on ourselves [doubt: the arm64 build could take the arm one's exception-table routine; its signal path goes through
+// the translator's hook first]
+TUint32 HostedSafeCopyFaults;
+extern "C" TInt LxCpuSafeCopy(TAny* aDst, const TAny* aSrc, TUint32 aLen)
+	{
+	hiovec local = hiov(aDst, aLen), remote = hiov((TAny*)aSrc, aLen);
+	TInt r = hsys(SYS_process_vm_readv, hgetpid(), &local, 1, &remote, 1, 0);
+	if (r == (TInt)aLen)
+		return KErrNone;
+	++HostedSafeCopyFaults;
+	return KErrBadDescriptor;
+	}
+
 TInt HostedProbeHits;
 TInt HostedAddProbe(TUint32)
 	{
@@ -22,6 +36,14 @@ TInt HostedAddProbeIf(TUint32, TInt, TUint32)
 	return KErrNotSupported;
 	}
 volatile TUint32 HostedArm11Emulated;
+
+// lxhost.cpp FaultHandler: the per-page execute grant for user data (arm/lxprobe.cpp, HOSTED_DATA_NOEXEC) is a 32-bit
+// ARM host's: here guest code is never run natively (the translator reads it), so no fetch fault is ever a grant
+volatile TUint32 HostedExecGrants;
+TBool HostedExecGrant(TLinAddr, hucontext*)
+	{
+	return EFalse;
+	}
 TInt HostedAddCapture(TUint32, TUint32)
 	{
 	return KErrNotSupported;		// block capture on guest code: the translator's (P3)

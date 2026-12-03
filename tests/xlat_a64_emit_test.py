@@ -39,7 +39,8 @@ FRONT = [os.path.join(X, 'decode', 'xd_decode.c'), os.path.join(X, 'ir', 'xi.c')
 INC = ['-I', A64, '-I', os.path.join(X, 'ir'), '-I', os.path.join(X, 'decode'), '-I', os.path.join(X, 'helpers'),
        '-I', os.path.join(ROOT, 'src', 'hosted', 'guest')]
 CFLAGS = ['-std=c11', '-ffreestanding', '-Wall', '-Wextra', '-Werror']
-EXTRA = struct.Struct('<9I')   # xj_extra: reservation (3), status, blocks, signal faults, host/guest insns, rechecks
+EXTRA = struct.Struct('<10I')  # xj_extra: reservation (3), status, blocks, signal faults, host/guest insns, rechecks,
+#                                         blocks begun in the scratch page
 _tmp = tempfile.mkdtemp(prefix='xj_test_')
 atexit.register(shutil.rmtree, _tmp, True)     # the suites filled the tmpfs once (2026-12-02)
 _state = {}
@@ -190,6 +191,31 @@ class SelfTest(unittest.TestCase):
         self.assertIn('selftest failures 0', p.stdout)
 
 
+@unittest.skipUnless(HAVE, 'needs aarch64-suse-linux-gcc and qemu-aarch64')
+class Preempt(unittest.TestCase):
+    def test_regression_atomics_survive_preemption_at_every_host_instruction(self):
+        """review 2026-12-02: swp was a host load + store and strex a reservation check + plain store, so a thread parked
+        between them (the scheduler parks at any host instruction) let another thread take the same lock or lose an
+        increment. xj_harness --preempt stops thread A at each host instruction of swp, swpb, ldrex/strex and
+        ldrexd/strexd, runs thread B's whole atomic, resumes A: only the two serial outcomes may come out"""
+        for opts in (0, 0x80, 0x1ff, 0x17f):
+            p = subprocess.run([QEMU64, harness(), '--preempt'], capture_output=True, text=True, timeout=300,
+                               env=dict(os.environ, XJ_OPTS='%x' % opts))
+            self.assertIn('preempt failures 0', p.stdout, 'opts %x: %s %s' % (opts, p.stdout[-1500:], p.stderr[-500:]))
+            stops = [int(n) for n in re.findall(r'(\d+) stopped at', p.stdout)]
+            self.assertEqual(len(stops), 4, p.stdout)
+            self.assertTrue(all(n >= 3 for n in stops), p.stdout)
+
+    def test_random_atomics_survive_preemption(self):
+        """--preempt-random (the fuzzer's atomic mode): random kinds, registers, increments, values and addresses on two
+        threads, A stopped at every host instruction while B runs its whole atomic: a serial order every time"""
+        for opts in (0, 0x80, 0x1ff, 0x17f):
+            p = subprocess.run([QEMU64, harness(), '--preempt-random', '11', '40'], capture_output=True, text=True,
+                               timeout=300, env=dict(os.environ, XJ_OPTS='%x' % opts))
+            self.assertIn('preempt-random failures 0 cases 40', p.stdout, 'opts %x: %s' % (opts, p.stdout[-1500:]))
+            self.assertGreater(int(p.stdout.split()[-1]), 400)      # preemption points actually hit
+
+
 HAVE_CENSUS = HAVE and os.path.exists(xt.census_path())
 # every emitter switch (XB_OPT_*: CHAIN 1, IC 2, SVC_EXIT 4, COMPACT 8, FLAGS 0x10, LITERAL 0x20, CHECKS 0x40; speed round
 # 2: GBASE 0x80), each alone. OPTS_NOVIEW: every switch but the guest view (the phone without the mirror)
@@ -314,6 +340,31 @@ class Blocks(unittest.TestCase):
                     c.regs[r] = xt.SCRATCH + 0x100 + 8 * k
                 cases.append((c, fake))
         check(self, cases, 'ldrex into its base', keep=False)
+
+    def test_regression_unaligned_access_across_kernel_boundary_faults(self):
+        """bug (found by tools/xlat/fuzz/xfuzz.py, 2026-12-03): without guest-base addressing the kernel-boundary check
+        tested the first byte only, so ldr r6, [r9] at 0xbffffffe read 2 bytes above 0xC0000000 instead of faulting
+        there. Every option set without XB_OPT_GBASE: per access, constant address, a group check (XB_OPT_CHECKS)"""
+        rnd = random.Random(13)
+        cases = []
+        progs = (('A', 'ldr r6, [r9]'), ('A', 'str r6, [r9]'), ('A', 'ldrh r6, [r9]'), ('A', 'ldr r6, [r9, #1]'),
+                 ('A', 'ldr r6, [r9]\nldr r7, [r9, #-4]\nldr r8, [r9, #-8]'),      # a group (XB_OPT_CHECKS)
+                 ('A', 'ldr r9, =0xbffffffd\nldr r6, [r9]\nudf #0\n.ltorg'),        # a constant address
+                 ('T', 'ldr r6, [r1]\nstrh r6, [r1, #2]'))
+        for isa, asm in progs:
+            code = xt.assemble(isa, asm)
+            for addr in (0xbffffffe, 0xbffffffd, 0xbfffffff, 0xbffffffc, 0xbffffff9):
+                fake = {'flags': set(), 'op': 'KERNEL-EDGE', 'mem.base': 15, 'form': asm}
+                c = xt.fill_state(rnd, isa, fake, (xt.ARM_REGION if isa == 'A' else xt.THUMB_REGION) + 0x1000, code)
+                c.regs[9] = c.regs[1] = addr
+                cases.append((c, fake))
+        for opts in (0x0, 0x1, 0x8, 0x40, 0x48, 0x7f, 0x17f, 0x1ff & ~0x80):
+            res = check(self, cases, 'kernel edge, opts %x' % opts, keep=False, opts=opts)
+            # and the evaluator says what the hardware does: a fault at the first byte at or above 0xC0000000
+            for (c, _), r in zip(cases, res):
+                ev = xt.res_dict(r[0])
+                if c.regs[9] + 3 >= 0xC0000000 and ev['kind'] == 'SIGSEGV':
+                    self.assertGreaterEqual(ev['fault'], 0xC0000000 if c.regs[9] < 0xC0000000 else 0)
 
 
 def block_cases():

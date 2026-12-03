@@ -350,8 +350,9 @@ never reach the dispatcher (the leaf's polymorphic return is served by the jump 
   the phone is unknown (count `links` against sites), so it was not built.
 - [inferred] XR_OPT_LAZY: a fault costs one more translation (the rebuild); faults in translated code are guest crashes
   and write faults on watched pages, both rare.
-- [doubt] XR_OPT_LAZY: a thread still inside an invalidated code-ro block whose bytes were rewritten cannot get an exact
-  fault (`meta_misses`); it is reported at the block's first instruction.
+- [verified] (closed by the review of 2026-12-02, was a [doubt]) XR_OPT_LAZY: a thread still inside an invalidated
+  code-ro block whose bytes were rewritten could not get an exact fault (`meta_misses`). It was reported at the block's
+  first instruction with registers from later on. See "Exact faults after invalidation".
 
 - [inferred] speed round 2 (GBASE): translated code reaches guest memory only through the guest view; the runtime's own
   reads (snapshots, self-checks, unit loads) and the kernel's go through the low view. Both views share pages (the
@@ -415,3 +416,44 @@ never reach the dispatcher (the leaf's polymorphic return is served by the jump 
   emitted code); `unit_load_bytes` counts loaded code.
 - [inferred] guest pages with mixed rights inside one host page (16/64 KB granules): the page is watched when any 4 KB
   guest page of it is writable; `protect(.., 1)` asks the memory model for each part.
+
+## Protection failures (review 2026-12-02)
+
+- `watch()` checks `protect()`: a page that cannot be made read-only turns volatile (never watched, its blocks check
+  their bytes on entry) and gets write access back. Before, it was marked watched anyway: the guest's write did not
+  fault and the old translation ran (regression `test_regression_failed_protect_makes_page_volatile_not_watched`: the
+  old runtime printed 1, 2 instead of 1, 6).
+- A release (write fault) whose restore fails is no retry: the guest gets the data abort at its store (was a retry that
+  faulted again, `test_regression_failed_restore_faults_instead_of_retrying`). A flush or invalidation whose restore
+  fails keeps the page watched with no blocks, so its next write fault releases it again.
+- The nucleus's `h_protect` is all or nothing over both views: a failure in the low view, the mirror or a later page puts
+  every page done so far back (it left one view changed and not the other).
+- Counter `protect_failures` (the kernel's "code changes" line). Harness keys `pfail=N`, `rfail=N` (the Nth and later
+  protect / restore fail), `mfail=1` (only the low view changed: the mirror failed).
+
+## Flush cost (review 2026-12-02)
+
+`reset_maps` visits only pages `watch()` ever moved out of plain since the last reset (`ptouch`, a bit per page: 128 KB
+for 1M pages), not all 1M page states per flush (the ~190 ms of a flush in the emulated VM). Watched runs still get one
+`protect` call each.
+
+Measured on the Pixel (808, 128 MB cache, first flush after ~2 minutes; "XLAT: longest flush" gives the parts):
+[verified] 168 ms before, 70 ms after a retire stopped walking every hash chain (`reset_maps(m, 1)`: the blocks are
+already dead from the region's list). Left: blocks 69 ms (the region's list, ~390k blocks marked dead), pages 0.2 ms
+(3 protect calls), region pick 0.3 ms. [doubt] the remaining 69 ms could go if a block's death were read from its
+region's state (retired) instead of a flag set on each block; every `BF_DEAD` check would need the region test.
+
+## Exact faults after invalidation (review 2026-12-02, finding 4)
+
+XR_OPT_LAZY rebuilds a block's fault table by emitting it again from its guest bytes. That works only while the bytes
+are there: a copy (BF_COPY, BF_SELFCHECK: pages the guest may write) or memory that never changes. Now only the
+immutable ROM (`XG_PAGE_ROM` from the kernel's page query: the XIP ROM range) rebuilds from memory. Every other
+code-ro block (loaded code segments: their pages are replaced when a segment goes and another comes) keeps its fault
+table (`BF_META`), translated or loaded. Their unit records carry it, and the unit tag has `XU_EOPTS_ROMLAZY`
+(0x40000000), so units of the old rule are never opened. That also closes the asymmetry where a loaded block on a
+watched page had neither table nor copy. The miss path (`meta_misses`) remains only for a ROM block whose bytes changed:
+[inferred] unreachable on the phone. Cost: the loaded code's fault tables (8 bytes an entry). LAZY saved 0.84 MB of
+17.72 over a boot, most of it from loaded code [inferred]. Tests: `test_stale_block_fault` (a rewritten code segment
+now faults exactly; ROM rewritten is the counted miss, harness `rocode=2`), `test_region_holds_no_fault_tables_or_refs`,
+xlat_unit_test `test_lazy_units_carry_no_fault_tables_and_fault_exactly`.
+

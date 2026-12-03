@@ -3,6 +3,7 @@
 // a kernel kick of buffers at virtual addresses of this process (the device reads the commands and writes the
 // read-back through the channel's memory callbacks), and refusals. Regression for bug 2026-11-12: callbacks
 // that write guest memory were refused (process_vm_* cannot pin the BAR's pages) and every EGL result was lost.
+#include "../include/hosted_layout.h"
 #include <kernel/kern_priv.h>
 
 extern TInt HostedBoardInit(const char* aBoardConfig, const char* aRofsImage);
@@ -11,7 +12,7 @@ extern TUint32 HostedIoRead(TUint32 aAddr);
 extern void HostedIoWrite(TUint32 aAddr, TUint32 aValue);
 extern TUint32 HostedGlCallbacks;
 
-static const TUint32 KGl = 0xC6000000u + 0x0f * 0x1000;
+static const TUint32 KGl = HOSTED_IO_BASE + 0x0f * 0x1000;
 enum { RId = 0, RCaps = 1, RKick = 7, RPid = 8, RFlags = 9 };
 static TUint32 Rd(TInt r) { return HostedIoRead(KGl + 4 * r); }
 static void Wr(TInt r, TUint32 v) { HostedIoWrite(KGl + 4 * r, v); }
@@ -29,6 +30,10 @@ int main(int, char**)
 		htest_note("SKIP: no GL channel (htest --gl)");
 		hexit(77);
 		}
+	// the host threads' set-up and fault handlers, as in the kernel: the channel's copies of our memory recover a bad
+	// address through them (lxprobe.cpp LxCpuSafeCopy; without them the refused kick below was a SIGSEGV)
+	extern void LxInit();
+	LxInit();
 	HCHECK(HostedBoardInit(NULL, NULL) == KErrNone, "board");
 	HCHECK(HostedGlAttach(chan) == KErrNone, "syborg-gl attached to the host GL server");
 	HCHECK(Rd(RId) == 0xc51d0011u, "ID through the channel (%08x)", Rd(RId));
@@ -65,5 +70,22 @@ int main(int, char**)
 	Wr(RPid, 7);
 	Wr(RKick, 0x00000004);
 	HCHECK(Rd(RKick) == 0xffffffffu, "a kick descriptor at an unmapped address is refused, not a fault");
+	// the frame buffer's partial (power-save) mode reaches the GL server (2026-12-01, the 808's idle clock on OLED
+	// hosts: docs/research/808-idle-screen.md): START/END then MODE (last) -> GLCHAN_W_PARTIAL*
+	{
+	extern TUint32 HostedGlChanWord(TInt aWord);
+	extern TInt HostedFbAttach(TInt aWidth, TInt aHeight);
+	HCHECK(HostedFbAttach(360, 640) == KErrNone, "frame buffer attached");
+	const TUint32 KFb = HOSTED_IO_BASE + 0x05 * 0x1000;
+	HostedIoWrite(KFb + 4 * 14, 60);
+	HostedIoWrite(KFb + 4 * 15, 172);
+	HCHECK(HostedGlChanWord(178) == 0, "partial: nothing passed before MODE is written");
+	HostedIoWrite(KFb + 4 * 16, 7);
+	HCHECK(HostedGlChanWord(178) == 7 && HostedGlChanWord(179) == 60 && HostedGlChanWord(180) == 172,
+		   "partial band 60..172 (mode 7) in the channel (%x %d %d)", HostedGlChanWord(178), HostedGlChanWord(179),
+		   HostedGlChanWord(180));
+	HostedIoWrite(KFb + 4 * 16, 0);
+	HCHECK(HostedGlChanWord(178) == 0, "partial mode left: 0 in the channel");
+	}
 	return htest_done();
 	}

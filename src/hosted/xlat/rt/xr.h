@@ -179,6 +179,13 @@ typedef struct xr_stats {
 	uint64_t unit_cut_tails;	/* units whose file ended in a cut record (a crash during an append): the file is
 					   shortened to its last good record at the first write (xl_host store_cut) */
 	uint64_t region_leaves;		/* threads asked to leave a retired region (XR_STOP_LEAVE) instead of its links undone */
+	uint64_t protect_failures;	/* review 2026-12-02: host protection changes that failed (a page to watch became
+					   volatile instead; a release that could not give write access back faults the guest) */
+	/* appended 2026-12-02: the longest flush's parts (the Pixel's first flush held the lock 168 ms) */
+	uint64_t flush_max_blocks_ticks;	/* blocks marked dead (the region's list, every hash chain) */
+	uint64_t flush_max_pages_ticks;		/* touched pages back to plain, watched runs given their protection back */
+	uint64_t flush_max_pick_ticks;		/* the next region picked (reset, or a new one mapped) */
+	uint64_t flush_max_protect_calls, flush_max_protect_pages;	/* restore runs and their pages */
 } xr_stats;
 
 typedef struct xr_machine xr_machine;	/* opaque; lives in the caller's memory */

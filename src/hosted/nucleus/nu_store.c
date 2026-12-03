@@ -356,3 +356,25 @@ int64_t nu_store_reserve(uint64_t len)
 	S.ct.bytes += len;
 	return 0;
 }
+
+/* review 2026-12-02 (finding 6): one writer per store directory. Two processes on one store raced: write_run checks a
+ * unit's size when it opens its write handle, another process appended after that, and the predicted record offsets
+ * were wrong; a cut by one truncated a file the other had mapped. The first process takes an exclusive flock on
+ * "<store>/writer.lock" (kept for its life: the kernel drops it at exit, crash included); a process that cannot get it
+ * runs without the store (it translates everything, touches no file). 0 = the lock is ours */
+int64_t nu_store_writer_lock(const char *dir)
+{
+	char path[240];
+	uint32_t n = 0;
+	for (const char *p = dir; *p && n < 200; ) path[n++] = *p++;
+	const char *f = "/writer.lock";
+	while (*f) path[n++] = *f++;
+	path[n] = 0;
+	int64_t fd = nu_sys(NU_SYS_openat, NU_AT_FDCWD, path, 02 | 0100 | 02000000 /* RDWR CREAT CLOEXEC */, 0644, 0, 0);
+	if (fd < 0)
+		return fd;
+	int64_t r = nu_sys(32 /* flock */, fd, 2 | 4 /* LOCK_EX | LOCK_NB */, 0, 0, 0, 0);
+	if (r < 0)
+		nu_sys(NU_SYS_close, fd, 0, 0, 0, 0, 0);
+	return r;
+}

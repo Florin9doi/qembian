@@ -7,6 +7,8 @@
 
 #define NREG 8u				/* temporaries in x0-x7; x8, x16, x17 are per-op scratch */
 #define KERNEL_BIT 31u
+#define EXC_DATA_EDGE 0xfdu	/* a stub's kind: XG_EXC_DATA of an access that may cross 0xC0000000; the stub reports
+				   max(address, 0xC0000000), the first missing byte (data word bit 29 for the shared stub) */
 #define EXC_RECHECK 0xfeu		/* a stub's kind: leave with XB_EXIT_RECHECK (XB_OPT_CHECKS), not a fault */		/* guest addresses >= 0xC0000000 (bits 31 and 30 set) are the kernel's (plan 3.4) */
 
 enum { L_NONE = 0, L_REG, L_PIN, L_SLOT, L_CONST, L_COND };
@@ -643,14 +645,29 @@ static void fault_exit(em *e, uint32_t insn, uint32_t exc, uint32_t areg)
 		}
 		return;
 	}
+	uint32_t edge = exc == EXC_DATA_EDGE;
+	if (edge)
+		exc = XG_EXC_DATA;
 	if ((e->opts & XB_OPT_COMPACT) && areg != XA_ZR) {
 		/* the shared fault stub: the address register and the instruction are data (xb_a64_abi.h) */
 		uint32_t via = areg == 16 ? 17 : 16;
 		put(e, xa_ldst(XA_LDRX, via, XB_REG_THREAD, XR_OFF_FAULT_STUB));
 		put(e, xa_blr(via));
-		put(e, exc | insn << 8 | areg << 24);
+		put(e, exc | insn << 8 | areg << 24 | edge << 29);
 		rword(e, ii->addr | (ii->thumb ? 1u : 0u));
 		return;
+	}
+	if (edge) {
+		/* r = max(areg, 0xC0000000) flag-free (the host flags hold the guest's NZCV): m = areg >= 0xC0000000 ? ~0 : 0,
+		 * r = ((areg ^ C) & m) ^ C; x16/x17 are free here, areg may be one of them */
+		uint32_t m = areg == 17 ? 16 : 17, r = areg == 17 ? 17 : 16;
+		uint32_t c = (uint32_t)xa_bitmask(0xC0000000u, 0);
+		put(e, xa_log_r(0, 0, m, areg, areg, XA_LSL, 1));
+		put(e, xa_bfm(0, 0, m, m, 31, 31));		/* sbfx wm, wm, #31, #1 */
+		put(e, xa_log_i(0, 2, r, areg, c));
+		put(e, xa_log_r(0, 0, r, r, m, XA_LSL, 0));
+		put(e, xa_log_i(0, 2, r, r, c));
+		areg = r;
 	}
 	if (areg == XA_ZR) {
 		rmov(e, 16, ii->addr);
@@ -784,7 +801,7 @@ static uint32_t address_and_check(em *e, const xi_op *o, int32_t *poff)
 		uint32_t v = (uint32_t)cb + (has_off ? (uint32_t)co : (uint32_t)o->a.mem.offset);
 		a = scratch(e);
 		movimm(e, a, v, 0);
-		checked = (e->opts & XB_OPT_CHECKS) && v < 0xC0000000u;	/* the check would pass: none */
+		checked = (e->opts & XB_OPT_CHECKS) && (uint64_t)v + sz <= 0xC0000000u;	/* the check would pass: none */
 	} else {
 		uint32_t base = fetch_nz(e, o->src[0]);
 		if ((e->opts & XB_OPT_CHECKS) && grp_member(o, o->src[0])) {
@@ -808,6 +825,10 @@ static uint32_t address_and_check(em *e, const xi_op *o, int32_t *poff)
 					}
 					put(e, hi >= 0 ? xa_addsub_i(0, 0, h, base, (uint32_t)hi, 0) :
 						xa_addsub_i(0, 2, h, base, (uint32_t)-hi, 0));
+					/* the highest access's last byte (an unaligned one may cross 0xC0000000; found by the
+					 * fuzzer 2026-12-03): + 7 covers every size; a wrap here means l >= 0xC0000000 too
+					 * (span < 8 KB), and an aligned access just below the line only costs a recheck */
+					put(e, xa_addsub_i(0, 0, h, h, 7, 0));
 					put(e, xa_log_r(0, 2, h, h, l, 0, 0));
 					put(e, xa_log_r(0, 0, h, h, h, XA_LSL, 1));
 					add_stub(e, o->insn, EXC_RECHECK, XA_ZR, 1);
@@ -866,7 +887,18 @@ static uint32_t address_and_check(em *e, const xi_op *o, int32_t *poff)
 		}
 	}
 	cat(e, XB_SZ_CHECK);
-	if (!checked) {
+	if (!checked && sz > 1 && !(o->a.mem.flags & XI_MEMF_ALIGN)) {
+		/* an access that may be unaligned can cross 0xC0000000 with its first byte below it (ldr at 0xbffffffe read
+		 * two kernel bytes: found by the fuzzer 2026-12-03). t = a + sz - 1 in 64 bits (no wrap: x_a is the host
+		 * address, its upper half zero) is >= 0xC0000000 exactly when the access touches a kernel byte; t >> 30 is
+		 * 0..4 and (t >> 30) + 1 has bit 2 set exactly for 3 and 4. The stub reports max(a, 0xC0000000), the
+		 * first missing byte (EXC_DATA_EDGE) */
+		put(e, xa_addsub_i(1, 0, s, a, sz - 1, 0));
+		put(e, xa_lsr_i(1, s, s, 30));
+		put(e, xa_addsub_i(0, 0, s, s, 1, 0));
+		check_stub(e, o->insn, EXC_DATA_EDGE, a, 1);
+		put(e, xa_tbz(1, s, 2, 0));
+	} else if (!checked) {
 		put(e, xa_log_r(0, 0, s, a, a, XA_LSL, 1));	/* bit 31 = address bits 31 & 30 */
 		check_stub(e, o->insn, XG_EXC_DATA, a, 1);
 		put(e, xa_tbz(1, s, KERNEL_BIT, 0));
@@ -1033,6 +1065,34 @@ static uint32_t acc_insn(em *e, uint32_t kind, uint32_t size, uint32_t r, uint32
 }
 static const uint8_t st_kind[6] = { XA_STRB, XA_STRB, XA_STRH, XA_STRH, XA_STRW, XA_STRX };
 
+static uint32_t lg_size(uint32_t sz) { return sz == 1 ? 0u : sz == 2 ? 1u : sz == 4 ? 2u : 3u; }
+
+/* the host address of an exclusive access (swp, strex: ldaxr/stlxr take [xn] only): the guest view's x8 + uxtw(wA), or
+ * the address register + off (a group member's host base, the low view) */
+static uint32_t excl_host(em *e, uint32_t a, int32_t off)
+{
+	uint32_t h;
+	if (e->acc_gview) {
+		h = scratch(e);
+		put(e, xa_add_uxtw(h, XB_REG_GBASE, a));
+		if (!off)
+			return h;
+		a = h;
+	} else if (!off) {
+		return a;
+	} else {
+		h = scratch(e);
+	}
+	if (off > 0 && off < 4096) {
+		put(e, xa_addsub_i(1, 0, h, a, (uint32_t)off, 0));
+	} else if (off < 0 && off > -4096) {
+		put(e, xa_addsub_i(1, 2, h, a, (uint32_t)-off, 0));
+	} else {
+		fail(e, XB_BAD);	/* never: exclusive accesses are not group members, swp's offset is a group's (< 4 KB) */
+	}
+	return h;
+}
+
 /* ------------------------------------------------------------------ ops */
 
 static uint32_t regmask(uint32_t r) { return r < 32 ? 1u << r : 0; }
@@ -1097,16 +1157,22 @@ static void emit_mem(em *e, uint32_t i, const xi_op *o)
 		break;
 	}
 	case XI_SWAP: {
+		/* one host atomic exchange (ldaxr/stlxr until the store-exclusive succeeds): the scheduler parks a thread at any
+		 * host instruction, and a load + store pair let two threads both read the old value (review 2026-12-02) */
 		uint32_t v = fetch(e, o->src[2]);
 		int32_t off;
 		uint32_t a = address_and_check(e, o, &off);
-		uint32_t r = dst_begin(e, o->dst, regmask(a) | regmask(v));
+		uint32_t h = excl_host(e, a, off);
+		uint32_t r = dst_begin(e, o->dst, regmask(a) | regmask(v) | regmask(h));
 		if (r == XA_ZR)
 			r = scratch(e);
+		uint32_t st = scratch(e);
+		uint32_t top = e->n;
 		add_fault(e, o, a, off);
-		put(e, acc_insn(e, ld_kind[k], sz, r, a, off));
+		put(e, xa_ldaxr(lg_size(sz), r, h));
 		add_fault(e, o, a, off);
-		put(e, acc_insn(e, st_kind[k], sz, v, a, off));
+		put(e, xa_stlxr(lg_size(sz), st, v, h));
+		put(e, xa_cbz(0, 1, st, (int32_t)(top - e->n) * 4));
 		dst_end(e, o->dst, r);
 		break;
 	}
@@ -1115,8 +1181,13 @@ static void emit_mem(em *e, uint32_t i, const xi_op *o)
 		uint32_t a = address_and_check(e, o, &off);
 		/* a is read again after the load (the reservation address): never load over it (ldrex r0, [r0]) */
 		uint32_t r = dst_begin(e, o->dst, regmask(a));
+		if (r == XA_ZR)
+			r = scratch(e);
 		add_fault(e, o, a, 0);
 		put(e, acc_insn(e, ld_kind[k], sz, r, a, 0));
+		/* the reservation: address, size and the value read (the strex compares memory with it atomically, so a thread
+		 * parked anywhere in here or between ldrex and strex cannot make a stale strex succeed) */
+		put(e, xa_ldst(sz == 8 ? XA_STRX : XA_STRW, r, XB_REG_CTX, XG_OFF_EXCL_VALUE));
 		uint32_t s = scratch(e);
 		put(e, xa_movw(0, 2, s, 1, 0));
 		put(e, xa_ldst(XA_STRW, s, XB_REG_CTX, XG_OFF_EXCL_VALID));
@@ -1129,8 +1200,6 @@ static void emit_mem(em *e, uint32_t i, const xi_op *o)
 	case XI_STOREEX: {
 		uint32_t v = fetch(e, o->src[2]);
 		/* the address first, without the checks: a strex with no matching reservation does no access at all */
-		xi_op plain = *o;
-		plain.a.mem.flags = 0;
 		uint32_t a;
 		{
 			uint64_t cb, co;
@@ -1154,6 +1223,7 @@ static void emit_mem(em *e, uint32_t i, const xi_op *o)
 			}
 		}
 		uint32_t s = scratch(e);
+		/* r is also the store-exclusive's status (0 = stored: the strex's result as it is) */
 		uint32_t r = dst_begin(e, o->dst, regmask(a) | regmask(v) | regmask(s));
 		if (r == XA_ZR)
 			r = scratch(e);
@@ -1169,11 +1239,10 @@ static void emit_mem(em *e, uint32_t i, const xi_op *o)
 		put(e, xa_addsub_i(0, 2, s, s, sz, 0));
 		f3 = e->n;
 		put(e, 0);
-		/* the reservation matches: the checks and the store as a plain access at a */
-		uint32_t sz2 = sz;
+		/* the reservation matches: the checks, then a compare-and-store against the value the ldrex read */
 		cat(e, XB_SZ_ALIGN);
-		if ((o->a.mem.flags & XI_MEMF_ALIGN) && sz2 > 1) {
-			put(e, xa_log_i(0, 0, s, a, (uint32_t)xa_bitmask(sz2 - 1, 0)));
+		if ((o->a.mem.flags & XI_MEMF_ALIGN) && sz > 1) {
+			put(e, xa_log_i(0, 0, s, a, (uint32_t)xa_bitmask(sz - 1, 0)));
 			check_stub(e, o->insn, XG_EXC_ALIGN, a, 0);
 			put(e, xa_cbz(0, 1, s, 0));
 		}
@@ -1184,21 +1253,32 @@ static void emit_mem(em *e, uint32_t i, const xi_op *o)
 			put(e, xa_tbz(1, s, KERNEL_BIT, 0));
 		}
 		cat(e, XB_SZ_ACCESS);
-		add_fault(e, o, a, 0);
 		e->acc_gview = (e->opts & XB_OPT_GBASE) != 0;
-		put(e, acc_insn(e, st_kind[k], sz, v, a, 0));
-		put(e, xa_mov(0, r, XA_ZR));
+		uint32_t h = excl_host(e, a, 0);
+		uint32_t x = scratch(e);	/* the expected value */
+		int sf = sz == 8;
+		put(e, xa_ldst(sf ? XA_LDRX : XA_LDRW, x, XB_REG_CTX, XG_OFF_EXCL_VALUE));
+		uint32_t top = e->n;
+		add_fault(e, o, a, 0);
+		put(e, xa_ldaxr(lg_size(sz), s, h));
+		put(e, xa_addsub_r(sf, 2, s, s, x, 0, 0));	/* sub: flag-free (the guest's flags may live in NZCV) */
+		uint32_t fm = e->n;
+		put(e, 0);
+		add_fault(e, o, a, 0);
+		put(e, xa_stlxr(lg_size(sz), r, v, h));
+		put(e, xa_cbz(0, 1, r, (int32_t)(top - e->n) * 4));
 		uint32_t fb = e->n;
 		put(e, 0);
 		uint32_t failpos = e->n;
 		patch(e, f1, xa_cbz(0, 0, s, (int32_t)(failpos - f1) * 4));
 		patch(e, f2, xa_cbz(0, 1, s, (int32_t)(failpos - f2) * 4));
 		patch(e, f3, xa_cbz(0, 1, s, (int32_t)(failpos - f3) * 4));
+		patch(e, fm, xa_cbz(sf, 1, s, (int32_t)(failpos - fm) * 4));
+		put(e, xa_clrex());
 		put(e, xa_movw(0, 2, r, 1, 0));
 		patch(e, fb, xa_b((int32_t)(e->n - fb) * 4));
 		put(e, xa_ldst(XA_STRW, XA_ZR, XB_REG_CTX, XG_OFF_EXCL_VALID));
 		dst_end(e, o->dst, r);
-		(void)plain;
 		break;
 	}
 	default:

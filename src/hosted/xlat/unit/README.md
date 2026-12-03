@@ -75,6 +75,45 @@ relocatable unit: identity `XL_CODE_RELOCATABLE`, keyed by its file identity alo
   delta that is not a multiple of 4 is refused (Thumb's `Align(pc, 4)` would change; no real loader does that).
 - DATA kind: carried by the format, moved by `data_base - rdbase`; [inferred] nothing emits it today (only folding could).
 
+## Sharing translated code between processes (future risk, owner's question 2026-12-03)
+
+**Today nothing is duplicated:** every Symbian process runs in one Linux process with one code cache, so a DLL's blocks
+(Qt, the S60 UI libraries) exist once in RAM whichever apps call them.
+
+**The risk: one Linux process per Symbian process (`docs/hosted-eka2/future.md` section 4) duplicates them.** `place`
+(rt/xr_rt.c) *copies* a record into the process's private cache and then patches it: sites relocated to that region's
+jump table, P4b relocations, and at run time chaining (`XB_OPT_CHAIN`) rewrites `b` instructions in place. Every
+process would hold its own dirty anonymous copy of every hot DLL block. The unit file sits once in the page cache, but
+the executable copies do not share it. [doubt] how much this would be: measure the cache's bytes per module with
+several apps open before the process split.
+
+Rosetta 2 style sharing (its AOT files mapped read-only, shared through the page cache [inferred: Apple's public
+description]) would need, for us:
+- unit code mapped `PROT_EXEC`, `MAP_SHARED`/read-only straight from the file (or one memfd per unit shared by all
+  processes), never copied;
+- no writes into those pages: everything per process (jump table, chain targets, inline-cache entries, relocated
+  module bases of P4b units loaded at different addresses in different processes) reached through a per-process table
+  from a register (exits already go through x28), so linked exits become `ldr` + `br` instead of a patched `b`;
+- [inferred] cost: chained direct branches are one of our speed steps; a likely mix is shared pages for the bulk and
+  private re-chained copies of the hottest blocks;
+- relocatable units then need the same module base in every process, or position-independent module addressing in
+  emitted code (P4b today writes the base into the copy).
+Decide this together with the process split, not after it.
+
+**Compression of units (owner's question 2026-12-03): not now; prefer file-system compression if ever.**
+- Size: one test boot writes ~23 MB; the store budget (`XLAT_STORE_MB`, default 1024) caps it
+  (docs/hosted-eka2/arm64/store-budget.md). [inferred] code compresses ~2-3x with LZ4/zstd: tens of MB saved on a
+  phone with tens of GB of flash.
+- Load speed: [inferred] LZ4 decompresses a few hundred bytes per block in well under the ~3.5 us a load costs now
+  (Numbers below), so speed is not the issue either way.
+- The real cost: compression inside our format means decompressing into anonymous memory, which rules out the shared
+  mapping above for good. Transparent file-system compression (f2fs on Android, APFS on Apple hosts) keeps it: the page
+  cache holds the decompressed pages and an mmap still shares them. [doubt] whether Rosetta's cache files use APFS
+  compression; [doubt] which file system the Pixel's postmarketOS root uses (f2fs compression is per file
+  (`chattr +c`), ext4 has none).
+- If storage ever matters (a small-flash host): a configurable per-record LZ4 flag in the format, off by default and off
+  for any unit we map shared.
+
 ## File names (P4b)
 
 `<id[0] 16 hex><id[1] 16 hex>-<base 8 hex | rel>-v<format 2 hex>-o<unit options 8 hex>-c<code version 8 hex>-b<build id

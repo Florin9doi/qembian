@@ -35,7 +35,7 @@ class BellChan(G.Chan):
         G.Chan.put(self, k, v)
         if k == 'REQ_SEQ' and self.ring:
             off = 4 * W_SRV_BELL
-            struct.pack_into('<I', self.m, off, (struct.unpack_from('<I', self.m, off)[0] + 1) & 0xffffffff)
+            self.w[W_SRV_BELL] = (self.w[W_SRV_BELL] + 1) & 0xffffffff     # one store (Chan.w)
             if struct.unpack_from('<I', self.m, 4 * W_SRV_WAITING)[0]:
                 addr = ctypes.addressof(ctypes.c_char.from_buffer(self.m, off))
                 ctypes.CDLL(None).syscall(SYS_FUTEX, ctypes.c_void_p(addr), 1, 1, None, None, 0)
@@ -69,7 +69,7 @@ def main():
         return 1
     srv, c = start(['--same-host'])
     check(struct.unpack_from('<I', c.m, 4 * W_FEAT_SERVER)[0] == 1, '--same-host: FEAT_SERVER set')
-    struct.pack_into('<I', c.m, 4 * W_FEAT_BOARD, 1)          # the board: its futex works
+    c.w[W_FEAT_BOARD] = 1                                     # the board: its futex works (one store)
     check(c.rd('ID') == 0xc51d0011, 'a request answered with bells on')
     lat = []
     for _ in range(50):

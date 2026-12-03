@@ -97,6 +97,15 @@ def push_pointer(mm, x, y, down):
     return True
 
 
+GL_W_PARTIAL = 178          # syborg_glchan.h GLCHAN_W_PARTIAL: the display's partial (power-save) mode, bit 0 on
+
+
+def gl_partial_active(chan):
+    """the GL channel (mmap/bytes) says the display is in partial mode: the window must show the board's composed
+    screen (the band only), not the GL server's whole frame"""
+    return bool(struct.unpack_from('<I', chan, 4 * GL_W_PARTIAL)[0] & 1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--rom', default=os.environ.get('SYBORG_DEVICE', 'nokia-n95-8gb-rm320'))
@@ -212,6 +221,11 @@ def main():
             g = open(GLCHAN, 'rb')
             state['gl'] = mmap.mmap(g.fileno(), 64 << 20, access=mmap.ACCESS_READ)
         g = state['gl']
+        if gl_partial_active(g):
+            # partial mode (the 808's idle clock, docs/research/808-idle-screen.md): the board's composed screen shows
+            # only the band; the GL frame is the whole picture. Bug 2026-12-01: this window showed the whole screen
+            state['glseq'] = None              # the GL frame again once partial mode is left
+            return False
         seq, w, h = struct.unpack_from('<3I', g, 4 * GL_W_SEQ)
         if not seq or seq & 1 or not w or not h or w * h * 4 > (8 << 20):
             return False                       # no host-composed frame now: the VM's screen
@@ -280,6 +294,7 @@ def main():
             # syborg-gl's frame): 2026-11-13 (tools/ui_compare.py) the three polling stages through the VM showed
             # about half the composed frames, 25-60 ms late. The VM's copy is used when there is no GL frame.
             if glchan_frame(self):
+                self.frame = -1                # the VM's copy is drawn again when it takes over (partial mode)
                 return
             magic, _ver, fw, fh, pitch, frame = struct.unpack_from('<6I', mm, 0)
             if magic != MAGIC or not fw or frame == self.frame or PIXELS + pitch * fh > SHM_BYTES:

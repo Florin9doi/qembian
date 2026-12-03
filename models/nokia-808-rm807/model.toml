@@ -184,9 +184,11 @@ name = "d_display"
 kind = "ldd"
 family = "nokia-omap2"
 role = "DisplayDriver (board config: 27 caps words, portrait panel, 960-byte stride)"
-# no partial (power save) display mode in the N8's driver: controls 3..5 are not it (Belle's TV-out
-# plugin sends control 3 with 1,0,1,1 and panics the window server on an error) [V: 011.012..111.040 logs]
-config = { partial = 0 }
+# partial (power save) display mode: not the N95's controls 3..5 (Belle's TV-out plugin sends control 3 with 1,0,1,1
+# and panics the window server on an error) [V: 011.012..111.040 logs], but Belle's 7 (set/move the band), 8 (leave),
+# 9 (query): the big-clock screensaver through power_save_display_mode.dll -> r_display.dll [V: 113.010.1508, Ghidra +
+# QEMU log; docs/research/808-idle-screen.md]
+config = { partial = 0, partial_belle = 1 }
 
 [[standins]]
 name = "secldd"

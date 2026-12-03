@@ -124,6 +124,15 @@ int main(void)
 	E(xa_mov_to_sp(16), "mov sp, x16");
 	E(xa_ret(), "ret");
 	E(xa_add_uxtw(3, 8, 26), "add x3, x8, w26, uxtw");
+	{	/* exclusives (swp, strex: a64/README.md "Atomic guest accesses") */
+		static const char *const sx[4] = { "b", "h", "", "" };
+		for (uint32_t z = 0; z < 4; z++) {
+			const char *t = z == 3 ? "x" : "w";
+			E(xa_ldaxr(z, 1, 17), "ldaxr%s %s1, [x17]", sx[z], t);
+			E(xa_stlxr(z, 3, 9, 16), "stlxr%s w3, %s9, [x16]", sx[z], t);
+		}
+		E(xa_clrex(), "clrex");
+	}
 	E(xa_bl(-4096), "bl #-4096");
 	E(xa_bl(1 << 20), "bl #1048576");
 	E(xa_ldstp_w(0, 9, 10, 27, 0), "stp w9, w10, [x27]");

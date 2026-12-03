@@ -52,8 +52,95 @@ static int64_t now_ns(void)
 
 /* --vsync-hz N (default 60, 0: off): a request that ran an EGL window swap answers at the next vsync */
 static int VsyncHz = 60;
+
+/* SYBORG_GL_TRACE=FILE: the server's events in a ring of 16384 (time, code, argument), written to FILE whenever the
+   phone's diagnosis word changes (phone.shm 0x80: the same bump makes kn_efile print its GLTRACE/SCHEDTRACE rings, so
+   one trigger dumps both sides; tools/hosted/n9/frametrace.py merges them). Times: CLOCK_MONOTONIC in us, truncated
+   to 32 bits as on the board's side (the same clock there: hnow_ns, the syscall without a generic timer). Codes: the
+   device's (syborg_gl.c SYGL_TR_*: window swap, present, composition) and these. Cost: one clock read per event, no
+   output until the dump (roadmap step 2: measuring must not disturb). */
+enum { TR_REQ = SYGL_TR_SERVER, TR_REQ_END, TR_CB, TR_CB_END, TR_PACE, TR_PACE_END, TR_FLIP, TR_FLIP_DONE, TR_FLIP_QUEUED,
+       /* --present-thread (2026-12-03): the server's thread waits for a frame texture still being presented (arg: slot);
+          the present thread takes a frame (arg: slot) and has finished it (swap, flip queued, slot free). Its swap is
+          SWAP/SWAP_END with arg 1 (the server thread's own: arg 0) */
+       TR_SLOT_WAIT, TR_SLOT_WAIT_END, TR_PT_JOB, TR_PT_DONE };
+/* SIGUSR2 (roadmap step 4a): the SGX's drawing off / on while the phone runs: no layer draws in compositions and no
+   OpenVG fills (SYGL_VG_FILL); protocol, replies and swaps stay. tools/hosted/n9/uibench.sh SKIPDRAW=1 sets up the
+   phone with drawing on (its screen check reads the panel) and toggles this around the measured run only.
+   Modes (measurement step: which part of the drawing costs what): when the file SYBORG_GL_DIAG_FILE names exists at
+   the signal, its first word sets the mode instead of toggling: "off" (drawing on), "all", "compose" (no layer
+   draws), "fills" (no OpenVG fills), "sblend" (no fills with a shader blend: multiply, darken, lighten). */
+static volatile sig_atomic_t DiagSignals;
+static sig_atomic_t DiagSeen;
+static int DiagMode;                    /* 0 off, 1 all, 2 compose, 3 fills, 4 sblend */
+static void on_usr2(int sig) { (void)sig; DiagSignals++; }
+static const char *const DiagNames[] = { "off", "all", "compose", "fills", "sblend" };
+static void diag_skip_apply(void)
+{
+    if (!SYGL_DIAG || DiagSignals == DiagSeen) {
+        return;
+    }
+    DiagSeen = DiagSignals;
+    int mode = DiagMode ? 0 : 1;        /* no mode file: toggle all / off */
+    const char *fn = getenv("SYBORG_GL_DIAG_FILE");
+    FILE *f = fn ? fopen(fn, "r") : NULL;
+    if (f) {
+        char w[16] = "";
+        if (fscanf(f, "%15s", w) == 1) {
+            for (int k = 0; k < 5; k++) {
+                if (!strcmp(w, DiagNames[k])) {
+                    mode = k;
+                }
+            }
+        }
+        fclose(f);
+    }
+    DiagMode = mode;
+    syborg_gl_compose_skip = mode == 1 || mode == 2;
+    syborg_gl_skip_op = mode == 1 || mode == 3 ? SYGL_VG_FILL : -1;
+    syborg_gl_skip_sblend = mode == 4;
+    fprintf(stderr, "glserver: diagnostic: drawing %s (SIGUSR2, mode %s)\n", mode ? "skipped" : "on", DiagNames[mode]);
+}
+static const char *TraceFile;
+static volatile uint32_t *TraceShm;      /* phone.shm (--phone-shm), read-only: its diagnosis word 0x80 */
+static uint32_t TraceSeen;
+static struct { uint32_t us; uint32_t ev; uint32_t arg; } TraceRing[16384];
+static uint32_t TraceN;
+static void tr(int ev, uint32_t arg)
+{
+    if (!SYGL_DIAG || !TraceFile) {
+        return;
+    }
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint32_t i = __atomic_fetch_add(&TraceN, 1, __ATOMIC_RELAXED) & 16383;    /* two writers: + the present thread */
+    TraceRing[i].us = (uint32_t)((uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000);
+    TraceRing[i].ev = (uint32_t)ev;
+    TraceRing[i].arg = arg;
+}
+static void trace_dump(void)
+{
+    static const char *const names[] = { [SYGL_TR_SWAP] = "SWAP", [SYGL_TR_SWAP_END] = "SWAP_END",
+        [SYGL_TR_PRESENT] = "PRESENT", [SYGL_TR_COMPOSE] = "COMPOSE", [TR_REQ] = "REQ", [TR_REQ_END] = "REQ_END",
+        [TR_CB] = "CB", [TR_CB_END] = "CB_END", [TR_PACE] = "PACE", [TR_PACE_END] = "PACE_END", [TR_FLIP] = "FLIP",
+        [TR_FLIP_DONE] = "FLIP_DONE", [TR_FLIP_QUEUED] = "FLIP_QUEUED", [TR_SLOT_WAIT] = "SLOT_WAIT",
+        [TR_SLOT_WAIT_END] = "SLOT_WAIT_END", [TR_PT_JOB] = "PT_JOB", [TR_PT_DONE] = "PT_DONE" };
+    FILE *f = TraceFile ? fopen(TraceFile, "w") : NULL;
+    if (!f) {
+        return;
+    }
+    uint32_t n = TraceN, first = n > 16384 ? n - 16384 : 0;
+    for (uint32_t i = first; i < n; i++) {
+        uint32_t e = TraceRing[i & 16383].ev;
+        fprintf(f, "GLS %u.%06u %s %x\n", TraceRing[i & 16383].us / 1000000, TraceRing[i & 16383].us % 1000000,
+                e < sizeof names / sizeof names[0] && names[e] ? names[e] : "?", TraceRing[i & 16383].arg);
+    }
+    fclose(f);
+    TraceN = 0;
+}
 static int DummySurface;                /* --dummy-surface: see syborg_gl_nosurf (syborg_gl.c) */
 static int WindowBound;                 /* --window-bound: the panel's window is every context's draw surface */
+static int PresentThread;               /* --present-thread: swap and page flip on a thread of their own (syborg_gl.c) */
 static int QueuedSwap = 1;              /* KMS: one swap queued ahead (--swap-wait: every swap waits, as before) */
 static int64_t SwapDue;                 /* KMS: the vblank the last answered swap is for */
 static int QueuedSwapForce;             /* --queued-swap: the queued pacing without a panel (its 60 Hz grid) */
@@ -323,9 +410,11 @@ static int gs_mem(int op, uint32_t addr, void *p, size_t n)
         uint32_t seq = ld(GLCHAN_W_CB_SEQ) + 1;
         st(GLCHAN_W_CB_SEQ, seq);
         ring_board();                   /* the helper sleeps on its bell: wake it for the callback */
-        int64_t tw = Stat ? now_ns() : 0;
+        int64_t tw = SYGL_DIAG && Stat ? now_ns() : 0;
+        tr(TR_CB, op);
         int w = wait_eq(GLCHAN_W_CB_DONE, seq, 10ll * 1000000000);
-        if (Stat)
+        tr(TR_CB_END, op);
+        if (SYGL_DIAG && Stat)
             StCbWaitNs += now_ns() - tw;
         if (w) {
             fprintf(stderr, "glserver: the board did not answer a memory callback (op %d addr %08x)\n", op, addr);
@@ -476,7 +565,10 @@ static void publish_frame(void)
 #include <xf86drmMode.h>
 #include <gbm.h>
 
+#define KMS_TRACE(ev) tr(ev, 0)
 #include "kms_flipq.h"            /* the panel's page-flip queue (K) */
+#include <pthread.h>
+static pthread_mutex_t KLock = PTHREAD_MUTEX_INITIALIZER;     /* K: the main loop and the present thread */
 
 static void kms_fb_destroy(struct gbm_bo *bo, void *data)
 {
@@ -548,7 +640,15 @@ static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh);
 /* the panel's power (GLCHAN_W_PANEL from the board's light model, docs/hosted-eka2/phone-services.md #1): the
    connector's DPMS property (atomic drivers turn it into the CRTC's ACTIVE). Off: the pending flip finishes, then
    frames are released unshown; on: the last shown frame comes back, the next swap flips as before */
+static void kms_panel_locked(int on);
 static void kms_panel(int on)
+{
+    pthread_mutex_lock(&KLock);
+    kms_panel_locked(on);
+    pthread_mutex_unlock(&KLock);
+}
+
+static void kms_panel_locked(int on)
 {
     if (K.fd < 0 || on == !K.off) {
         return;
@@ -639,7 +739,10 @@ static int kms_open(const char *dev)
     K.period_ns = K.mode.vrefresh ? 1000000000ll / K.mode.vrefresh : 0;
     K.dpms_prop = kms_find_prop(K.conn, DRM_MODE_OBJECT_CONNECTOR, "DPMS");
     K.gbm = gbm_create_device(K.fd);
-    K.surf = K.gbm ? gbm_surface_create(K.gbm, K.mode.hdisplay, K.mode.vdisplay, GBM_FORMAT_XRGB8888,
+    /* experiment (N9 2026-12-03, measurement build): SYBORG_GL_X_WIN565=1 a 16-bit window (half the bytes the GPU
+       stores per frame: is the composition's render bound by memory traffic?) */
+    uint32_t winfmt = SYGL_DIAG && getenv("SYBORG_GL_X_WIN565") ? GBM_FORMAT_RGB565 : GBM_FORMAT_XRGB8888;
+    K.surf = K.gbm ? gbm_surface_create(K.gbm, K.mode.hdisplay, K.mode.vdisplay, winfmt,
                                         GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING) : NULL;
     if (!K.surf) {
         fprintf(stderr, "glserver: kms: no GBM surface %ux%u\n", K.mode.hdisplay, K.mode.vdisplay);
@@ -655,14 +758,16 @@ static int kms_open(const char *dev)
     for (int v = 3; v >= 2 && !cfg; v--) {
         const EGLint a[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE,
                              v == 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT,
-                             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+                             EGL_RED_SIZE, winfmt == GBM_FORMAT_RGB565 ? 5 : 8,
+                             EGL_GREEN_SIZE, winfmt == GBM_FORMAT_RGB565 ? 6 : 8,
+                             EGL_BLUE_SIZE, winfmt == GBM_FORMAT_RGB565 ? 5 : 8, EGL_NONE };
         EGLConfig cs[64];
         EGLint n = 0;
         eglChooseConfig(dpy, a, cs, 64, &n);
         for (int i = 0; i < n && !cfg; i++) {
             EGLint vis = 0;
             eglGetConfigAttrib(dpy, cs[i], EGL_NATIVE_VISUAL_ID, &vis);
-            if ((uint32_t)vis == GBM_FORMAT_XRGB8888) {
+            if ((uint32_t)vis == winfmt) {
                 cfg = cs[i];
             }
         }
@@ -671,12 +776,20 @@ static int kms_open(const char *dev)
         fprintf(stderr, "glserver: kms: no EGL config for XRGB8888 windows\n");
         return -1;
     }
+    if (!Quiet) {
+        EGLint d = 0, st = 0, sa = 0, id = 0;
+        eglGetConfigAttrib(dpy, cfg, EGL_DEPTH_SIZE, &d);
+        eglGetConfigAttrib(dpy, cfg, EGL_STENCIL_SIZE, &st);
+        eglGetConfigAttrib(dpy, cfg, EGL_SAMPLES, &sa);
+        eglGetConfigAttrib(dpy, cfg, EGL_CONFIG_ID, &id);
+        fprintf(stderr, "glserver: kms: window config %d: depth %d stencil %d samples %d\n", id, d, st, sa);
+    }
     drmModeFreeConnector(c);
     drmModeFreeResources(r);
     syborg_gl_ext_dpy = dpy;
     syborg_gl_ext_cfg = cfg;
     if (DummySurface) {     /* --dummy-surface: contexts that draw only into FBOs get a 16x16 window surface */
-        struct gbm_surface *ds = gbm_surface_create(K.gbm, 16, 16, GBM_FORMAT_XRGB8888, GBM_BO_USE_RENDERING);
+        struct gbm_surface *ds = gbm_surface_create(K.gbm, 16, 16, winfmt, GBM_BO_USE_RENDERING);
         EGLSurface es = ds ? eglCreateWindowSurface(dpy, cfg, (EGLNativeWindowType)ds, NULL) : EGL_NO_SURFACE;
         if (es == EGL_NO_SURFACE) {
             fprintf(stderr, "glserver: kms: --dummy-surface: no 16x16 window surface (0x%x)\n", eglGetError());
@@ -983,7 +1096,7 @@ static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh)
         glClearColor(0, 0, 0, 1);
         for (int i = 0; i < n; i++) {
             glScissor(m[i][0], ph - m[i][1] - m[i][3], m[i][2], m[i][3]);  /* GL rows bottom-up */
-            glClear(GL_COLOR_BUFFER_BIT);
+            epoxy_glClear(GL_COLOR_BUFFER_BIT);
         }
         glDisable(GL_SCISSOR_TEST);
         return;
@@ -1000,7 +1113,7 @@ static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh)
         float k = StripPressed == i ? 1.6f : 1.0f;
         glScissor(r[0], ph - r[1] - r[3], r[2], r[3]);          /* GL rows bottom-up */
         glClearColor(MIN(col[i][0] * k, 1.0f), MIN(col[i][1] * k, 1.0f), MIN(col[i][2] * k, 1.0f), 1);
-        glClear(GL_COLOR_BUFFER_BIT);
+        epoxy_glClear(GL_COLOR_BUFFER_BIT);
         if (i == 1) {                                           /* the menu key: a 3x3 grid of dots */
             int dot = r[3] / 10, gap = dot, gw = 3 * dot + 2 * gap;
             for (int a = 0; a < 3; a++) {
@@ -1008,7 +1121,7 @@ static void kms_overlay(int pw, int ph, const SyglPlace *pl, int sw, int sh)
                     int x = r[0] + (r[2] - gw) / 2 + a * (dot + gap), y = r[1] + (r[3] - gw) / 2 + b * (dot + gap);
                     glScissor(x, ph - y - dot, dot, dot);
                     glClearColor(0.85f, 0.85f, 0.85f, 1);
-                    glClear(GL_COLOR_BUFFER_BIT);
+                    epoxy_glClear(GL_COLOR_BUFFER_BIT);
                 }
             }
         }
@@ -1101,6 +1214,159 @@ static void cpu_latency(int busy)
     }
 }
 
+/* ---- --present-thread (Nokia N9, 2026-12-03; syborg_gl.c syborg_gl_present_frame): the window's context, swap and
+   page flip on a thread of their own, so the server's thread answers the phone while the GPU finishes a frame (TI's
+   eglSwapBuffers waits for that: ~21 ms of each frame of a menu scroll, during which the one CPU had nothing to do).
+   One frame is handed over at a time; the server's thread composes the next one into the other frame texture
+   meanwhile and waits only for a texture still being presented. The present thread draws with plain epoxy calls
+   (none of syborg_gl.c's per-thread caches). K (the flip queue) is shared with the main loop: KLock. */
+static pthread_mutex_t PfLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t PfCond = PTHREAD_COND_INITIALIZER;
+static struct { GLuint tex; int slot, ww, wh, sw, sh; SyglPlace pl; } PfJob;
+static int PfHave;                      /* a frame handed over, not taken yet */
+static int PfBusy[2];                   /* the frame texture is handed over and not swapped yet */
+static EGLContext PfCtx;
+static SyborgGlState *PfState;
+
+static void kms_events_locked(int wait)
+{
+    pthread_mutex_lock(&KLock);
+    kms_events(wait);
+    pthread_mutex_unlock(&KLock);
+}
+
+static void present_slot_wait(int slot)
+{
+    pthread_mutex_lock(&PfLock);
+    if (PfBusy[slot]) {
+        tr(TR_SLOT_WAIT, slot);
+        while (PfBusy[slot]) {
+            pthread_cond_wait(&PfCond, &PfLock);
+        }
+        tr(TR_SLOT_WAIT_END, slot);
+    }
+    pthread_mutex_unlock(&PfLock);
+}
+
+static void present_frame(GLuint tex, int slot, int ww, int wh, const SyglPlace *pl, int sw, int sh)
+{
+    pthread_mutex_lock(&PfLock);
+    while (PfHave) {                    /* the one before is not taken yet */
+        pthread_cond_wait(&PfCond, &PfLock);
+    }
+    PfJob.tex = tex;
+    PfJob.slot = slot;
+    PfJob.ww = ww;
+    PfJob.wh = wh;
+    PfJob.pl = *pl;
+    PfJob.sw = sw;
+    PfJob.sh = sh;
+    PfHave = 1;
+    PfBusy[slot] = 1;
+    pthread_cond_broadcast(&PfCond);
+    pthread_mutex_unlock(&PfLock);
+}
+
+static GLuint present_shader(GLenum type, const char *src)
+{
+    GLuint sh = epoxy_glCreateShader(type);
+    epoxy_glShaderSource(sh, 1, &src, NULL);
+    epoxy_glCompileShader(sh);
+    GLint ok = 0;
+    epoxy_glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = "";
+        epoxy_glGetShaderInfoLog(sh, sizeof(log), NULL, log);
+        fprintf(stderr, "glserver: present thread: shader: %s\n", log);
+    }
+    return sh;
+}
+
+static void *present_thread(void *arg)
+{
+    SyborgGlState *s = PfState;
+    if (!eglMakeCurrent(s->dpy, s->wsurf, s->wsurf, PfCtx)) {
+        fprintf(stderr, "glserver: present thread: eglMakeCurrent 0x%x\n", eglGetError());
+        exit(1);
+    }
+    eglSwapInterval(s->dpy, 0);
+    /* the frame texture is the window's size: texel (x, y) -> pixel (x, y), both rows bottom-up */
+    GLuint prog = epoxy_glCreateProgram();
+    epoxy_glAttachShader(prog, present_shader(GL_VERTEX_SHADER,
+        "attribute vec2 p; varying highp vec2 t; void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }"));
+    epoxy_glAttachShader(prog, present_shader(GL_FRAGMENT_SHADER,
+        "varying highp vec2 t; uniform sampler2D tx; void main() { gl_FragColor = texture2D(tx, t); }"));
+    epoxy_glBindAttribLocation(prog, 0, "p");
+    epoxy_glLinkProgram(prog);
+    epoxy_glUseProgram(prog);
+    epoxy_glUniform1i(epoxy_glGetUniformLocation(prog, "tx"), 0);
+    static const float quad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    epoxy_glBindBuffer(GL_ARRAY_BUFFER, 0);
+    epoxy_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    epoxy_glEnableVertexAttribArray(0);
+    epoxy_glDisable(GL_BLEND);
+    epoxy_glDisable(GL_DEPTH_TEST);
+    epoxy_glDisable(GL_STENCIL_TEST);
+    epoxy_glActiveTexture(GL_TEXTURE0);
+    for (;;) {
+        pthread_mutex_lock(&PfLock);
+        while (!PfHave) {
+            pthread_cond_wait(&PfCond, &PfLock);
+        }
+        __typeof__(PfJob) j = PfJob;
+        PfHave = 0;
+        pthread_cond_broadcast(&PfCond);
+        pthread_mutex_unlock(&PfLock);
+        tr(TR_PT_JOB, j.slot);
+        epoxy_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        epoxy_glDisable(GL_SCISSOR_TEST);
+        epoxy_glViewport(0, 0, j.ww, j.wh);
+        epoxy_glBindTexture(GL_TEXTURE_2D, j.tex);  /* bound again: the other context's new content (GLES 2 sharing) */
+        epoxy_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        kms_overlay(j.ww, j.wh, &j.pl, j.sw, j.sh);
+        SYGL_TRACE(SYGL_TR_SWAP, 1);
+        eglSwapBuffers(s->dpy, s->wsurf);
+        SYGL_TRACE(SYGL_TR_SWAP_END, 1);
+        pthread_mutex_lock(&KLock);
+        kms_after_swap();
+        pthread_mutex_unlock(&KLock);
+        pthread_mutex_lock(&PfLock);
+        PfBusy[j.slot] = 0;
+        pthread_cond_broadcast(&PfCond);
+        pthread_mutex_unlock(&PfLock);
+        tr(TR_PT_DONE, j.slot);
+        if (K.next) {
+            kms_events_locked(0);       /* a finished flip frees its predecessor's buffer */
+        }
+    }
+    return NULL;
+}
+
+/* the present thread's context (shared with the server's) and the thread; the server's thread keeps its own surface
+   (--dummy-surface) and never binds the window again */
+static int present_start(SyborgGlState *s)
+{
+    if (syborg_gl_nosurf == s->wsurf || syborg_gl_nosurf == EGL_NO_SURFACE) {
+        fprintf(stderr, "glserver: --present-thread needs --dummy-surface and no --window-bound\n");
+        return -1;
+    }
+    const EGLint attr[] = { EGL_CONTEXT_CLIENT_VERSION, s->es3 ? 3 : 2, EGL_NONE };
+    PfCtx = eglCreateContext(s->dpy, syborg_gl_ext_cfg, s->ctx, attr);
+    if (PfCtx == EGL_NO_CONTEXT) {
+        fprintf(stderr, "glserver: present thread: no shared context (0x%x)\n", eglGetError());
+        return -1;
+    }
+    PfState = s;
+    syborg_gl_present_slot_wait = present_slot_wait;
+    syborg_gl_present_frame = present_frame;
+    pthread_t t;
+    pthread_create(&t, NULL, present_thread, NULL);
+    if (!Quiet) {
+        fprintf(stderr, "glserver: present thread: swap and page flip off the server's thread\n");
+    }
+    return 0;
+}
+
 /* after realize: the GL context on the GBM display and the panel as present=window's window */
 static int kms_start(SyborgGlState *s)
 {
@@ -1118,6 +1384,9 @@ static int kms_start(SyborgGlState *s)
         syborg_gl_nosurf = s->wsurf;
     }
     eglMakeCurrent(s->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (PresentThread && s->wsurf && present_start(s)) {
+        return -1;
+    }
     return s->wsurf ? 0 : -1;
 }
 
@@ -1264,7 +1533,7 @@ static int replay_run(SyborgGlState *s, const char *path, int loops, int fps_own
             if ((cmds & 1023) == 0) {
 #ifdef GLSERVER_KMS
                 if (K.next) {
-                    kms_events(0);
+                    kms_events_locked(0);
                 }
 #endif
                 run_timers();
@@ -1275,7 +1544,7 @@ static int replay_run(SyborgGlState *s, const char *path, int loops, int fps_own
                     fprintf(stderr, "glserver: replay: %zu commands, %lu presents, %.1f s; reads served %lu, missing "
                             "%lu, failed commands %zu\n", cmds, (unsigned long)(syborg_gl_presents - pres0),
                             (t - t0) / 1e9, (unsigned long)h, (unsigned long)ms, fails);
-                    if (getenv("SYBORG_GL_STATS")) {
+                    if (SYGL_DIAG && getenv("SYBORG_GL_STATS")) {
                         syborg_gl_print_ops();
                     }
                     tl = t;
@@ -1294,14 +1563,59 @@ static int replay_run(SyborgGlState *s, const char *path, int loops, int fps_own
     if (getenv("REPLAY_HOLD")) {        /* the last frame stays on the panel for N seconds (tools/hosted/n9 scangrab) */
         sleep(atoi(getenv("REPLAY_HOLD")));
     }
-    if (getenv("SYBORG_GL_STATS")) {
+    if (SYGL_DIAG && getenv("SYBORG_GL_STATS")) {
         syborg_gl_print_ops();
+    }
+    if (SYGL_DIAG) {
+        gls_kn_print();                 /* SYBORG_GL_X_KICKLOG: bridge calls by GL call */
+    }
+    if (SYGL_DIAG && (getenv("SYBORG_GL_STATS") || getenv("SYBORG_GL_COUNTS"))) {
+        syborg_gl_print_counts();
     }
     g_free(in);
     g_free(rec);
     munmap((void *)m, st.st_size);
     close(fd);
     return 0;
+}
+
+/* --rt-priority N (host profile [glserver] rt_priority; Nokia N9, 2026-12-03): the server runs SCHED_FIFO at N, its
+   threads made later (the input thread, the GPU driver's) inherit it. On a one-CPU host a request's bell then hands
+   the CPU to the server at once, instead of the server queueing behind whatever Symbian thread ran next while the
+   requester blocked (N9 menu scroll: requests that had to block 65-75/s -> 13/s, 10.5 -> 12.4 fps; runq of the
+   server 20% -> 0). Safe only because the server never spins on one CPU (one_cpu(): every wait sleeps) and only
+   with the kernel's RT throttling on (start.sh: sched_rt_runtime_us 950000), which is checked here: without it a
+   fault in a wait loop would freeze the host, so the server stays in the normal class and says so. */
+static void set_rt_priority(int prio)
+{
+    long rt = -1, per = -1;
+    FILE *f = fopen("/proc/sys/kernel/sched_rt_runtime_us", "r");
+    if (f) {
+        if (fscanf(f, "%ld", &rt) != 1) {
+            rt = -1;
+        }
+        fclose(f);
+    }
+    f = fopen("/proc/sys/kernel/sched_rt_period_us", "r");
+    if (f) {
+        if (fscanf(f, "%ld", &per) != 1) {
+            per = -1;
+        }
+        fclose(f);
+    }
+    if (rt < 0 || per <= 0 || rt >= per) {
+        fprintf(stderr, "glserver: --rt-priority %d refused: the kernel's RT throttling is off (sched_rt_runtime_us "
+                "%ld of %ld); staying in the normal class\n", prio, rt, per);
+        return;
+    }
+    struct sched_param sp = { .sched_priority = prio };
+    if (sched_setscheduler(0, SCHED_FIFO, &sp)) {
+        fprintf(stderr, "glserver: --rt-priority %d: %s; staying in the normal class\n", prio, strerror(errno));
+        return;
+    }
+    if (!Quiet) {
+        fprintf(stderr, "glserver: SCHED_FIFO priority %d (RT throttling %ld of %ld us)\n", prio, rt, per);
+    }
 }
 
 /* ---- main */
@@ -1506,7 +1820,7 @@ static void and_poll(SyborgGlState *s)
 int main(int argc, char **argv)
 {
     const char *chan = NULL, *kms = NULL, *phone_shm = NULL, *keys_file = NULL, *buttons_file = NULL;
-    int selftest = 0, cpu_pin = -1, same_host = 0, replay_loops = 0, replay_fps = -1;
+    int selftest = 0, rt_prio = 0, cpu_pin = -1, same_host = 0, replay_loops = 0, replay_fps = -1;
     const char *replay = NULL;
     int scr_w = 0, scr_h = 0, msaa_1x = -1;
     SyborgGlState *s = g_malloc0(sizeof(SyborgGlState));
@@ -1514,6 +1828,16 @@ int main(int argc, char **argv)
     s->thread = false;                  /* GL on the request thread: the board waits for each request */
     s->gpu_mem_mb = 32;
     Stat = getenv("GLSTAT") != NULL;      /* busy and callback-wait time every 2 s on stderr */
+    TraceFile = getenv("SYBORG_GL_TRACE");  /* the event ring, dumped on the phone's diagnosis word (see tr) */
+    if (!SYGL_DIAG && (TraceFile || getenv("SYBORG_GL_STATS") || getenv("SYBORG_GL_COUNTS"))) {
+        fprintf(stderr, "glserver: a release build (SYGL_DIAG=0): no trace, statistics or counts\n");
+        TraceFile = NULL;
+    }
+    if (SYGL_DIAG && TraceFile && *TraceFile) {
+        syborg_gl_trace = tr;
+    } else {
+        TraceFile = NULL;
+    }
     for (int i = 1; i < argc; i++) {
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(argv[i], "--chan") && v) { chan = v; i++; }
@@ -1527,6 +1851,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--msaa-at-1x") && v) { msaa_1x = atoi(v); i++; }
         else if (!strcmp(argv[i], "--frame-file") && v) { s->frame_file = slurp_arg(v); i++; }   /* as QEMU's: FSEQ counter */
         else if (!strcmp(argv[i], "--quiet")) { Quiet = 1; }
+        else if (!strcmp(argv[i], "--rt-priority") && v) { rt_prio = atoi(v); i++; }
         else if (!strcmp(argv[i], "--replay") && v) { replay = v; i++; }
         else if (!strcmp(argv[i], "--replay-loop") && v) { replay_loops = atoi(v); i++; }
         else if (!strcmp(argv[i], "--replay-fps") && v) { replay_fps = atoi(v); i++; }
@@ -1541,8 +1866,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--fit")) { syborg_gl_kms_fit = 1; }
         else if (!strcmp(argv[i], "--dummy-surface")) { DummySurface = 1; }
         else if (!strcmp(argv[i], "--window-bound")) { WindowBound = 1; }
+        else if (!strcmp(argv[i], "--present-thread")) { PresentThread = 1; }
         else if (!strcmp(argv[i], "--compose-direct")) { syborg_gl_compose_direct = 1; }
         else if (!strcmp(argv[i], "--present-swap")) { syborg_gl_present_swap = 1; }
+        else if (!strcmp(argv[i], "--deferred-swap")) { syborg_gl_deferred_swap = 1; }
         else if (!strcmp(argv[i], "--touch-transform") && v) {
             TouchXf.swap = !!strstr(v, "swap"); TouchXf.invx = !!strstr(v, "invx"); TouchXf.invy = !!strstr(v, "invy"); i++;
         }
@@ -1558,9 +1885,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--flip-wait")) { QueueFlips = 0; }
         else if (!strcmp(argv[i], "--queued-swap")) { QueuedSwapForce = 1; }   /* without --kms (tests) */
         else if (!strcmp(argv[i], "--cpu") && v) { cpu_pin = atoi(v); i++; }    /* -1 auto (default), -2 none */
-        else { fprintf(stderr, "usage: glserver --chan FILE [--identity F] [--egl-configs F] [--gpu-memory-mb N] [--msaa N] [--vsync-hz N] [--kms [DEV]] [--selftest N] [--phone-shm FILE] [--keys FILE] [--buttons FILE] [--no-strip] [--panel oled|lcd] [--idle-brightness PCT] [--lit-brightness PCT] [--backlight DIR] [--replay JOURNAL [--replay-loop N]]\n"); return 2; }
+        else { fprintf(stderr, "usage: glserver --chan FILE [--identity F] [--egl-configs F] [--gpu-memory-mb N] [--msaa N] [--vsync-hz N] [--kms [DEV]] [--selftest N] [--phone-shm FILE] [--keys FILE] [--buttons FILE] [--no-strip] [--panel oled|lcd] [--idle-brightness PCT] [--lit-brightness PCT] [--backlight DIR] [--rt-priority N] [--replay JOURNAL [--replay-loop N]]\n"); return 2; }
     }
 #ifdef GLSERVER_KMS
+    if (rt_prio > 0) {
+        set_rt_priority(rt_prio);
+    }
     if (kms && kms_open(kms)) {
         return 1;
     }
@@ -1613,6 +1943,10 @@ int main(int argc, char **argv)
     }
     Chan = m;
     signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa2 = { 0 };
+    sa2.sa_handler = SYGL_DIAG ? on_usr2 : SIG_IGN; /* no SA_RESTART: a sleeping server wakes and applies it
+                                                         (a release build ignores it: a stray signal must not kill it) */
+    sigaction(SIGUSR2, &sa2, NULL);
     syborg_gl_keep_current = 1;         /* this thread does all GL: no release between kicks (syborg_gl.c) */
     syborg_gl_realize((DeviceState *)s, NULL);
 #ifdef __ANDROID__
@@ -1626,6 +1960,19 @@ int main(int argc, char **argv)
 #ifdef GLSERVER_KMS
     if (kms && kms_start(s)) {
         return 1;
+    }
+    if (TraceFile && phone_shm) {
+        int fd = open(phone_shm, O_RDONLY);
+        void *m = fd >= 0 ? mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (m != MAP_FAILED) {
+            TraceShm = m;
+            TraceSeen = TraceShm[0x80 / 4];     /* only a later bump dumps */
+        } else {
+            fprintf(stderr, "glserver: trace: cannot map %s: no dump trigger\n", phone_shm);
+        }
     }
     if (kms && LitPct > 0) {
         backlight_pct(LitPct);          /* the panel starts lit: no state change sets it (--lit-brightness) */
@@ -1668,17 +2015,28 @@ int main(int argc, char **argv)
             last_seq = fseq;
             publish_frame();
         }
+        diag_skip_apply();
         uint32_t seq = ld(GLCHAN_W_REQ_SEQ);
         if (seq == seen) {
             if (ld(GLCHAN_W_MAGIC) != GLCHAN_MAGIC) {
+                if (SYGL_DIAG && getenv("SYBORG_GL_STATS")) {
+                    syborg_gl_print_ops();      /* as after a replay (tests: present_swap's restores) */
+                }
+                if (SYGL_DIAG && (getenv("SYBORG_GL_STATS") || getenv("SYBORG_GL_COUNTS"))) {
+                    syborg_gl_print_counts();   /* the frames since the last 5 s line */
+                }
                 return 0;               /* the owner cleared the channel: the phone is gone */
+            }
+            if (SYGL_DIAG && TraceShm && __atomic_load_n(&TraceShm[0x80 / 4], __ATOMIC_ACQUIRE) != TraceSeen) {
+                TraceSeen = TraceShm[0x80 / 4];
+                trace_dump();           /* the phone's diagnosis word: dump with kn_efile's rings */
             }
             if (next_timer_ms() >= 0) {
                 run_timers();
             }
 #ifdef GLSERVER_KMS
             if (K.next) {
-                kms_events(0);          /* a finished flip frees its predecessor's buffer */
+                kms_events_locked(0);   /* a finished flip frees its predecessor's buffer */
             }
             if (PhoneShm && s->scrFbo && PhoneShm[0xCC / 4] != ShotSeen) {
                 ShotSeen = PhoneShm[0xCC / 4];
@@ -1690,6 +2048,7 @@ int main(int argc, char **argv)
             if (KmsRedraw && s->scrFbo && s->wsurf) {
                 KmsRedraw = 0;          /* the strip changed (a key held or let go): present the same frame again */
                 present_window(s);
+                syborg_gl_finish_swap();
             }
 #endif
             panel_tick(kms != NULL);    /* the display light and the partial band -> lit / idle / dark */
@@ -1734,11 +2093,12 @@ int main(int argc, char **argv)
             cpu_latency(1);
         }
 #endif
-        int64_t t_req = Stat ? now_ns() : 0;
+        int64_t t_req = SYGL_DIAG && Stat ? now_ns() : 0;
         gs_cpu.env.ttbr0 = ld(GLCHAN_W_REQ_PID);
         MemTxAttrs at = { .user = ld(GLCHAN_W_REQ_USER) & 1 };
         uint32_t reg = ld(GLCHAN_W_REQ_REG);
         uint64_t v = 0;
+        tr(TR_REQ, (reg >> 2) | (ld(GLCHAN_W_REQ_OP) == GLCHAN_REQ_READ ? 0x100 : 0) | ld(GLCHAN_W_REQ_PID) << 16);
         /* v3: the board's deferred writes, its prefetched memory, an empty write log */
         WlogN = WlogBytes = 0;
         InRequest = 1;
@@ -1766,7 +2126,7 @@ int main(int argc, char **argv)
             }
         }
         StRequests++;
-        if (Stat) {
+        if (SYGL_DIAG && Stat) {
             static int64_t last;
             static uint64_t r0, c0, b0, w0, p0, l0;
             StBusyNs += now_ns() - t_req;
@@ -1815,6 +2175,7 @@ int main(int argc, char **argv)
                 next = SwapDue;
             } else
                 next = (t / period + 1) * period;
+            tr(TR_PACE, next > t ? (uint32_t)((next - t) / 1000) : 0);
             while ((t = now_ns()) < next) {
                 if (one_cpu() || next - t > 200000) {     /* one CPU: no busy tail (it would starve the board) */
                     struct timespec d = { 0, one_cpu() ? next - t : next - t - 150000 };
@@ -1830,10 +2191,15 @@ int main(int argc, char **argv)
                 int64_t base = vb && t - vb < 100000000ll ? vb : (t / per) * per;
                 SwapDue = base + ((t - base) / per + 1) * per;
             }
+            tr(TR_PACE_END, 0);
             StPaced++;
         }
         st(GLCHAN_W_RESP_VALUE, (uint32_t)v);
+        tr(TR_REQ_END, seq);
         st(GLCHAN_W_RESP_SEQ, seq);
         ring_board();                   /* a blocked requester's helper sleeps on its bell */
+        /* --deferred-swap: the composed frame's swap (the GPU renders it, then the flip) after the answer, while the
+           phone goes on; before the next request is read */
+        syborg_gl_finish_swap();
     }
 }

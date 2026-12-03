@@ -91,7 +91,13 @@ def main():
     st = [l for l in open(path + '.err').read().splitlines() if 'eglMakeCurrent' in l]
     import re
     m = re.search(r'eglMakeCurrent (\d+) calls, (\d+) context changes', st[-1]) if st else None
-    check(m and int(m.group(2)) <= 4, 'the device context stays current across kicks (%s)' % (st[-1] if st else 'no stats line'))
+    release = open(os.path.join(ROOT, 'build/hosted/glserver/.diag')).read().strip() == '0' \
+        if os.path.exists(os.path.join(ROOT, 'build/hosted/glserver/.diag')) else False
+    if release:                         # SYGL_DIAG=0 (GLSERVER_DIAG=0): no statistics to read the count from
+        print('  skip the context-change count: a release build prints no statistics')
+    else:
+        check(m and int(m.group(2)) <= 4, 'the device context stays current across kicks (%s)' %
+              (st[-1] if st else 'no stats line'))
     c.put('MAGIC', 0)
     try:
         srv.wait(10)

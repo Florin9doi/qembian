@@ -168,6 +168,49 @@ TUint32 HostedWsdMaps, HostedWsdCopied;		// GLSTAT: DLL data switched by mapping
 static volatile TUint32 HostedAsLocal[2];		// AS_SEQ, AS_PID until the GL channel is attached (hgl.cpp)
 volatile TUint32* HostedAsWords = HostedAsLocal;
 
+// ---- the WSD window (KWsdWinBase, memmodel.h): every large DLL data area lives there, and each process keeps all of
+// its own in one sparse file (DWin32Process::iWsdFd). The window maps one process's file at a time; a switch to
+// another process with large DLL data maps its file over the window: one mmap per switch, whatever the number of
+// DLLs (N9 2026-12-03, menu scroll: 1260 per-DLL maps/s for 1447 switches/s, libc + libEGL + libm + libpthread +
+// ...: ~9% of the CPU in mmap2). Kernel locked for all of it.
+static DWin32Process* WsdWinLive;		// whose file the window shows (NULL: none, or stale)
+static TLinAddr WsdWinTop = KWsdWinBase;	// end of the highest data area ever placed in the window
+static TLinAddr WsdWinMapped;			// end of WsdWinLive's mapping
+
+static void WsdWinMap(DWin32Process* aProc, TLinAddr aFrom)
+	{
+	TAny* m = hmmap((TAny*)aFrom, WsdWinTop - aFrom, KUserDataProt, MAP_SHARED | MAP_FIXED, aProc->iWsdFd,
+	                aFrom - KWsdWinBase);
+	__NK_ASSERT_ALWAYS((TLinAddr)m == aFrom);
+	WsdWinMapped = WsdWinTop;
+	++HostedWsdMaps;
+	}
+
+// a data area placed up to aEnd (mcodeseg.cpp RegionAlloc): the live file is mapped there too, as on a switch-in
+void HostedWsdWinGrow(TLinAddr aEnd)
+	{
+	__NK_ASSERT_LOCKED;
+	if (aEnd <= WsdWinTop)
+		return;
+	WsdWinTop = aEnd;
+	if (WsdWinLive)
+		WsdWinMap(WsdWinLive, WsdWinMapped);
+	}
+
+// aProcess's file is closing (process end): the window no longer shows a live file (the next switch-in maps one)
+void HostedWsdWinDropped(DWin32Process* aProcess)
+	{
+	__NK_ASSERT_LOCKED;
+	if (WsdWinLive == aProcess)
+		WsdWinLive = NULL;
+	}
+
+// is aSeg's data at its address aProcess's (IPC and tests)? The window's DLLs: the window shows aProcess's file
+TBool HostedWsdLive(DWin32CodeSeg* aSeg, DWin32Process* aProcess)
+	{
+	return aSeg->iWsdMap ? WsdWinLive == aProcess && aProcess->iWsdFd >= 0 : aSeg->iLiveProcess == aProcess;
+	}
+
 void MM::DoProcessSwitch(TAny* aAddressSpace)
 // Kernel locked on entry and exit
 	{
@@ -195,22 +238,23 @@ void MM::DoProcessSwitch(TAny* aAddressSpace)
 		if (!codeSeg)
 			continue;
 		DWin32Process*& liveProc = codeSeg->iLiveProcess;
-		if (liveProc == proc)
-			continue;			// no change in live mapping
 		if (procData.iFd >= 0)
 			{
-			// hosted, large DLL data: map this process's file at the DLL's address (its kernel view is the same
-			// pages: nothing to copy out). Not populated: MAP_POPULATE made each map cost more than copying 64 KB
-			// out and in under TCG (808 home page 2: 18.7% in hmmap vs 13% copying)
-			TInt bytes = (codeSeg->iRealDataSize + codeSeg->iRealBssSize + 0xfff) & ~0xfff;
-			TAny* m = hmmap((TAny*)(codeSeg->iDataDest & ~0xfffu), bytes, KUserDataProt,
-			                MAP_SHARED | MAP_FIXED, procData.iFd, 0);
-			__NK_ASSERT_ALWAYS((TLinAddr)m == (codeSeg->iDataDest & ~0xfffu));
-			++HostedWsdMaps;
-			++codeSeg->iWsdSwaps;
+			// hosted, large DLL data: the window shows this process's file (its kernel views are the same pages:
+			// nothing to copy out); mapped once for all of its DLLs. Not populated: MAP_POPULATE made each map cost
+			// more than copying 64 KB out and in under TCG (808 home page 2: 18.7% in hmmap vs 13% copying)
+			if (WsdWinLive != proc)
+				{
+				WsdWinMap(proc, KWsdWinBase);
+				WsdWinLive = proc;
+				}
+			if (liveProc != proc)
+				++codeSeg->iWsdSwaps;
 			liveProc = proc;
 			continue;
 			}
+		if (liveProc == proc)
+			continue;			// no change in live mapping
 		if (liveProc)
 			{
 			// copy out old process data
@@ -396,9 +440,7 @@ TAny* MM::DllDataAddress(DThread* aThread, const TAny* aPtr, TInt aSize, TBool /
 				return NULL;
 				}
 			
-			DWin32Process* liveProc = codeSeg->iLiveProcess;
-
-			if (proc == liveProc)
+			if (HostedWsdLive(codeSeg, proc))
 				{
 				// If the target process is live, don't remap
 				NKern::Unlock();

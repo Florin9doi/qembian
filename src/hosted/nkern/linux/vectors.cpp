@@ -15,7 +15,7 @@ inline TInt Invoke(TLinAddr aHandler, const TInt* aArgs)
 	return (TExecHandler(aHandler))(aArgs[0], aArgs[1], aArgs[2], aArgs[3]);
 	}
 
-volatile TUint32 HostedExecTraps;	// execs that arrived through SIGSYS
+volatile TUint32 HostedExecCalls;	// every exec call (trapped or through a patched stub; HostedExecSigsys: the trapped ones)
 TInt HostedTraceExecs;				// > 0: print that many trapped execs (number, arguments, result)
 void (*HostedExecTraceWho)(char* aBuf, TInt aMax);	// the kernel layer: the current thread's full name
 const char* HostedTraceExecsMatch;	// trace only threads whose name contains this (htest XTRACE_THREAD)
@@ -137,7 +137,7 @@ static void CountSend(TInt aHandle, TUint32 aFunction)
 
 TInt HostedExecCall(TUint32 n, TInt* aArgs, TUint32 lr)
 	{
-	++HostedExecTraps;
+	++HostedExecCalls;
 	if (n == HostedIpcExec)
 		CountSend(aArgs[0], (TUint32)aArgs[1]);
 	++HostedExecCount[(n & 0x800000) ? 1 : 0][n & 0xff];

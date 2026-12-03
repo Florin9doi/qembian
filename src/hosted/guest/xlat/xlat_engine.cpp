@@ -250,9 +250,9 @@ void HostedXlatReport(TUint32 aMs)
 	Kern::Printf("XLAT: dispatcher %u passes (%u/s), %u lookups, %u misses; %u one-shots",
 	             (TUint32)s.passes, (TUint32)(s.passes * 1000 / ms), (TUint32)s.lookups, (TUint32)s.lookup_misses,
 	             (TUint32)s.oneshots);
-	Kern::Printf("XLAT: code changes: %u drops, %u invalidates, %u write faults (+%u kernel), %u volatile pages, %u self-check fails",
+	Kern::Printf("XLAT: code changes: %u drops, %u invalidates, %u write faults (+%u kernel), %u volatile pages, %u self-check fails, %u protection failures",
 	             (TUint32)s.drops, (TUint32)s.invalidates, (TUint32)s.write_faults, (TUint32)s.kernel_write_faults,
-	             (TUint32)s.volatile_pages, (TUint32)s.selfcheck_fails);
+	             (TUint32)s.volatile_pages, (TUint32)s.selfcheck_fails, (TUint32)s.protect_failures);
 	Kern::Printf("XLAT: P3b: %u lock-free hits, %u links (%u undone), %u inline-cache fills, %u jump-table fills, %u svc exits; regions %u mapped, %u retired, %u reused, %u held, %u leaves",
 	             (TUint32)s.lockfree_hits, (TUint32)s.links, (TUint32)s.unlinks, (TUint32)s.ic_fills, (TUint32)s.jtab_fills,
 	             (TUint32)s.svc_exits, (TUint32)s.region_maps, (TUint32)s.retires, (TUint32)s.region_reuses,
@@ -268,6 +268,11 @@ void HostedXlatReport(TUint32 aMs)
 	             (TUint32)(s.translate_max_ticks * 1000000 / s.counter_hz), (TUint32)(s.flush_max_ticks * 1000000 / s.counter_hz),
 	             (TUint32)(s.unit_open_max_ticks * 1000000 / s.counter_hz),
 	             (TUint32)(s.unit_load_max_ticks * 1000000 / s.counter_hz));
+	if (s.flush_max_ticks)
+		Kern::Printf("XLAT: longest flush: blocks %u us, pages %u us (%u protect calls, %u pages), region pick %u us",
+		             (TUint32)(s.flush_max_blocks_ticks * 1000000 / s.counter_hz),
+		             (TUint32)(s.flush_max_pages_ticks * 1000000 / s.counter_hz), (TUint32)s.flush_max_protect_calls,
+		             (TUint32)s.flush_max_protect_pages, (TUint32)(s.flush_max_pick_ticks * 1000000 / s.counter_hz));
 	if (s.store_scans)
 		Kern::Printf("XLAT: store: %u MB of %u MB budget; %u units evicted (%u MB), %u appends refused (%u KB); %u boot units, %u protected, %u scans",
 		             (TUint32)(s.store_bytes >> 20), (TUint32)(s.store_budget >> 20), (TUint32)s.store_evicted_files,

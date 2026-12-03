@@ -58,7 +58,10 @@ is flag-free (`LOGICF` builds N/Z with clz/lsr: 5-7 instructions; the access che
 **Access check** (plan 3.4), cheapest flag-free sequence: the full 32-bit address in a w register (0-1 instruction:
 `[rN]` uses rN itself, `add/sub` for an offset), then
 `and w16, wA, wA, lsl #1; tbnz w16, #31, abort` (bits 31 and 30 set = 0xC0000000 and up): **2 instructions** per
-access. Alignment, as the evaluator (`XI_MEMF_ALIGN`, before the access): halfword `tbnz wA, #0` (1), word/doubleword
+access. An access that may be unaligned (no `XI_MEMF_ALIGN`, 2 bytes or more) tests its last byte instead (2026-12-03):
+`add x16, xA, #size-1; lsr x16, x16, #30; add w16, w16, #1; tbnz w16, #2, abort` (64 bits: no wrap; 0xC0000000 and up
+in the first or last byte), 4 instructions; its stub reports max(address, 0xC0000000), the first missing byte
+(`EXC_DATA_EDGE`, the shared stub's data word bit 29). Alignment, as the evaluator (`XI_MEMF_ALIGN`, before the access): halfword `tbnz wA, #0` (1), word/doubleword
 `and w16, wA, #3|7; cbnz` (2). The abort stubs are out of line after the block (store the address and
 `XG_EXC_* | insn << 8` in xr_thread, w0 = `XB_EXIT_FAULT`, w1 = the instruction's address, dispatch).
 
@@ -404,6 +407,28 @@ each must be XB_FULL; both fail without the fix). Harness `--blocks` checks: `XJ
 of n words: `window_bad`), `XJ_CODE_SIZE`, `XJ_RTAVAIL` (lift from the bytes rt gives), `XJ_VERBOSE`. Scan of real code:
 `python3 tools/xlat/emit_scan.py [--rofs N] [--module NAME] [--sweep 1]`.
 
+## Atomic guest accesses (review 2026-12-02)
+
+The scheduler parks a thread at any host instruction (a preemption is a signal) and runs another, so a guest atomic must
+be one host atomic, not a sequence:
+- `swp`/`swpb`: `ldaxr`/`stlxr` until the store-exclusive succeeds (was a load and a store: two threads could both read
+  0 from a lock and both take it).
+- `ldrex`: the load, then the reservation (address, size and the value read, `xg_context.excl_value` at 352).
+- `strex`: the reservation checks as before, then a compare-and-store against `excl_value` (`ldaxr`, `sub` + `cbnz`
+  (no flags: the guest's NZCV may be live), `stlxr` with the strex's result register as its status; `clrex` and 1 on a
+  mismatch). Memory written by anyone since the ldrex fails the strex, wherever the writer's thread was parked. Was a
+  check, then a plain store: a thread parked after the check (or anywhere after its ldrex: a preemption clears no
+  reservation) stored over another thread's update.
+- The evaluator has the same rule (strex compares memory with the value read), as qemu-arm has.
+- [inferred] ABA: a strex succeeds when the word went A -> B -> A since the ldrex (as qemu-arm's). The ARM1176's monitor
+  would fail it. Symbian's user-side atomics (`__e32_atomic_*`) are value-based, so they cannot tell the difference.
+- A fault in the loop reruns the guest instruction from its start (nothing was stored). A write fault on a watched page
+  is taken at the `stlxr`, and the one-shot rerun stores. The host's monitor is cleared by every signal return, so a
+  parked thread's `stlxr` fails and loops.
+- Test: `tests/xlat_a64_emit_test.py Preempt` (`xj_harness --preempt`) puts a `brk` at each host instruction of swp,
+  swpb, ldrex/add/strex and ldrexd/add/strexd. Thread A stops there, thread B runs its whole atomic on the same word in
+  the SIGTRAP handler, then A resumes. Only the two serial outcomes are accepted (the old lowering: 43 failures).
+
 ## Not done (P3b follow-ups)
 
 Traces across nested calls and across svc (speed round 3 inlines one short callee per block; an exec stub `svc #n;
@@ -453,9 +478,11 @@ fault-table actions other than abort (retry on a write to a translated page: pla
 - [doubt] an unaligned store that crosses into an unmapped page: the evaluator (and qemu-aarch64) write nothing; on a
   real arm64 CPU part of it may be written (Arm ARM: CONSTRAINED UNPREDICTABLE). Check on the Pixel 3a; if it writes,
   crossing stores need a split or a pre-check.
-- [inferred] the kernel check tests the access's first byte only: an access starting below 0xC0000000 that crosses it
-  relies on the page at 0xC0000000 being inaccessible to the host (a guard page). [doubt] what the hosted 64-bit map
-  puts there (P3a kernel layer).
+- [verified] the kernel check tested the access's first byte only: an unaligned ldr at 0xbffffffe read two bytes
+  above 0xC0000000 in the JIT harness (found by tools/xlat/fuzz/xfuzz.py 2026-12-03). Fixed: such accesses check their
+  last byte (above; 808 code 10.20 -> 11.00 host bytes per guest byte without the guest view), group checks add 7 to
+  the highest offset; test xlat_a64_emit_test.py
+  `test_regression_unaligned_access_across_kernel_boundary_faults`. With `XB_OPT_GBASE` the MMU does it.
 - [inferred] `SET FPSCR` does not update FPCR: correct while VFP arithmetic runs in the softfloat helpers (FPCR is
   reloaded after every call anyway); inline FP (P3b) must set FPCR at `vmsr`.
 - [inferred] cpsr.T in the context equals the block's state at entry (the dispatcher's job): an svc stores r15 only.

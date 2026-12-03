@@ -42,12 +42,12 @@ void HostedGlStat()
 	TUint64 now = MonoNs();
 	if (!Chan || now - Last < 2000000000u)
 		return;
-	extern volatile TUint32 HostedSwitches, HostedSuspends, HostedExeDataSwitches, HostedExecTraps, HostedArm11Emulated,
+	extern volatile TUint32 HostedSwitches, HostedSuspends, HostedExeDataSwitches, HostedExecCalls, HostedArm11Emulated,
 	                        HostedExceptions, HostedTicks, HostedTicksSkipped;
 	extern TUint32 HostedLocalMaps, HostedLocalDisplaced, HostedLocalCopies, HostedLocalScanned, HostedWsdMaps,
 	               HostedWsdCopied;
 	static TUint32 S0[14];
-	TUint32 S[14] = { HostedSwitches, HostedSuspends, HostedExeDataSwitches, HostedExecTraps, HostedArm11Emulated,
+	TUint32 S[14] = { HostedSwitches, HostedSuspends, HostedExeDataSwitches, HostedExecCalls, HostedArm11Emulated,
 	                  HostedExceptions, HostedTicks, HostedTicksSkipped, HostedLocalMaps, HostedLocalDisplaced,
 	                  HostedLocalCopies, HostedLocalScanned, HostedWsdMaps, HostedWsdCopied };
 	if (Last)
@@ -141,12 +141,12 @@ TUint32 HostedGlHelperSleeps;				// GLSTAT: the helper's futex sleeps
 
 static TUint8 Bounce[0x10000];			// write callbacks: the BAR -> here -> guest memory (ServeLock held)
 
-// copy within this process, safely: process_vm_readv/writev on ourselves returns EFAULT for a bad address
+// copy within this process, safely: a bad address is KErrBadDescriptor, not a fault (nkern/linux/<cpu>/lxprobe.cpp:
+// a fault-recovered copy on 32-bit ARM; it was process_vm_readv on ourselves, ~5% of the N9's CPU on a menu scroll)
+extern "C" TInt LxCpuSafeCopy(TAny* aDst, const TAny* aSrc, TUint32 aLen);
 static TInt SelfCopy(TAny* aDst, const TAny* aSrc, TUint32 aLen)
 	{
-	hiovec local = hiov(aDst, aLen), remote = hiov((TAny*)aSrc, aLen);		// the process's own iovec layout (rt)
-	TInt r = hsys(SYS_process_vm_readv, hgetpid(), &local, 1, &remote, 1, 0);
-	return r == (TInt)aLen ? KErrNone : KErrBadDescriptor;
+	return LxCpuSafeCopy(aDst, aSrc, aLen);
 	}
 
 // v3 write log (syborg_glchan.h): the server's virtual writes of the running request, applied in order; ServeLock
@@ -390,9 +390,9 @@ void HostedGlTraceDump()
 		{
 		const SGlTrace& t = GlTraceRing[i & 4095];
 		if (t.iReg == 0xffffffffu)
-			hprintf("GLFRAME %u.%03u seq %u\n", t.iStartUs / 1000000, (t.iStartUs / 1000) % 1000, t.iUs);
+			hprintf("GLFRAME %u.%06u seq %u\n", t.iStartUs / 1000000, t.iStartUs % 1000000, t.iUs);
 		else
-			hprintf("GLREQ %u.%03u %u us reg %u%s%s thread %08x\n", t.iStartUs / 1000000, (t.iStartUs / 1000) % 1000,
+			hprintf("GLREQ %u.%06u %u us reg %u%s%s thread %08x\n", t.iStartUs / 1000000, t.iStartUs % 1000000,
 			        t.iUs, t.iReg & 0xff, (t.iReg & 0x100) ? " read" : " write", (t.iReg & 0x200) ? " blocked" : "",
 			        t.iThread);
 		}
@@ -580,6 +580,22 @@ TBool HostedGlPanelPower(TBool aOn)
 	RingServer();
 	return ETrue;
 	}
+
+// the frame buffer's partial (power-save) mode for the GL server (syborg_glchan.h GLCHAN_W_PARTIAL; hboard.cpp FbWrite):
+// with --kms --panel oled it shows only the band while the display light is off. EFalse: no GL channel
+TBool HostedGlPartial(TUint32 aMode, TUint32 aStart, TUint32 aEnd)
+	{
+	if (!Chan)
+		return EFalse;
+	St(GLCHAN_W_PARTIAL_START, aStart);
+	St(GLCHAN_W_PARTIAL_END, aEnd);
+	St(GLCHAN_W_PARTIAL, aMode & 7);
+	RingServer();
+	return ETrue;
+	}
+
+// a channel word as the board sees it (tests: kn_gl), 0 without a channel
+TUint32 HostedGlChanWord(TInt aWord) { return Chan && aWord >= 0 && aWord < 256 ? Ld(aWord) : 0; }
 
 // attach the device to the channel at aPath (the ivshmem BAR's sysfs file); the server must be up
 TInt HostedGlAttach(const char* aPath)

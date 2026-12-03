@@ -4,7 +4,11 @@ docs/hostbridge/light.md). Op = HWRM command id, payload = HWRM's TPckgBuf, unpa
   1001 LightsOn        {i32 target, i32 intensity 0..100 (0 = default), i32 fadeIn}
   1002 LightsOnSensor  {target, i32 sensitivity, fadeIn}            on at the sensitivity level (no light sensor)
   1003 LightsBlink     {target, intensity, i32 onMs, i32 offMs}     shown lit (no blinking)
-  1004 LightsOff       {target, i32 fadeOut}                        display: backlight 0 + panel off (the 808's screen-off)
+  1004 LightsOff       {target, i32 fadeOut}                        display: backlight 0 + panel off (the 808's screen-off);
+                                                                    on an OLED host (HOST_PANEL=oled) while the board's
+                                                                    partial band is on (the big-clock screensaver):
+                                                                    backlight HOST_IDLE_BRIGHTNESS % (the GL server keeps
+                                                                    the panel on and shows only the band; panel=idle)
   1005 SetIntensity    {target, intensity}                          display: the level for later "on", applied if lit
   1006 SetSensitivity  {i32 1..100}                                 the 808's brightness slider: the level while
                                                                     lit by sensor (1002), applied at once
@@ -36,8 +40,9 @@ class Handler:
         self.real = ctx.mode == 'real'
         self.on, self.intensity, self.sensitivity, self.sensor = True, DEFAULT_INTENSITY, 0, False
         self.backlight = self.panel = None
+        env = hd.env_of(ctx)
+        self.oled, self.idle_level = hd.panel_kind(env) == 'oled', hd.idle_percent(env)
         if self.real:
-            env = hd.env_of(ctx)
             if env.get('HOST_BACKLIGHT'):
                 try:
                     self.backlight = hd.Backlight(env['HOST_BACKLIGHT'])
@@ -101,7 +106,16 @@ class Handler:
             self._apply(op, target, self.sensitivity or self.intensity, None if was else True)
         elif op == 1004:
             self.on = False
-            self._apply(op, target, 0, False)
+            if self.oled and self.panel and self.panel.partial_active():
+                # the 808's idle clock (docs/research/808-idle-screen.md): the band stays lit at the idle level; the GL
+                # server sees light off + partial mode and keeps the panel on (no black flash from a 0 level first)
+                out = {'op': 'off', 'target': target, 'level': self.idle_level, 'panel': 'idle'}
+                if self.backlight:
+                    out['brightness'] = self.backlight.set(self.idle_level)
+                self.panel.set(False)
+                hd.record(self.ctx, 'light', **out)
+            else:
+                self._apply(op, target, 0, False)
         elif op == 1005:
             self.intensity = intensity or DEFAULT_INTENSITY
             if self.on and not self.sensor:

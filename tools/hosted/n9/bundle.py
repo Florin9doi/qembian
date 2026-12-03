@@ -21,13 +21,20 @@ _spec.loader.exec_module(DB)
 
 START_SH = r'''#!/bin/sh
 # Start the hosted 808 on the N9 (our RAM-boot busybox system, docs/research/n9-hosted-808.md). As root:
-#   sh start.sh          GPU up, GL server on the panel (in the GPU chroot), then the phone; logs in $RUN
+#   sh start.sh          GPU up, GL server on the panel (in the GPU chroot), then the phone; logs in $RUN. It stays
+#                        the phone's parent: a restart of the 808 (exit 3) starts both again (run it in the background)
 #   sh start.sh stop     stop both
 # GLWRAP=/q/gdbrun: the GL server under gdb (backtrace into gl.log when it dies)
 # --lit-brightness 80: the backlight while the phone's display light is on (no light service on the N9: the
 #   808's light requests answer -18 and the panel stayed dark, 2026-12-02)
 # PHONEENV='K=V ...': extra environment for the phone program (hex values: GLSTAT=1 GLSPINUS=0 EXEMAPMIN=...)
+# GLXENV='K=V ...': extra environment for the GL server (SYBORG_GL_STATS=1: its time per command every 5 s in gl.log;
+# SYBORG_GL_COUNTS=1: the counts per frame; both need the measurement build, tools/hosted/n9/build-glserver.sh DIAG=1).
+# SYBORG_GL_DIAG_FILE: the mode its SIGUSR2 reads (tools/hosted/n9/uibench.sh SKIPDRAW=MODE writes it)
 # MSAA=N: OpenVG multisampling (default 0: the SGX530 at 4x MSAA was not tried; the 808 profile asks for 4)
+# GLRT=N: the GL server's SCHED_FIFO priority (the host profile's [glserver] rt_priority; 0 = the normal class)
+# GLSURF=--window-bound | --present-thread: where the GL server swaps (the host profile's [glserver] present_thread:
+#   --present-thread, the swap and page flip on a thread of their own; else --window-bound, on the server's thread)
 B=$(cd "$(dirname "$0")" && pwd)
 R=${R:-$B/../root}                   # the Leste/TI GPU user space, beside the bundle in the image (mkimage.sh)
 R=$(cd "$R" && pwd)
@@ -71,11 +78,15 @@ mkdir -p $CG
 TOTAL_KB=$(awk '/^MemTotal/ {print $2}' /proc/meminfo)
 echo $(( (TOTAL_KB - ${RESERVE_MB:-192} * 1024) * 1024 )) > $CG/memory.max
 contain() { echo $1 > $CG/cgroup.procs; echo 1000 > /proc/$1/oom_score_adj; }
+# the kernel's RT throttling on (this kernel came with it off: runtime = period): a real-time thread that never
+# sleeps leaves 5% of each second to the rest, so telnet and the watchdog kickers live; the GL server refuses
+# --rt-priority without it
+echo 950000 > /proc/sys/kernel/sched_rt_runtime_us 2>/dev/null
 # the panel is the GL server's: no console on it
 echo 0 > /sys/class/vtconsole/vtcon1/bind 2>/dev/null
-env $GLENV chroot "$R" ${GLWRAP:-} /q/glserver/glserver --chan /run/qembian/gl.chan @GLARGS@ \
+env $GLENV SYBORG_GL_DIAG_FILE=/run/qembian/gl.diag ${GLXENV:-} chroot "$R" ${GLWRAP:-} /q/glserver/glserver --chan /run/qembian/gl.chan @GLARGS@ \
     --kms /dev/dri/card0 --phone-shm /run/qembian/phone.shm --keys /q/gl/keys.txt --screen @SCREEN@ \
-    --msaa-at-1x 0 @PANELARGS@ --buttons /q/gl/buttons.txt --no-strip --dummy-surface --window-bound --compose-direct --lit-brightness 80 @DISPLAYARGS@ --msaa "${MSAA:-0}" > "$RUN/gl.log" 2>&1 &
+    --msaa-at-1x 0 @PANELARGS@ --buttons /q/gl/buttons.txt --no-strip --dummy-surface @SURFARGS@ --compose-direct --lit-brightness 80 @DISPLAYARGS@ @SCHEDARGS@ --msaa "${MSAA:-0}" > "$RUN/gl.log" 2>&1 &
 GLPID=$!
 echo "qembian: GL server pid $GLPID"
 contain $GLPID
@@ -90,10 +101,43 @@ done
 cd "$RUN"
 env -i HTEST=1 PHONE="$RUN/phone.shm" HPIN=0 NOMIRROR=1 NVPERSIST=1 GLCHAN="$RUN/gl.chan" @HOSTENV@ ${PHONEENV:-} \
     "$B/t/kn_efile" > "$RUN/phone.log" 2>&1 &
-contain $!
-echo "qembian: @DEVICE@ pid $! (log $RUN/phone.log, GL $RUN/gl.log)"
+PHPID=$!
+contain $PHPID
+echo "qembian: @DEVICE@ pid $PHPID (log $RUN/phone.log, GL $RUN/gl.log)"
+# This script stays the parent of both and does what the phone asked for when it ends. PID 1 here is a shell that
+# reaps no orphans: N9 2026-12-02, a language change's restart left the 808 a zombie and the screen hung, and every
+# old GL server was a zombie too. Exit 3 = a reset (the 808's restart: language change, a start-up failure) -> start
+# again, the drives kept; 0 = switched off -> the GL server off too; killed (start.sh stop) -> the same. Three resets
+# in a row each less than RESET_MIN_S after its start: a boot loop, stop.
+T0=$(cut -d. -f1 /proc/uptime)
+wait $PHPID; rc=$?
+up=$(( $(cut -d. -f1 /proc/uptime) - T0 ))
+echo "qembian: the phone ended (exit $rc after $up s)"
+kill $GLPID 2>/dev/null
+n=0; while kill -0 $GLPID 2>/dev/null && [ $n -lt 10 ]; do usleep 300000; n=$((n + 1)); done
+kill -9 $GLPID 2>/dev/null
+wait $GLPID 2>/dev/null
+if [ $rc = 3 ]; then
+    [ $up -lt ${RESET_MIN_S:-120} ] && QEMBIAN_RESETS=$(( ${QEMBIAN_RESETS:-0} + 1 )) || QEMBIAN_RESETS=0
+    if [ $QEMBIAN_RESETS -ge 3 ]; then
+        echo "qembian: $QEMBIAN_RESETS quick resets in a row: not starting again"
+        exit 1
+    fi
+    echo "qembian: the phone restarts"
+    export QEMBIAN_RESETS
+    exec sh "$B/start.sh"
+fi
 '''
 
+
+
+def surf_args(prof):
+    """start.sh's GL server argument for the window: [glserver] present_thread -> --present-thread (the window's swap
+    and the page flip on a thread of their own, syborg_gl.c syborg_gl_present_frame), else --window-bound (the
+    server's thread keeps the window bound and swaps). Neither switches the window surface per frame (PowerVR waited
+    ~250 ms in eglMakeCurrent onto it). GLSURF overrides it on the phone."""
+    surf = '--present-thread' if prof.get('glserver', {}).get('present_thread') else '--window-bound'
+    return '${GLSURF:-%s}' % surf
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -154,12 +198,18 @@ def main():
     disp = prof.get('display', {})
     dargs = (['--fit'] if disp.get('fit') else []) + \
             (['--touch-transform', disp['touch_transform']] if disp.get('touch_transform') else [])
+    # [glserver] rt_priority: the GL server SCHED_FIFO (one-CPU hosts, glserver.c set_rt_priority); GLRT=N overrides
+    rt = int(prof.get('glserver', {}).get('rt_priority', 0))
+    sargs = '--rt-priority "${GLRT:-%d}"' % rt if rt else ''
+    surfargs = surf_args(prof)
     fbw = next((x.split('=', 1)[1] for x in qa if x.startswith('syborg-fb.width=')), '0')
     fbh = next((x.split('=', 1)[1] for x in qa if x.startswith('syborg-fb.height=')), '0')
     sh = START_SH.replace('@DEVICE@', a.rom).replace('@SCREEN@', '%sx%s' % (fbw, fbh)) \
         .replace('@GLARGS@', ' '.join(shlex.quote(x) for x in glargs)) \
         .replace('@PANELARGS@', ' '.join(shlex.quote(x) for x in host_panel.glserver_args(HOST))) \
         .replace('@DISPLAYARGS@', ' '.join(shlex.quote(x) for x in dargs)) \
+        .replace('@SCHEDARGS@', sargs) \
+        .replace('@SURFARGS@', surfargs) \
         .replace('@HOSTENV@', DB.host_env(HOST))
     open(os.path.join(out, 'start.sh'), 'w').write(sh)
     os.chmod(os.path.join(out, 'start.sh'), 0o755)

@@ -30,7 +30,7 @@ const TInt KMaxWsdDllsPerProcess = 256;
  * Process
  ********************************************/
 DWin32Process::DWin32Process()
-: iDllData(KMaxWsdDllsPerProcess, _FOFF(SProcessDllDataBlock,iCodeSeg)), iExeDataFd(-1)
+: iDllData(KMaxWsdDllsPerProcess, _FOFF(SProcessDllDataBlock,iCodeSeg)), iExeDataFd(-1), iWsdFd(-1)
 	{
 	// hosted: no just-in-time debugger property
 	}
@@ -196,15 +196,17 @@ void DWin32Process::FinalRelease()
 	{
 	}
 
-// a process's copy of a DLL's .data/.bss: heap blocks, or (iWsdMap) one memory file of the data region's pages,
-// .data then .bss as at the DLL's address, viewed by the kernel at iDataCopy (the switch maps the same file at the
-// DLL's address, so both see the same pages and nothing is copied out)
+// a process's copy of a DLL's .data/.bss: heap blocks, or (iWsdMap) the DLL's pages of the process's WSD window file
+// (iWsdFd: offset = address - KWsdWinBase), .data then .bss as at the DLL's address, viewed by the kernel at iDataCopy
+// (the switch maps the same file over the window, so both see the same pages and nothing is copied out)
 static TInt WsdBytes(DWin32CodeSeg* aSeg)
 	{
 	return (aSeg->iRealDataSize + aSeg->iRealBssSize + 0xfff) & ~0xfff;
 	}
 
-static TBool DllDataNew(DWin32CodeSeg* aSeg, SProcessDllDataBlock& aData)
+extern void HostedWsdWinDropped(DWin32Process* aProcess);		// mutils.cpp: its file is no longer the window
+
+static TBool DllDataNew(DWin32Process* aProc, DWin32CodeSeg* aSeg, SProcessDllDataBlock& aData)
 	{
 	aData.iFd = -1;
 	aData.iDataCopy = aData.iBssCopy = NULL;
@@ -214,17 +216,24 @@ static TBool DllDataNew(DWin32CodeSeg* aSeg, SProcessDllDataBlock& aData)
 		aData.iBssCopy = Kern::Alloc(aSeg->iRealBssSize ? aSeg->iRealBssSize : 4);
 		return aData.iDataCopy && aData.iBssCopy;
 		}
-	TInt fd = hmemfd("wsd");
-	if (fd < 0)
-		return EFalse;
-	TAny* m = hftruncate(fd, WsdBytes(aSeg)) < 0 ? NULL :
-	          hmmap(0, WsdBytes(aSeg), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (!m || HMAP_FAILED(m))
+	if (aProc->iWsdFd < 0)
 		{
-		hsys(SYS_close, fd);
-		return EFalse;
+		// the whole window, sparse: pages exist only where the process has a DLL's data
+		TInt fd = hmemfd("wsd");
+		if (fd < 0)
+			return EFalse;
+		if (hftruncate(fd, KWsdWinSize) < 0)
+			{
+			hsys(SYS_close, fd);
+			return EFalse;
+			}
+		aProc->iWsdFd = fd;
 		}
-	aData.iFd = fd;
+	TLinAddr page = aSeg->iDataDest & ~0xfffu;
+	TAny* m = hmmap(0, WsdBytes(aSeg), PROT_READ | PROT_WRITE, MAP_SHARED, aProc->iWsdFd, page - KWsdWinBase);
+	if (!m || HMAP_FAILED(m))
+		return EFalse;
+	aData.iFd = aProc->iWsdFd;
 	aData.iDataCopy = (TUint8*)m + (aSeg->iDataDest & 0xfff);
 	aData.iBssCopy = (TUint8*)aData.iDataCopy + aSeg->iRealDataSize;
 	return ETrue;
@@ -238,11 +247,24 @@ static void DllDataFree(DWin32CodeSeg* aSeg, SProcessDllDataBlock& aData)
 		Kern::Free(aData.iBssCopy);
 		return;
 		}
-	// the DLL's address may still map this file (the process was live): it stays valid until the next switch-in
-	// of another process maps that one's file; nobody uses it meanwhile (iLiveProcess is NULL)
+	// the window may still show this file (the process was live); the DLL's pages become a hole, so a module placed
+	// there later starts from zeros, and the memory goes back
+	TLinAddr page = aSeg->iDataDest & ~0xfffu;
 	hmunmap((TAny*)((TLinAddr)aData.iDataCopy & ~0xfffu), WsdBytes(aSeg));
-	hsys(SYS_close, aData.iFd);
+	hfallocate(aData.iFd, 3 /* FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE */, page - KWsdWinBase, WsdBytes(aSeg));
 	aData.iFd = -1;
+	}
+
+// the process's window file goes with its large DLL data (process end)
+static void WsdFileClose(DWin32Process* aProc)
+	{
+	if (aProc->iWsdFd < 0)
+		return;
+	NKern::Lock();
+	HostedWsdWinDropped(aProc);
+	NKern::Unlock();
+	hsys(SYS_close, aProc->iWsdFd);
+	aProc->iWsdFd = -1;
 	}
 
 // hosted debug switch: htest --env WSD_TRACE=name logs one DLL's static data (attach per process, each process
@@ -292,7 +314,7 @@ TInt DWin32Process::MapCodeSeg(DCodeSeg* aSeg)
 
 	// hosted: the copies come from the kernel heap (Win32 used the host heap with scheduling disabled), or, for
 	// large data, from the process's own memory file (iWsdMap: the kernel's view of what is mapped on switch-in)
-	if (!DllDataNew(seg, data))
+	if (!DllDataNew(this, seg, data))
 		{
 		err = KErrNoMemory;
 		goto failed;
@@ -369,6 +391,7 @@ void DWin32Process::RemoveDllData()
 		NKern::Unlock();
 		DllDataFree(data.iCodeSeg, data);
 		}
+	WsdFileClose(this);
 	}
 
 // A second process of an EXE that is already loaded (as DEpocProcess::AttachExistingCodeSeg, pprocess.cpp): the

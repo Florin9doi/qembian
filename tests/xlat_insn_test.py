@@ -236,7 +236,7 @@ def fill_state(rnd, isa, d, code_addr, code):
     regs = [rnd_reg(rnd) for _ in range(15)]
     fl = d['flags']
     # memory: random words, half of them landing addresses (ldr pc / pop pc land in a filled region)
-    mem = bytearray(rnd.getrandbits(8) for _ in range(1024))
+    mem = bytearray(rnd.randbytes(1024))
     for i in range(0, 1024, 4):
         if rnd.random() < 0.3:
             mem[i:i + 4] = landing(rnd, rnd.random() < 0.5).to_bytes(4, 'little')
@@ -250,7 +250,10 @@ def fill_state(rnd, isa, d, code_addr, code):
         if d['mem.index'] != 255 and d['mem.index'] != 15 and d['mem.index'] != d['mem.base']:
             regs[d['mem.index']] = rnd.randrange(0, 32) * (1 if rnd.random() < 0.8 else 4)
     if d['op'] in ('BL_SUFFIX', 'BLX_SUFFIX'):
-        regs[14] = landing(rnd, d['op'] == 'BL_SUFFIX') & ~1
+        # lr such that the branch (lr + imm; BLX: & ~3) lands on a landing address in the filler. Was: lr a landing
+        # itself, so lr + imm (up to 4 KB on) could hit the case's own code, run as the other state (found by
+        # tools/xlat/fuzz/xfuzz.py, 2026-12-03: an UNPREDICTABLE ldrsh with writeback to pc there)
+        regs[14] = (landing(rnd, d['op'] == 'BL_SUFFIX') - d['imm']) & 0xfffffffe
     if d['op'] in ('BX', 'BLX_REG', 'BXJ') and d['rm'] != 15:
         regs[d['rm']] = landing(rnd, rnd.random() < 0.5)
     if 'WRITES_PC' in fl and d['op'] in DP_OPS:
@@ -300,8 +303,10 @@ def build_cases(encs, states, seed):
             continue        # [doubt] UNDEFINED for the decoder; qemu-arm runs it as a BLX suffix through a random lr
         if d['undef'] == 'PRIVILEGED' and 'cp' not in d['form'] and not d['form'].startswith('arm.vm'):
             continue        # exception returns (movs pc / ldm^ / rfe): qemu-arm aborts ("unhandled CPU exception 0x9")
-        if 'UNPREDICTABLE' in d['flags'] and 'WRITES_PC' not in d['flags'] and 15 in (d['rd'], d['rdhi'], d['rdlo']):
-            continue        # an UNPREDICTABLE write to r15 (e.g. uasx pc): qemu-arm aborts ("unhandled CPU exception")
+        if 'UNPREDICTABLE' in d['flags'] and 'WRITES_PC' not in d['flags'] and 15 in (d['rd'], d['rdhi'], d['rdlo'],
+                                                                                     d['rt2']):
+            continue        # an UNPREDICTABLE write to r15 (e.g. uasx pc): qemu-arm aborts ("unhandled CPU exception");
+            #               ldrd r14, [r1], -pc (rt2 = pc) trips qemu-arm's translate.c:266 assertion (2026-12-03)
         if 'BRANCH' in d['flags'] and 'INDIRECT' not in d['flags'] and a <= d['target'] < a + len(b) + 4:
             continue        # a branch to itself or its own trap word: would loop natively
         if 'BRANCH' in d['flags'] and 'INDIRECT' not in d['flags'] and 0x8000 <= d['target'] < 0x200000:
@@ -361,11 +366,11 @@ def known_exception(d, case, diffs):
         # [inferred] the ARM1176 ignores should-be bits (decoder README); QEMU's decoder treats them as UNDEFINED
         return 'should-be bits mismatch: QEMU raises UNDEFINED, the ARM1176 executes the instruction'
     if d['op'] in VEC_OPS and (case.fpscr >> 16) & 7 and ((case.fpscr >> 20) & 3 == 3 or
-                                                          (d['op'] in ('VMOV', 'VABS', 'VNEG') and d['vdbl'] & 1)):
+                                                          (d['op'] in ('VMOV', 'VABS', 'VNEG', 'VSQRT') and d['vdbl'] & 1)):
         # qemu-arm 11.1.3 (arm1176) short vectors deviate from ARM DDI 0100I C5.1 here [observed, tests probe in
         # eval/README.md]: STRIDE 0b11 steps singles by 4 (the ARM ARM: by 2), and a vmov.f64 vector writes its
-        # advanced source register (vmov.f64 d11, d11 with LEN 3 changed d8; vabs/vneg.f64 the same). Our model
-        # follows the ARM ARM.
+        # advanced source register (vmov.f64 d11, d11 with LEN 3 changed d8; vabs/vneg.f64 the same; vsqrt.f64 d8, d15
+        # with LEN 2 changed d12, found by tools/xlat/fuzz/xfuzz.py 2026-12-03). Our model follows the ARM ARM.
         return 'short vector: qemu-arm STRIDE=2 and vmov/vabs/vneg.f64 vectors differ from the ARM ARM'
     if d['op'] in VEC_OPS and (case.fpscr >> 16) & 7 and vector_overlap(d, case.fpscr):
         # ARM DDI 0100I C5.1 [inferred: from the VFPv2 short-vector rules]: a destination vector that overlaps a source
@@ -376,7 +381,9 @@ def known_exception(d, case, diffs):
         # allocated (decoder: UNDEFINED ARMV7) [inferred: ARM DDI 0100I A5.3 lists no T forms for halfwords]
         return 'ARMv6T2 halfword T form: qemu-arm executes it, the ARM1176 does not have it'
     if d['form'].startswith('arm.cp') and d['undef'] == 'COPROC':
-        # [doubt] qemu-arm executes the base writeback of LDC2/STC2-like forms of an absent coprocessor
+        # [doubt] qemu-arm executes the base writeback of LDC2/STC2-like forms of an absent coprocessor. For
+        # coprocessors 1 and 2 [verified, qemu-11.1.3 linux-user/arm/cpu_loop.c emulate_arm_fpa11]: qemu-arm emulates
+        # the FPA (Linux NWFPE) on the trap, with per-process state (tools/xlat/fuzz/xfuzz.py fpa_space)
         return 'absent coprocessor: qemu-arm runs part of it'
     if d['op'] == 'VMRS' and d['imm'] == 0:
         # vmrs fpsid: XI_UNSUPPORTED on purpose (a CPU constant; qemu-arm arm1176 gives 0x410120b5); not reached
@@ -616,6 +623,55 @@ class Regressions(unittest.TestCase):
                 bad.append(name + ': ' + describe(c, d, df))
         self.assertEqual(bad, [])
 
+    @unittest.skipUnless(HAVE_ORACLE, 'needs clang, an ARM ld and qemu-arm')
+    def test_regression_oracle_reservation_does_not_leak_between_cases(self):
+        """bug (found by tools/xlat/fuzz/xfuzz.py, 2026-12-03): the oracle never cleared the exclusive monitor, so a
+        case's ldrex made the next case's strex succeed (r3 = 0) where a case on its own fails it (r3 = 1)"""
+        rnd = random.Random(3)
+        cases = []
+        for asm in ('ldrex r0, [r1]', 'strex r3, r2, [r1]'):
+            fake = {'flags': set(), 'op': 'EXCL', 'mem.base': 15, 'form': asm}
+            c = fill_state(rnd, 'A', fake, ARM_REGION + 0x1000, assemble('A', asm))
+            c.regs[1] = SCRATCH + 0x100
+            c.regs[3] = 0x55
+            c.mem = c.mem[:0x100] + b'\x11\x22\x33\x44' + c.mem[0x104:]    # qemu's strex compares the value too
+            cases.append((c, fake))
+        nat, ev = run_both(cases)[1]
+        self.assertEqual(res_dict(ev)['r'][3], 1)
+        self.assertEqual(res_dict(nat)['r'][3], 1)
+
+    def test_regression_oracle_region_store_does_not_leak_between_cases(self):
+        """bug (found by tools/xlat/fuzz/xfz.c, 2026-12-03): the oracle restored only a case's own code bytes, so a
+        case's store into a code region (a computed address: registers hold landing addresses) changed the filler for
+        every later case of the same process; the next case's branch there ran the stored word instead of trapping"""
+        rnd = random.Random(5)
+        land = ARM_REGION + 0x400
+        cases = []
+        for asm in ('str r1, [r0]', 'bx r2'):
+            fake = {'flags': set(), 'op': 'X', 'mem.base': 15, 'form': asm}
+            c = fill_state(rnd, 'A', fake, ARM_REGION + 0x1000, assemble('A', asm))
+            c.regs[0], c.regs[1], c.regs[2] = land, 0xe1a00000, land     # mov r0, r0 into the filler; then jump there
+            cases.append((c, fake))
+        nat, ev = run_both(cases)[1]
+        self.assertEqual((res_dict(ev)['kind'], res_dict(ev)['pc']), ('SIGILL', land))
+        self.assertEqual((res_dict(nat)['kind'], res_dict(nat)['pc']), ('SIGILL', land))
+
+
+    def test_regression_oracle_hidden_s32_does_not_leak_between_cases(self):
+        """bug (found by tools/xlat/fuzz/xfz.c, 2026-12-03): vmov s31, s32, rt, rt2 (Sm = 31: UNPREDICTABLE) writes a
+        register beyond VFPv2's file that qemu-arm keeps (its d16 storage) and the oracle never loaded, so a case's
+        write changed what a later case read there"""
+        rnd = random.Random(7)
+        cases = []
+        for asm in ('vmov s31, s32, r1, r2', 'vmov r3, r4, s31, s32'):
+            fake = {'flags': set(), 'op': 'X', 'mem.base': 15, 'form': asm}
+            raw = assemble('A', '.inst 0xec421a3f' if asm.startswith('vmov s31') else '.inst 0xec543a3f')
+            c = fill_state(rnd, 'A', fake, ARM_REGION + 0x1000, raw)
+            c.regs[1], c.regs[2] = 0x11111111, 0x12345678
+            cases.append((c, fake))
+        after = res_dict(run_both(cases)[1][0])
+        alone = res_dict(run_both(cases[1:])[0][0])
+        self.assertEqual(after['r'][4], alone['r'][4])
 
 # ------------------------------------------------------------------ block level
 
@@ -887,6 +943,37 @@ class Unit(unittest.TestCase):
     def test_regression_literal_writeback_lifts(self):
         """bug: ldrsh r14, [pc, #0x1e]! (UNPREDICTABLE writeback to pc, reached once on the 808) set slot 15: BAD"""
         self.assertEqual(lift_all([('A', bytes.fromhex('fee1ffe1'))])[0][1], 'OK')
+
+    def test_regression_vldm_past_register_file_unsupported(self):
+        """bug (found by tools/xlat/fuzz/xfuzz.py, 2026-12-03): a VLDM/VSTM list running past s63/d31 (UNPREDICTABLE,
+        d+regs > 32) lifted into SETS/SET slots beyond the register file: xi_verify said BAD. Now UNSUPPORTED (the block
+        ends before it); lists that stay inside the 64 S slots still lift"""
+        def w(x):
+            return ('A', x.to_bytes(4, 'little'))
+        rows = lift_all([w(0xEC90AA3C),     # vldmia r0, {s20 + 60 regs}  (past s63)
+                         w(0xEC80AA3C),     # vstmia r0, {s20 + 60 regs}
+                         w(0xEC9FAA3C),     # the same, literal (pc base), as the fuzzer found it
+                         w(0xEC90FBFE),     # vldmia r0, {d15 + 127 regs}
+                         w(0xEC90AA14),     # vldmia r0, {s20 + 20 regs}: s20-s39, inside the slots
+                         w(0xEC90FB22)])    # vldmia r0, {d15 + 17 regs}: d15-d31, inside the slots
+        self.assertEqual([r[1] for r in rows], ['UNSUPPORTED'] * 4 + ['OK'] * 2)
+
+    def test_regression_ldm_stm_pc_writeback_lifts(self):
+        """bug (found by tools/xlat/fuzz/xfuzz.py, 2026-12-03): LDM/STM with base pc and writeback (UNPREDICTABLE) set
+        slot 15 with the written-back base: xi_verify said BAD (on the phone a kernel fault). Now a jump to it, as the
+        single transfer's pc writeback (test_regression_literal_writeback_lifts)"""
+        rows = lift_all([('A', bytes.fromhex('0300bfe8')),     # ldmia pc!, {r0, r1}
+                         ('A', bytes.fromhex('01803fe9')),     # ldmdb pc!, {r0, pc}
+                         ('A', bytes.fromhex('0100afe8'))])    # stmia pc!, {r0}
+        self.assertEqual([r[1] for r in rows], ['OK'] * 3)
+
+    def test_regression_vfp_transfer_to_pc_unsupported(self):
+        """bug (found by tools/xlat/fuzz/xfuzz.py, 2026-12-03): VMOV r10, pc, d14 (UNPREDICTABLE, rn = pc) set slot 15:
+        xi_verify said BAD, and inside a trace the whole block failed. Now any GET/SET of a slot outside the register
+        file is UNSUPPORTED (the block ends before the instruction)"""
+        rows = lift_all([('A', bytes.fromhex('1eab5f6c')),     # vmovvs r10, pc, d14
+                         ('A', bytes.fromhex('10fa1eee'))])    # vmov pc, s28
+        self.assertEqual([r[1] for r in rows], ['UNSUPPORTED'] * 2)
 
     def test_sqrt_helper_exact(self):
         """xh_sqrt64 is exactly rounded: compare with Python's correctly rounded math.sqrt on many doubles"""

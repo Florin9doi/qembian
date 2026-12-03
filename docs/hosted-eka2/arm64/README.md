@@ -15,6 +15,8 @@ project lives in this directory.
 | `architecture.md` | **start here**: the whole machine in one picture (`architecture.svg`), run loop, translator, code that changes, persistence, the Pixel set-up, numbers |
 | `android.md` | assessment: running this design on Android without QEMU (possible; hurdles, root, compared with QEMU) |
 | `store-budget.md` | the translation store's disk budget: what goes when it is full, the boot set, one unit per ROM module |
+| `fuzzing.md` | the translator fuzzer: what is compared, inputs, running, triage, oracle environment, excuses, limits, results |
+| `fuzz-findings.md` | every issue the translator fuzzer found (translator bugs, oracle/harness bugs, excused differences): run, signature, fix, regression test |
 | `jit-abi.md` | the register map and calling convention of translated code |
 | `perf-roadmap.md` | the speed work: techniques done, measured, and the later opportunities |
 | `speed2-progress.md`, `speed3-progress.md`, `codesize-progress.md`, `p4b-progress.md` | progress logs of the speed rounds, code size and relocatable units |

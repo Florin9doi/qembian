@@ -39,7 +39,7 @@ extern "C" uint32_t xg_k_query_page(uint32_t aAddr)
 		return 0;
 	const TRomHeader& h = Epoc::RomHeader();
 	if (aAddr - h.iRomBase < h.iUncompressedSize)
-		return XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE;
+		return XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE | XG_PAGE_ROM;
 	if (HostedLocalPageMapped(aAddr) || HostedVirtualCommitted(aAddr))
 		return KUserRwx;
 	return CodeSegRights(aAddr);

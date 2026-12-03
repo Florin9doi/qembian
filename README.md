@@ -77,13 +77,15 @@ What works beyond the home screen differs per phone; the reference devices get t
 - **ARM32 -> arm64 translator**: for CPUs without 32-bit mode (most phones since 2022), the kernel is built as
   native arm64 code (32-bit data model, loaded below 4 GB by a small loader, the *nucleus*), and the phone's
   unmodified ARM32 code goes through our own translator with a persistent code store. The 808 runs this way on the
-  Pixel 3a (home screen, apps) and on Android phones.
+  Pixel 3a (home screen, apps) and on Android phones. A differential fuzzer checks the translator against
+  qemu-arm instruction by instruction and block by block ([`docs/hosted-eka2/arm64/fuzzing.md`](docs/hosted-eka2/arm64/fuzzing.md)).
 - **Android app, native** (`android-hosted/`): the 808 as an ordinary unrooted app (Android 10+, arm64 and armv7),
   no QEMU. It runs the 808's code natively on CPUs with 32-bit mode, translated otherwise; the screen is composed
   on the phone's GPU, with multitouch and the 808's keys. On a Galaxy S23 Ultra the window server is up 2-3 s after
   the start.
 - **Nokia N9 as a host**: our own mainline Linux on the N9 (a 32-bit Cortex-A8, SGX530 GPU) boots the hosted 808
-  on its panel with the SGX composing. It works, but it is slow and unpolished.
+  on its panel with the SGX composing. It works, but it is slow and unpolished; a frame-timeline toolkit
+  (kernel, GL server and SGX on one clock) measures where a frame goes.
 - **Android app, QEMU** (`android/`): the 808 full screen on an Android phone, QEMU inside the app. A proof of
   concept, superseded by the native app.
 
@@ -107,9 +109,10 @@ The subprojects, each with its own start page:
 | ARM32 -> arm64 recompiler | the nucleus (64-bit loader, ILP32 kernel) and our translator: decoder, IR, arm64 back end, persistent relocatable code store | [`docs/hosted-eka2/arm64/README.md`](docs/hosted-eka2/arm64/README.md), [`docs/hosted-eka2/arm64/architecture.md`](docs/hosted-eka2/arm64/architecture.md), [`src/hosted/xlat/README.md`](src/hosted/xlat/README.md) |
 | Android app, native | the hosted 808 as an unrooted app: native ARM32 or translated, GPU composition, start checks | [`android-hosted/README.md`](android-hosted/README.md), [`docs/hosted-eka2/android/README.md`](docs/hosted-eka2/android/README.md) |
 | Android app, QEMU (abandoned PoC) | QEMU with our board inside an Android app | [`android/README.md`](android/README.md), [`docs/research/android-port.md`](docs/research/android-port.md) |
+| Translator fuzzer | differential fuzzing of the ARM32 -> arm64 translator against qemu-arm (instructions, blocks, run-time, code store, atomics) | [`docs/hosted-eka2/arm64/fuzzing.md`](docs/hosted-eka2/arm64/fuzzing.md), [`docs/hosted-eka2/arm64/fuzz-findings.md`](docs/hosted-eka2/arm64/fuzz-findings.md) |
 | sydb | the debugging bridge and MCP server: gdb with symbols, IPC strace, crash catches, snapshots, forks | [`docs/sydb.md`](docs/sydb.md), [`docs/tools.md`](docs/tools.md) |
 | Avkon UI state dump | the foreground app's UI as data (title, softkeys, menus, lists, control tree), from an in-app probe or from memory | [`docs/ui-automation.md`](docs/ui-automation.md), [`docs/ui-probe.md`](docs/ui-probe.md), [`docs/ui-dump.md`](docs/ui-dump.md) |
-| GPU on the host | OpenGL ES, OpenVG and EGL of the phone served by the host's GPU (QEMU board and hosted GL server) | [`docs/gpu-boundary-roadmap.md`](docs/gpu-boundary-roadmap.md), [`docs/hosted-eka2/gl-transport-design.md`](docs/hosted-eka2/gl-transport-design.md) |
+| GPU on the host | OpenGL ES, OpenVG and EGL of the phone served by the host's GPU (QEMU board and hosted GL server) | [`docs/gpu-boundary-roadmap.md`](docs/gpu-boundary-roadmap.md), [`docs/hosted-eka2/gl-transport-design.md`](docs/hosted-eka2/gl-transport-design.md) , [`docs/research/symbian-graphics-architecture-rewrite.md`](docs/research/symbian-graphics-architecture-rewrite.md) |
 | Host bridge | the host's real sensors, camera, Bluetooth, power, lights and sound behind the phone's own adaptation interfaces | [`docs/hosted-eka2/host-bridge.md`](docs/hosted-eka2/host-bridge.md), [`docs/hostbridge/`](docs/hostbridge/) |
 | Real modem firmware | the phone's own modem software on an emulated modem CPU instead of the fake modem (N95 8GB; N8, 701, 808 to offline idle) | [`docs/research/n95-cmt-emulation.md`](docs/research/n95-cmt-emulation.md), [`docs/research/n8-cmt-emulation.md`](docs/research/n8-cmt-emulation.md) |
 | Recorder | screen and sound to MP4 from the phone window | [`docs/recording.md`](docs/recording.md) |

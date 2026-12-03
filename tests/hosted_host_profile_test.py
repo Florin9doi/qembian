@@ -32,5 +32,49 @@ class HostProfileTest(unittest.TestCase):
         self.assertIn('@HOSTENV@', DB.RUN_SH)
 
 
+
+sys.path.insert(0, os.path.join(ROOT, 'tools', 'hosted'))
+import host_panel  # noqa: E402
+
+
+class HostPanelTest(unittest.TestCase):
+    """[host] panel / idle_brightness (2026-12-01, the 808's idle clock on OLED hosts: docs/research/808-idle-screen.md)"""
+    def with_profile(self, host):
+        old = host_panel.host_profile
+        host_panel.host_profile = lambda _h: {'host': host}
+        self.addCleanup(setattr, host_panel, 'host_profile', old)
+
+    def test_sargo_is_oled(self):
+        c = host_panel.panel_config('google-sargo')
+        self.assertEqual((c['panel'], c['idle_brightness']), ('oled', 5))
+        self.assertEqual(host_panel.glserver_args('google-sargo'),
+                         ['--panel', 'oled', '--idle-brightness', '5', '--backlight', '/sys/class/backlight/ae94000.dsi.0'])
+        self.assertIn('HOST_PANEL=oled', DB.host_env('google-sargo'))     # the light service reads it too
+
+    def test_defaults_lcd_5(self):
+        self.assertEqual(host_panel.glserver_args(None), ['--panel', 'lcd', '--idle-brightness', '5'])
+        self.with_profile({'id': 'x'})
+        c = host_panel.panel_config('x')
+        self.assertEqual((c['panel'], c['idle_brightness'], c['backlight']), ('lcd', 5, None))
+
+    def test_unknown_panel_refused(self):
+        self.with_profile({'panel': 'amoled'})
+        with self.assertRaises(SystemExit):
+            host_panel.panel_config('x')
+
+    def test_bad_idle_brightness_refused(self):
+        for v in (0, 101, '5', 2.5, True):
+            self.with_profile({'panel': 'oled', 'idle_brightness': v})
+            with self.assertRaises(SystemExit, msg=repr(v)):
+                host_panel.panel_config('x')
+
+    def test_every_host_profile_panel_valid(self):
+        for p in glob.glob(os.path.join(ROOT, 'platform', 'hosts', '*.toml')):
+            host_panel.panel_config(os.path.basename(p)[:-5])
+
+    def test_run_sh_gives_the_panel_to_the_kms_server(self):
+        self.assertIn('${KMS:+@PANELARGS@}', DB.RUN_SH)
+
+
 if __name__ == '__main__':
     unittest.main()

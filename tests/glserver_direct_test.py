@@ -32,7 +32,7 @@ def map_guest_page(addr):
 
 
 def setw(c, i, v):
-    struct.pack_into('<I', c.m, 4 * i, v & 0xffffffff)
+    c.w[i] = v & 0xffffffff             # one store (Chan.w: the server reads these words concurrently)
 
 
 def run(args, env=None):

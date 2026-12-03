@@ -155,10 +155,10 @@ P2 decoder (src/hosted/xlat/decode, subagent 2026-12-01):
   ARM1176; the census reaches them from the export table, they are listed as known in the coverage report.
 - [note] llvm-mc skips only ONE byte after a rejected Thumb halfword (4 after an ARM word): the oracle test puts a
   marker instruction before every item and re-runs the Thumb stream after each rejection.
-- [doubt] the ldrex reservation is cleared in SwitchThreads (a thread that blocks or yields), at exec entry and at
-  exception delivery; a thread preempted by an interrupt is switched out by the scheduler thread, not there. For P3: key
-  the reservation to a machine-wide switch count (incremented on every switch, preemption included) instead of relying
-  on clear points; the native engine is unaffected (CPU monitor).
+- [verified] (2026-12-02, outside review) the ldrex reservation was not cleared when a thread was preempted, and swp and
+  strex were not atomic against a preemption at all. Fixed by lowering them to host atomics: swp is an
+  ldaxr/stlxr exchange, and strex compares memory with the value the ldrex read and stores in one ldaxr/stlxr loop
+  (a64/README.md "Atomic guest accesses"; test `Preempt`). The native engine is unaffected (CPU monitor).
 
 
 P2 IR, lifter, evaluator, helpers (src/hosted/xlat/ir, eval, helpers; subagent 2026-12-01):
@@ -552,5 +552,24 @@ Lazy links split (subagent, 2026-12-02; details: src/hosted/xlat/rt/README.md "S
 - [verified] (2026-12-02) the Pixel's 406 ms translation stall was a cache flush (398 ms measured by the "XLAT: longest
   stalls" line): the retire undid every link into the region, ~590k code patches with cache maintenance under the lock.
   Fixed in 41883649: threads get XR_STOP_LEAVE instead (rt/README.md). On the Pixel after the fix (128 MB cache, home
-  screen, 80 MB used, no flush yet): longest translation 0.8 ms, unit first use 7.8 ms. [doubt] the fixed cost left
-  in a flush (`reset_maps`, ~190 ms in the emulated VM) is not measured on the Pixel yet.
+  screen, 80 MB used, no flush yet): longest translation 0.8 ms, unit first use 7.8 ms. [verified] 2026-12-02: the fixed
+  cost left in a flush was 168 ms on the Pixel, 70 ms after cb45f210 (rt/README.md "Flush cost").
+
+Outside review 2026-12-02, finding 3 (nucleus two-view memory, src/hosted/nucleus/nucleus.c):
+- [verified] a map whose mirror (guest view) mmap failed returned the low view's success: the kernel saw the new mapping,
+  translated code the old one. Now a failure after the low view changed sets both views to PROT_NONE and returns the
+  error. If even that fails the views cannot agree and the nucleus stops (`nu_die`). An unmap whose mirror stays mapped
+  is retried once, then stops the nucleus.
+- [verified] a file read error while filling the user memfd was taken for the end of the file (zeros), and pwrite64's
+  count was ignored. Now: EINTR retried, errors returned (the range punched again), short writes looped. A failed
+  hole punch is an error for a map (the old bytes would show) and for a discard; the memory model's decommit stops the
+  kernel on a failed discard (lxwin32.cpp: the next commit would show the old process's bytes).
+- Test: tests/nucleus_map_test.py (src/hosted/nucleus/tests/nu_map_harness.c includes nucleus.c and nu_xlat.c with
+  `NU_SYS_HOOK`: every system call through a hook that fails a named one). The old code fails 4 of its 8 cases, and the
+  old `h_protect` fails the protect case.
+- [verified] a kernel-side discard (above the user window: `madvise(MADV_DONTNEED)`, not the memfd hole punch) was
+  -ENOSYS in the test VM, whose Linux is built without `CONFIG_ADVISE_SYSCALLS`: those pages were never zeroed, the
+  error ignored. With the decommit check above every VM boot stopped at the first decommit (exit 70, "discard failed
+  (-38)"). `nu_discard` now maps fresh anonymous PROT_NONE pages over the range on -ENOSYS (the same zeros for the
+  private anonymous memory a discard is for; the caller sets PROT_NONE next). Other errors stay errors. Test case
+  `regression_kernel_discard_without_madvise_zeroes`.

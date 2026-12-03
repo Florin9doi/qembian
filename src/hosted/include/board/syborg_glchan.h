@@ -74,7 +74,16 @@ enum {
        GLCHAN_PANEL_ON / GLCHAN_PANEL_OFF and rings the server; with --kms the server switches the panel off/on (the
        connector's DPMS property) and stops/resumes page flips; without a panel it only counts. 0 = never set (on).
        PANEL_DONE: the server's copy of the last value it applied. */
-    GLCHAN_W_PANEL = 176, GLCHAN_W_PANEL_DONE
+    GLCHAN_W_PANEL = 176, GLCHAN_W_PANEL_DONE,
+    /* the display's partial (power-save) mode (2026-12-01, docs/research/808-idle-screen.md): the board copies the
+       frame buffer's PARTIAL_MODE / START / END registers (syborg_fb.c: bit 0 on, bit 1 full colour, bit 2 the band is
+       picture rows, else columns; START..END inclusive, in the picture as composed) here, MODE written last, and rings
+       the server. With --kms --panel oled the server keeps the panel lit while the display light is off and partial
+       mode is on: only the band is shown (the 808's big clock), the key strip is black and inert. 0 = off. */
+    GLCHAN_W_PARTIAL = 178, GLCHAN_W_PARTIAL_START, GLCHAN_W_PARTIAL_END,
+    /* server: what the panel shows now, 1 + SYGL_PANEL_LIT / IDLE / DARK (syborg_gl_present.h); 0 = not decided yet.
+       Kept with or without a panel (tests, the test VM) */
+    GLCHAN_W_PANEL_SHOWN = 181
 };
 enum { GLCHAN_PANEL_ON = 1, GLCHAN_PANEL_OFF = 2 };
 enum { GLCHAN_REQ_READ = 1, GLCHAN_REQ_WRITE = 2 };

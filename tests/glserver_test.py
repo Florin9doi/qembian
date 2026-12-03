@@ -36,12 +36,16 @@ class Chan:
     def __init__(self, path):
         self.f = open(path, 'r+b')
         self.m = mmap.mmap(self.f.fileno(), BYTES)
+        # the channel's words, one aligned store each: struct.pack_into zero-fills the bytes before packing, and the
+        # server (another process) read a request number as 0 in that window and ran the request twice (2026-12-03,
+        # tests/glserver_harness_store_test.py)
+        self.w = memoryview(self.m).cast('I')
 
     def get(self, k):
-        return struct.unpack_from('<I', self.m, 4 * W[k])[0]
+        return self.w[W[k]]
 
     def put(self, k, v):
-        struct.pack_into('<I', self.m, 4 * W[k], v & 0xffffffff)
+        self.w[W[k]] = v & 0xffffffff
 
     def serve_callbacks(self):
         seq = self.get('CB_SEQ')

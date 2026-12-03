@@ -1,0 +1,26 @@
+--- a/drivers/clk/ti/mux.c
++++ b/drivers/clk/ti/mux.c
+@@ -254,6 +254,7 @@
+ {
+ 	struct clk_omap_mux *mux;
+ 	unsigned int num_parents;
++	s32 latch;
+ 
+ 	mux = kzalloc_obj(*mux);
+ 	if (!mux)
+@@ -264,6 +265,15 @@
+ 
+ 	mux->shift = mux->reg.bit;
+ 
++	/* qembian (Nokia N9, 2026-12-03): no latch unless the node names one, as the plain mux setup does. Zeroed by
++	   kzalloc, the latch was bit 0: every parent change then set and cleared bit 0 of the register (ti_clk_latch),
++	   so an odd mux index never reached the hardware. CM_CLKSEL_SGX asked for 5 (CORE/2, 195.2 MHz) got 4 (96 MHz)
++	   while the clock tree reported 195.2 MHz; 3 became 2, 7 became 6 (measured through the SGX's own cycle
++	   counter, docs/research/n9-hosted-808.md). */
++	if (of_property_read_u32(node, "ti,latch-bit", &latch))
++		latch = -EINVAL;
++	mux->latch = latch;
++
+ 	if (of_property_read_bool(node, "ti,index-starts-at-one"))
+ 		mux->flags |= CLK_MUX_INDEX_ONE;
+ 

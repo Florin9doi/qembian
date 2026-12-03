@@ -89,13 +89,12 @@ def run(extra):
             else:
                 reads.append(list(struct.unpack_from('<%dI' % (N * N), G.RAM, 0x8000)))
             cmds = []                       # the read step runs after the frame step of the same name
-    log = open(path + '.err').read()
     c.put('MAGIC', 0)
     try:
         srv.wait(10)
     except subprocess.TimeoutExpired:
         srv.kill()
-    return frames, reads, log
+    return frames, reads, open(path + '.err').read()      # after the end: the server's closing stats too
 
 
 def main():

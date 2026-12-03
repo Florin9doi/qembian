@@ -127,3 +127,16 @@ qemu-arm: every reached op except SVC (an exec call; evaluator-only block test),
 - [doubt] `vmrs rX, fpsid` is XI_UNSUPPORTED (a CPU-specific constant); not reached on the 808.
 - [inferred] ldrd/strd with a register offset add base + offset before the second access (offset + 4): the only place
   an address is pre-added.
+
+## Verifier: definite assignment and widths (review 2026-12-02, finding 5)
+
+`xi_verify` checked that a temp's definition came earlier in the op list, not that it is on every path to the use: a
+forward branch skipping `CONST t2` to a `SET r0, t2` passed. Now every use must be dominated by its definition. Branches
+are forward only, so the ops form a DAG in order: a label's immediate dominator is the nearest common dominator of its
+reachable predecessors (its branches, and the op before when that does not end the path), found by walking label
+dominators with a binary search for an op's block head (no per-op arrays; about 14 KB of stack). Code that nothing
+reaches is not checked. Widths: split/join/long multiply, 64-bit add and logic, memory values against the access kind
+(addresses 32-bit), d-register slots 64-bit, branch/condition/indirect-exit operands 32-bit. Found one lifter slip at
+once: strexd's status result was labelled W64 (it is 0/1; now W32). Test: tests/xlat_ir_verify_test.py
+(ir/tests/xi_verify_test.c, 16 hand-made blocks; the old verifier passes 8 of them wrongly).
+

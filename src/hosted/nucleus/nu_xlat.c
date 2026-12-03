@@ -15,7 +15,7 @@
 #define NU_XLAT_BUILD_ID 0ull	/* htest passes a hash of the translator's sources: units of another build are ignored */
 #endif
 
-enum { NU_ENOSYS = -38, NU_EBUSY = -16, NU_ENOMEM_ = -12, NU_EINVAL_ = -22 };
+enum { NU_EBUSY = -16, NU_ENOMEM_ = -12, NU_EINVAL_ = -22 };	/* NU_ENOSYS: nu.h */
 
 /* the kernel's functions (nu.h xlat_init: an array of 32-bit code addresses) */
 typedef void (*nu_kexec)(xg_context *ctx, uint32_t n);
@@ -53,19 +53,29 @@ static uint32_t h_guest_page(void *u, uint32_t addr) { return ((struct nu_xlat *
 
 /* writable 0: read-only (translated code is read by the translator only: no host execute right needed); 1: the guest
  * mapping's own protection, page by page (the memory model's user data is RWX: memmodel.h KUserDataProt) */
+/* the guest's own protection of page a (what a restore gives back) */
+static int guest_prot(struct nu_xlat *x, uint64_t a)
+{
+	uint32_t g = x->query((uint32_t)a);
+	return !g ? NU_PROT_NONE : NU_PROT_READ | NU_PROT_EXEC | ((g & XG_PAGE_WRITE) ? NU_PROT_WRITE : 0);
+}
+
+/* review 2026-12-02: a failure is all or nothing. nu_protect changes the low view, then the mirror; a failure of either
+ * (or of a later page) left pages changed in one view and not the other. Every page done so far, the failing one
+ * included, goes back to what it had (a protect's pages had the guest's protection, a restore's had read-only) */
 static int32_t h_protect(void *u, uint32_t addr, uint32_t len, uint32_t writable)
 {
 	struct nu_xlat *x = u;
-	int64_t r = 0;
-	for (uint64_t a = addr & ~0xfffull, end = ((uint64_t)addr + len + 0xfff) & ~0xfffull; a < end && r == 0; a += 0x1000) {
-		int prot = NU_PROT_READ;
-		if (writable) {
-			uint32_t g = x->query((uint32_t)a);
-			prot = !g ? NU_PROT_NONE : NU_PROT_READ | NU_PROT_EXEC | ((g & XG_PAGE_WRITE) ? NU_PROT_WRITE : 0);
-		}
-		r = nu_protect(x->mem_ctx, a, 0x1000, (uint64_t)prot);	/* both views (guest-base addressing) */
+	uint64_t first = addr & ~0xfffull, end = ((uint64_t)addr + len + 0xfff) & ~0xfffull;
+	for (uint64_t a = first; a < end; a += 0x1000) {
+		int64_t r = nu_protect(x->mem_ctx, a, 0x1000, (uint64_t)(writable ? guest_prot(x, a) : NU_PROT_READ));
+		if (r == 0)
+			continue;
+		for (uint64_t b = first; b <= a; b += 0x1000)
+			nu_protect(x->mem_ctx, b, 0x1000, (uint64_t)(writable ? NU_PROT_READ : guest_prot(x, b)));
+		return (int32_t)r;
 	}
-	return (int32_t)r;
+	return 0;
 }
 
 static void *h_map_code(void *u, uint64_t size)
@@ -180,6 +190,36 @@ static const void *h_store_map(void *u, int64_t h, uint64_t *size)
 }
 int nu_xlat_store_on(void) { return StoreDir[0] != 0; }
 
+/* the unit cache's handle budget (2026-12-02, Pixel): with the default 64 handles the 808's ~1200 unit files were opened
+ * again 1748 times and closed 2912 times in the first minute, every time under the kernel's lock. The soft descriptor
+ * limit goes up to the hard one (at most NU_FD_WANT), and the cache gets what is left above NU_FD_HEADROOM for the
+ * kernel's own files (the phone held 344). *soft: the new soft limit; 0 = keep the unit default (64) */
+enum { NU_FD_WANT = 65536, NU_FD_HEADROOM = 2048, NU_FD_UNITS_MAX = 16384, NU_FD_UNITS_MIN = 64 };
+static uint32_t nu_unit_open_budget(uint64_t soft, uint64_t hard, uint64_t *new_soft)
+{
+	uint64_t s = hard < NU_FD_WANT ? hard : NU_FD_WANT;
+	if (s < soft)
+		s = soft;		/* never lowered */
+	*new_soft = s;
+	if (s <= NU_FD_HEADROOM + NU_FD_UNITS_MIN)
+		return 0;
+	uint64_t n = s - NU_FD_HEADROOM;
+	return (uint32_t)(n > NU_FD_UNITS_MAX ? NU_FD_UNITS_MAX : n);
+}
+
+/* raise RLIMIT_NOFILE as far as allowed; the unit handle budget (0 = the default) */
+static uint32_t nu_unit_open_max(void)
+{
+	struct { uint64_t cur, max; } old = { 0, 0 }, want;
+	if (nu_sys(NU_SYS_prlimit64, 0, 7 /* RLIMIT_NOFILE */, 0, &old, 0, 0) != 0)
+		return 0;
+	uint32_t n = nu_unit_open_budget(old.cur, old.max, &want.cur);
+	want.max = old.max;
+	if (want.cur != old.cur && nu_sys(NU_SYS_prlimit64, 0, 7, &want, 0, 0, 0) != 0)
+		n = nu_unit_open_budget(old.cur, old.cur, &want.cur);	/* refused: what the old soft limit allows */
+	return n;
+}
+
 /* the kernel answers through a 32-bit pointer: the result goes through a local (the thread's stack is below 4 GB) */
 static int32_t h_code_identity(void *u, uint32_t addr, xl_code_id *out)
 {
@@ -234,10 +274,12 @@ int64_t nu_xlat_init(uint64_t ctx, uint64_t kfuncs, uint64_t nkfuncs, uint64_t f
 	x->config = (xr_config){ .host = &x->host, .backend = &xb_a64_backend, .exec = (void *)(uint64_t)k[0],
 	                         .code_cache_size = cache_mb << 20, .page_shift = 12, .hash_bits = 0, .max_insns = 0,
 	                         .volatile_after = 8,
-	                         .persist = x->code_id != 0, .unit_build_id = NU_XLAT_BUILD_ID,
+	                         .persist = x->code_id != 0 && StoreDir[0] && nu_store_writer_lock(StoreDir) == 0,
+	                         .unit_build_id = NU_XLAT_BUILD_ID,
 	                         /* 2M index entries (32 MB), 8192 units: the Pixel filled 2^20 and 1024 units in 19 minutes
 	                          * (2026-12-02: 49528 records not indexed, every module after the 1024th not stored) */
 	                         .unit_index_bits = 21, .unit_max_files = 8192,
+	                         .unit_open_max = StoreDir[0] ? nu_unit_open_max() : 0,
 	                         /* guest-base addressing: the nucleus's guest view (0 = software checks) */
 	                         .guest_base = nu_guest_base(),
 	                         /* P3b: epochs, lock-free hits, chaining, inline caches; flags bit 16 = the plain P3a mode */
@@ -248,7 +290,7 @@ int64_t nu_xlat_init(uint64_t ctx, uint64_t kfuncs, uint64_t nkfuncs, uint64_t f
 	if (!mem || !x->threads || xr_machine_init(mem, ms, &x->config, &x->m) != XR_OK)
 		return NU_ENOMEM_;
 	TheXlat = x;
-	if (x->code_id)
+	if (x->config.persist)
 		nu_store_start();	/* read the boot set, trim the store to its budget (nu_store.h) */
 	return 0;
 }
@@ -391,6 +433,10 @@ int64_t nu_xlat_stats(uint64_t ctx, uint64_t out)
 	o->flush_max_ticks = s->flush_max_ticks; o->unit_open_max_ticks = s->unit_open_max_ticks;
 	o->unit_load_max_ticks = s->unit_load_max_ticks; o->unit_cut_tails = s->unit_cut_tails;
 	o->region_leaves = s->region_leaves;
+	o->protect_failures = s->protect_failures;
+	o->flush_max_blocks_ticks = s->flush_max_blocks_ticks; o->flush_max_pages_ticks = s->flush_max_pages_ticks;
+	o->flush_max_pick_ticks = s->flush_max_pick_ticks; o->flush_max_protect_calls = s->flush_max_protect_calls;
+	o->flush_max_protect_pages = s->flush_max_protect_pages;
 	o->store_scans = sc->scans; o->store_boot_units = sc->boot_units; o->store_protected = sc->protected_units;
 	return 0;
 }

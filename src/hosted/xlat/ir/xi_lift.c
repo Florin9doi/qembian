@@ -64,23 +64,46 @@ static xi_temp acst(lift *L, uint32_t v)
 	return o.dst;
 }
 
+/* a slot no GET/SET may name (xi_verify: pc, the gap after XI_E, past the register file): reached only by UNPREDICTABLE
+ * encodings that name pc or run past d31 as a plain register (found by the fuzzer, 2026-12-03: VMOV r10, pc, d14 was an
+ * XI_BAD block, a kernel fault on the phone); the instruction is unsupported, the block ends before it. Real pc writes
+ * go through wreg / wpc_load */
+static int bad_slot(lift *L, uint32_t slot)
+{
+	if (slot != 15 && !(slot > XI_E && slot < XI_D0) && slot < XI_SLOT_COUNT)
+		return 0;
+	if (L->st == XI_OK)
+		L->st = XI_UNSUPPORTED;
+	return 1;
+}
+
 static xi_temp get(lift *L, uint32_t slot)
 {
+	if (bad_slot(L, slot))
+		return XI_NONE;
 	return E(L, XI_GET, slot >= XI_D0 ? XI_W64 : XI_W32, 1, XI_NONE, XI_NONE, XI_NONE, slot);
 }
 
 static void set(lift *L, uint32_t slot, xi_temp v)
 {
+	if (bad_slot(L, slot))
+		return;
 	E(L, XI_SET, XI_W32, 0, v, XI_NONE, XI_NONE, slot);
 }
 
 static xi_temp gets(lift *L, uint32_t s)
 {
+	if (s >= 64)
+		return bad_slot(L, XI_SLOT_COUNT), XI_NONE;
 	return E(L, XI_GETS, XI_W32, 1, XI_NONE, XI_NONE, XI_NONE, s);
 }
 
 static void sets(lift *L, uint32_t s, xi_temp v)
 {
+	if (s >= 64) {
+		bad_slot(L, XI_SLOT_COUNT);
+		return;
+	}
 	E(L, XI_SETS, XI_W32, 0, v, XI_NONE, XI_NONE, s);
 }
 
@@ -118,7 +141,7 @@ static xi_temp mem(lift *L, uint32_t opc, uint32_t kind, uint32_t flags, xi_temp
 {
 	xi_op o = { 0 };
 	o.op = (uint8_t)opc;
-	o.width = kind == XI_MEM_U64 ? XI_W64 : XI_W32;
+	o.width = kind == XI_MEM_U64 && opc != XI_STOREEX ? XI_W64 : XI_W32;	/* a strex result is 0/1 (review 2026-12-02: strexd's was W64) */
 	o.insn = L->insn;
 	o.src[0] = base;
 	o.src[1] = off;
@@ -575,6 +598,8 @@ static void lift_multi(lift *L)
 	/* lowest address relative to base: IA 0, IB 4, DA -4n+4, DB -4n */
 	int32_t start = m->add ? (m->pre ? 4 : 0) : (m->pre ? -(int32_t)(4 * n) : -(int32_t)(4 * n) + 4);
 	xi_temp nb = XI_NONE;
+	/* base pc with writeback (UNPREDICTABLE; never in real code [inferred]): the written-back value is a jump, as an
+	 * ALU write to pc, after the transfers; found by the fuzzer (2026-12-03): it was a SET of slot 15, an XI_BAD block */
 	if (m->wback)
 		nb = E2(L, XI_ADD, base, cst(L, m->add ? 4 * n : (uint32_t)-(int32_t)(4 * n)));
 	if (d->flags & XD_F_MEM_READ) {
@@ -583,19 +608,23 @@ static void lift_multi(lift *L)
 		for (uint32_t r = 0; r < 16; r++)
 			if ((list >> r) & 1u)
 				v[r] = mem(L, XI_LOAD, XI_MEM_U32, XI_MEMF_ALIGN, base, XI_NONE, start + (int32_t)(4 * k++), XI_NONE);
-		if (m->wback)
+		if (m->wback && m->base != 15)
 			set(L, m->base, nb);	/* base in the list too: the loaded value wins (set below) */
 		for (uint32_t r = 0; r < 15; r++)
 			if ((list >> r) & 1u)
 				set(L, r, v[r]);
-		if (list & 0x8000u)
+		if (m->wback && m->base == 15)
+			wreg(L, 15, nb);	/* writeback to pc: as lift_mem's single transfer (below) */
+		else if (list & 0x8000u)
 			wpc_load(L, v[15]);
 	} else {
 		uint32_t k = 0;
 		for (uint32_t r = 0; r < 16; r++)
 			if ((list >> r) & 1u)
 				mem(L, XI_STORE, XI_MEM_U32, XI_MEMF_ALIGN, base, XI_NONE, start + (int32_t)(4 * k++), reg(L, r));
-		if (m->wback)
+		if (m->wback && m->base == 15)
+			wreg(L, 15, nb);
+		else if (m->wback)
 			set(L, m->base, nb);
 	}
 }
@@ -782,6 +811,12 @@ static void lift_vfp_mem(lift *L)
 		nwords = m->count * (dbl ? 2u : 1u);
 		bytes = nwords * 4 + ((d->flags & XD_F_FLDMX) ? 4u : 0u);
 		start = m->add ? 0 : -(int32_t)bytes;
+		/* a list running past d31/s63 (UNPREDICTABLE: d+regs > 32) names registers the IR has no slot for;
+		 * found by the fuzzer: such a VLDM lifted into SETS slots >= 64 and failed xi_verify (XI_BAD) */
+		if (d->vd + m->count > (dbl ? 32u : 64u)) {
+			L->st = XI_UNSUPPORTED;
+			return;
+		}
 	}
 	xi_temp nb = XI_NONE;
 	if (m->kind == XD_MEM_MULTI && m->wback)

@@ -23,7 +23,7 @@ extern void HostedSetDebugMask(TInt aIndex, TUint32 aMask);
 extern void HostedBootEpoc(TLinAddr aRomHeader);
 extern void HostedSetKernelConfig(TUint32 aSet);
 extern TInt HostedExecTrapInit(TLinAddr aLo, TLinAddr aHi);
-extern volatile TUint32 HostedExecTraps;
+extern volatile TUint32 HostedExecCalls;
 extern volatile TUint32 HostedExeDataSwitches;
 extern volatile TUint32 HostedExeDataMaps;
 extern TInt HostedTraceExecs;
@@ -138,7 +138,7 @@ static void ProbeFn(TAny*)
 		           ((NThread&)t->iNThread).iInKernel);
 		}
 	threads.Signal();
-	htest_note("%u exec calls trapped from EUSER", HostedExecTraps);
+	htest_note("%u exec calls from EUSER", HostedExecCalls);
 	extern volatile TUint32 HostedSwitches;
 	htest_note("thread switches %u", HostedSwitches);
 	extern volatile TUint64 HostedIdleNs;
@@ -183,7 +183,7 @@ static void ProbeFn(TAny*)
 	HCHECK(sh.iDataSize == 0 || !memcmp((const TAny*)sh.iDataBssLinearBase, (const TAny*)sh.iDataAddress, 16) ||
 	       efile, "efile.exe .data at %08x came from the ROM", sh.iDataBssLinearBase);
 	HCHECK(efile, "efile.exe was created and is alive");
-	HCHECK(HostedExecTraps > 0, "it made exec calls through EUSER (%u)", HostedExecTraps);
+	HCHECK(HostedExecCalls > 0, "it made exec calls through EUSER (%u)", HostedExecCalls);
 	// regressions 2026-11-12: a second EXE's .data at the same run address (KErrInUse, Fserv fault 11);
 	// a loader-created EXE copied its .data from address 0; modules from one source shared inline code
 	HCHECK(estart, "EStart.exe (the second EXE, data at the same address) ran");
@@ -292,7 +292,7 @@ static void ProbeFn(TAny*)
 	// the guest's page rights from the memory model (xg_k_query_page, plan 3.4; P0.6: execute = read for user pages,
 	// nothing from 0xC0000000 up)
 	{
-	HCHECK(xg_k_query_page(0x80000000) == (XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE), "query page: the ROM is code (%x)",
+	HCHECK(xg_k_query_page(0x80000000) == (XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE | XG_PAGE_ROM), "query page: the ROM is code, and ROM (%x)",
 	       xg_k_query_page(0x80000000));
 	HCHECK(xg_k_query_page(0xc8000000) == 0 && xg_k_query_page(0xd0000000) == 0 && xg_k_query_page(0xbffff000) == 0 &&
 	       xg_k_query_page(0x00001000) == 0, "query page: kernel data, kernel image, unmapped pages: no rights");
@@ -553,8 +553,8 @@ static void FaultHook(const TDesC8& aCategory, TInt aReason)
 	TBuf8<32> cat(aCategory.Left(32));
 	HostedBacktrace();		// the fault's caller chain (symbolise against the test binary's image)
 	// start-up now runs well past the media drivers: a kernel fault before the probe is a regression
-	HCHECK(EFalse, "no kernel fault before the probe (fault %d after %u exec calls)", aReason, HostedExecTraps);
-	HCHECK(HostedExecTraps > 3000, "efile.exe made more than 3000 exec calls through EUSER (%u)", HostedExecTraps);
+	HCHECK(EFalse, "no kernel fault before the probe (fault %d after %u exec calls)", aReason, HostedExecCalls);
+	HCHECK(HostedExecCalls > 3000, "efile.exe made more than 3000 exec calls through EUSER (%u)", HostedExecCalls);
 	DObjectCon& procs = *K::Containers[EProcess];
 	TBool efile = EFalse;
 	char n[128];
@@ -568,7 +568,7 @@ static void FaultHook(const TDesC8& aCategory, TInt aReason)
 	const TRomEntry* se = (const TRomEntry*)Epoc::RomHeader().iSecondaryFile;
 	const TRomImageHeader& sh = *(const TRomImageHeader*)se->iAddressLin;
 	HCHECK(!memcmp((const TAny*)(sh.iDataBssLinearBase + 0x100), (const TAny*)(sh.iDataAddress + 0x100), 8) ||
-	       HostedExecTraps > 3000, "efile.exe .data came from the ROM");
+	       HostedExecCalls > 3000, "efile.exe .data came from the ROM");
 	hexit(htest_done());
 	}
 
@@ -800,6 +800,8 @@ static void LocalWindowTest()
 // ---- large DLL data swapped by mapping (bug 2026-11-13: libc's 64 KB .data/.bss copied out and in on every process
 // switch, 13% of the CPU on the 808's home page 2). Checked in the unused bytes after .bss in the last page.
 extern TUint32 HostedWsdMaps;
+extern TBool HostedWsdLive(DWin32CodeSeg* aSeg, DWin32Process* aProcess);
+static void WsdWindowTest(DWin32Process* aLive, DWin32Process* aOther);
 static void WsdMapTest()
 	{
 	DObjectCon& procs = *K::Containers[EProcess];
@@ -814,7 +816,7 @@ static void WsdMapTest()
 			{
 			SProcessDllDataBlock& d = p->iDllData[k];
 			DWin32CodeSeg* s = d.iCodeSeg;
-			if (d.iFd < 0 || ((s->iRealDataSize + s->iRealBssSize) & 0xfff) == 0 || s->iLiveProcess != p)
+			if (d.iFd < 0 || ((s->iRealDataSize + s->iRealBssSize) & 0xfff) == 0 || !HostedWsdLive(s, p))
 				continue;
 			// a second process with the same DLL
 			for (TInt j = 0; j < procs.Count() && !other; ++j)
@@ -867,7 +869,73 @@ static void WsdMapTest()
 		       "DLL data (%d bytes): each process's file at the DLL's address after a switch (%x %x %x %x)", slack,
 		       r1, r2, r3, r4);
 		}
+	WsdWindowTest(live, other);
 	procs.Signal();
+	}
+
+// ---- the WSD window (N9 2026-12-03, "one mmap per DLL on every process switch": 1260 maps/s on a menu scroll, ~9% of
+// the CPU in mmap2): all of a process's large DLL data is switched by one mapping, and IPC to a DLL of a process whose
+// file the window no longer shows goes to its copy, even when the DLL's own last-live process is still that one
+// (the other process does not have the DLL)
+static void WsdWindowTest(DWin32Process* aLive, DWin32Process* aOther)
+	{
+	TInt nl = 0;
+	for (TInt k = 0; k < aLive->iDllData.Count(); ++k)
+		if (aLive->iDllData[k].iFd >= 0)
+			++nl;
+	// a DLL of aLive's in the window that another process with a window file does not have (the stale iLiveProcess
+	// case): that process stands in for aOther when there is one (caller holds the process container)
+	DWin32CodeSeg* only = NULL;
+	DObjectCon& procs = *K::Containers[EProcess];
+	for (TInt i = 0; i < procs.Count() && !only; ++i)
+		{
+		DWin32Process* q = (DWin32Process*)procs[i];
+		TBool has = EFalse;				// a window DLL now (a file stays until the process ends)
+		for (TInt k = 0; k < q->iDllData.Count() && !has; ++k)
+			has = q->iDllData[k].iFd >= 0;
+		if (q == aLive || !has)
+			continue;
+		for (TInt k = 0; k < aLive->iDllData.Count() && !only; ++k)
+			if (aLive->iDllData[k].iFd >= 0 && q->iDllData.FindInUnsignedKeyOrder(aLive->iDllData[k]) < 0)
+				{
+				only = aLive->iDllData[k].iCodeSeg;
+				aOther = q;
+				}
+		}
+	NKern::Lock();
+	TUint32 m0 = HostedWsdMaps;
+	MM::DoProcessSwitch(aOther);
+	TUint32 m1 = HostedWsdMaps;
+	MM::DoProcessSwitch(aOther);					// already in place: nothing to map
+	TUint32 m2 = HostedWsdMaps;
+	TBool otherLive = only ? HostedWsdLive(only, aOther) : EFalse;
+	TBool liveStale = only ? HostedWsdLive(only, aLive) : EFalse;
+	TBool liveSaid = only ? only->iLiveProcess == aLive : EFalse;
+	TInt wrong = 0, right = 0;					// every process's window DLLs: live only for the window's owner
+	for (TInt i = 0; i < procs.Count(); ++i)
+		{
+		DWin32Process* r = (DWin32Process*)procs[i];
+		for (TInt k = 0; k < r->iDllData.Count(); ++k)
+			if (r->iDllData[k].iFd >= 0)
+				{
+				TBool l = HostedWsdLive(r->iDllData[k].iCodeSeg, r);
+				wrong += l != (r == aOther);
+				right += l;
+				}
+		}
+	MM::DoProcessSwitch(aLive);
+	TUint32 m3 = HostedWsdMaps;
+	TBool liveBack = only ? HostedWsdLive(only, aLive) : ETrue;
+	NKern::Unlock();
+	HCHECK(!wrong && right > 0, "WSD window: only the window owner's DLL data is live (%d live, %d wrong)", right, wrong);
+	HCHECK(m1 - m0 == 1 && m2 == m1 && m3 - m2 == 1, "WSD window: one map per switch for %d DLLs in the window "
+	       "(maps %u, %u, %u)", nl, m1 - m0, m2 - m1, m3 - m2);
+	if (only)
+		HCHECK(!otherLive && !liveStale && liveSaid && liveBack, "WSD window: a DLL of one process only is not live "
+		       "while another's file is in the window (%d, its iLiveProcess still the owner: %d), live again after "
+		       "the switch back (%d)", liveStale, liveSaid, liveBack);
+	else
+		htest_note("WSD window: no process lacks a window DLL of the live one (staleness check skipped)");
 	}
 
 // ---- physical commits (bug 2026-11-12: Kern::ChunkCommitPhysical failed, KErrNotSupported; the 808's audio

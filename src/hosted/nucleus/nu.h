@@ -16,7 +16,7 @@
 #define NU_LOW_TOP       0x100000000ull	/* the Symbian machine: [reserve_lo, 4 GB) */
 
 /* errors returned by host calls (negative, Linux errno values where one fits) */
-enum { NU_EINVAL = -22, NU_ENOMEM = -12, NU_EEXIST = -17, NU_EFAULT = -14 };
+enum { NU_EINVAL = -22, NU_ENOMEM = -12, NU_EEXIST = -17, NU_EFAULT = -14, NU_EIO = -5, NU_ENOSYS = -38 };
 
 struct nu_table {
 	uint32_t magic, version, size, page_size;
@@ -85,6 +85,9 @@ struct nu_xlat_stats {
 	uint64_t flush_max_ticks, unit_open_max_ticks, unit_load_max_ticks;
 	uint64_t unit_cut_tails;	/* units cut back to their last good record (rt/xr.h) */
 	uint64_t region_leaves;		/* threads asked to leave a retired region (rt/xr.h) */
+	uint64_t protect_failures;	/* host protection changes that failed (rt/xr.h) */
+	uint64_t flush_max_blocks_ticks, flush_max_pages_ticks, flush_max_pick_ticks;	/* the longest flush's parts (rt/xr.h) */
+	uint64_t flush_max_protect_calls, flush_max_protect_pages;
 };	/* NUCLEUS_TRACE in the environment: the nucleus prints what it does */
 
 #ifdef __cplusplus

@@ -52,8 +52,11 @@ enum { BF_DEAD = 1, BF_SELFCHECK = 2, BF_ONESHOT = 4, BF_LOADED = 8,
 			   metadata is rebuilt from the bytes it was made from, whatever memory holds by then) */
        BF_HASHW = 32,	/* XR_OPT_LAZY without XR_OPT_LAZYLINKS: the guest-byte hash is a word right after the header (`in`
 			   heads the refs list) */
-       BF_CALLEE = 64	/* speed round 3, XR_OPT_CTRACE: the block inlined a callee; its range and page link follow the
+       BF_CALLEE = 64,	/* speed round 3, XR_OPT_CTRACE: the block inlined a callee; its range and page link follow the
 			   header (xr_callee) */
+       BF_META = 128	/* XR_OPT_LAZY: the block keeps its fault table (code that is not the immutable ROM: its bytes may be
+			   replaced while a thread still runs it, and a rebuild from memory would then be impossible; review
+			   2026-12-02, README "Exact faults after invalidation") */
 };
 #define CALLEE_MAX 256u		/* XR_OPT_CTRACE: bytes of an inlined callee (one guest page; fault offsets fit 8 bits) */
 #define FK_CALLEE 0x80u		/* xr_fault8.kind: the entry's guest pc is the callee's start + pc_off, its state the callee's */
@@ -63,6 +66,7 @@ enum { BF_DEAD = 1, BF_SELFCHECK = 2, BF_ONESHOT = 4, BF_LOADED = 8,
 #define MAX_PEND 4096u
 #define PEND_SET_BITS 13u	/* the set: 2 x MAX_PEND slots, open addressing */
 #define XU_EOPTS_LAZY 0x80000000u	/* in the unit's emitter-options word: records without fault tables (XR_OPT_LAZY) */
+#define XU_EOPTS_ROMLAZY 0x40000000u	/* with XU_EOPTS_LAZY: only ROM records go without; others carry theirs (BF_META) */
 enum { RG_UNMAPPED = 0, RG_FREE, RG_ACTIVE, RG_RETIRED };
 
 struct xr_block;
@@ -239,6 +243,8 @@ struct xr_machine {
 	volatile uint64_t epoch;	/* the global epoch (bumped at every retire) */
 	volatile uint64_t rgen;		/* retires so far (a link site is used only if none happened since it was made) */
 	uint8_t *pstate, *pflips;
+	uint64_t *ptouch;		/* a bit per page whose state or flip count may not be plain/0 (reset_maps visits only
+				   those: it scanned all 1M page states per flush, review 2026-12-02) */
 	uint32_t *buckets, *pbuckets;	/* block ids (bid) */
 	uint32_t hbits;
 	xr_thread *threads;
@@ -256,6 +262,8 @@ struct xr_machine {
 	uint8_t *scratch;		/* EMIT_WINDOW bytes: a block emitted again to rebuild its fault table (never run) */
 	xr_block *pend[MAX_PEND];	/* dropped blocks whose incoming links are still to be undone (flush_unlinks) */
 	uint32_t npend;
+	uint64_t fl_blocks, fl_pages, fl_pick;	/* this flush's parts (make_room; the longest is kept in st) */
+	uint32_t fl_calls, fl_npages;
 	const uint8_t *pend_set[1u << PEND_SET_BITS];	/* their code addresses (flush_unlinks: a site's target in O(1)) */
 	uint8_t snap[SNAP];
 	/* XR_OPT_CTRACE (speed round 3): the lifter's fetch of a callee (fetch_callee) */
@@ -329,6 +337,8 @@ static uint32_t ghash(const uint8_t *p, uint32_t n)
 	return h;
 }
 
+static uint64_t ticks(xr_machine *m);
+
 static void lock(xr_machine *m)
 {
 	m->h->lock(m->h->user);
@@ -364,9 +374,22 @@ static int page_writable(xr_machine *m, uint32_t p)
 	return 0;
 }
 
-static void restore_page(xr_machine *m, uint32_t p)
+/* give page p back the protection the guest has: 0 = done (review 2026-12-02: a failure was ignored, and the fault path
+ * then claimed a retry that would fault again) */
+static int restore_page(xr_machine *m, uint32_t p)
 {
-	m->h->protect(m->h->user, page_addr(m, p), page_size(m), 1);
+	if (m->h->protect(m->h->user, page_addr(m, p), page_size(m), 1) == 0)
+		return 0;
+	m->st.protect_failures++;
+	return -1;
+}
+
+/* pages p and q (and r) are the immutable ROM (XG_PAGE_ROM): XR_OPT_LAZY rebuilds such a block's fault table from memory */
+static int rom_pages(xr_machine *m, uint32_t p, uint32_t q, uint32_t r)
+{
+	return (m->h->guest_page(m->h->user, page_addr(m, p)) & XG_PAGE_ROM) &&
+	       (q == p || (m->h->guest_page(m->h->user, page_addr(m, q)) & XG_PAGE_ROM)) &&
+	       (r == p || r == q || (m->h->guest_page(m->h->user, page_addr(m, r)) & XG_PAGE_ROM));
 }
 
 static xr_region *act(xr_machine *m)
@@ -720,10 +743,10 @@ static void drop_page(xr_machine *m, uint32_t p)
 }
 
 /* a write fault on watched page p that the guest may write: drop, give the protection back, count a flip */
-static void release_page(xr_machine *m, uint32_t p)
+static int release_page(xr_machine *m, uint32_t p)
 {
 	drop_page(m, p);
-	restore_page(m, p);
+	int r = restore_page(m, p);
 	m->pstate[p] = XR_PG_PLAIN;
 	if (m->pflips[p] < 255u)
 		m->pflips[p]++;
@@ -731,42 +754,85 @@ static void release_page(xr_machine *m, uint32_t p)
 		m->pstate[p] = XR_PG_VOLATILE;
 		m->st.volatile_pages++;
 	}
+	return r;
 }
 
-/* every bucket empty, every page back to plain (the blocks themselves are the caller's business) */
-static void reset_maps(xr_machine *m)
+/* reset_maps: watched pages [p, p + n) back to plain with the guest's protection */
+static void restore_run(xr_machine *m, uint32_t p, uint32_t n)
 {
+	if (!n)
+		return;
+	m->fl_calls++;
+	m->fl_npages += n;
+	if (m->h->protect(m->h->user, page_addr(m, p), n << m->shift, 1) != 0) {
+		for (uint32_t q = p; q < p + n; q++)
+			if (restore_page(m, q) != 0)
+				m->ptouch[q >> 6] |= 1ull << (q & 63u);	/* stays watched */
+			else {
+				m->pstate[q] = XR_PG_PLAIN;
+				m->pflips[q] = 0;
+			}
+		return;
+	}
+	for (uint32_t q = p; q < p + n; q++) {
+		m->pstate[q] = XR_PG_PLAIN;
+		m->pflips[q] = 0;
+	}
+}
+
+/* every bucket empty, every page back to plain (the blocks themselves are the caller's business).
+ * dead: every hashed block is already marked dead (retire_active marked its region's list, which holds every block
+ * the hash can reach), so the chains are not walked: walking them visited every block again in hash order, scattered
+ * over the whole code cache (2026-12-02: the Pixel's 168 ms flush with ~300k blocks) */
+static void reset_maps(xr_machine *m, int dead)
+{
+	uint64_t t0 = ticks(m);
 	for (uint32_t i = 0; i < (1u << m->hbits); i++) {
-		for (xr_block *b = bptr(m, m->buckets[i]); b; b = bptr(m, b->hnext))
-			ST_REL(&b->flags, (uint8_t)(b->flags | BF_DEAD));
+		if (!dead)
+			for (xr_block *b = bptr(m, m->buckets[i]); b; b = bptr(m, b->hnext))
+				ST_REL(&b->flags, (uint8_t)(b->flags | BF_DEAD));
 		ST_REL(&m->buckets[i], 0u);
 		m->pbuckets[i] = 0;
 	}
 	/* every page back to plain; watched runs get the guest's protection back in one call each
-	 * [inferred: a flush also ends volatility, plan 5.7 point 5 "goes back to normal when it stops being written"] */
-	for (uint32_t p = 0; p < m->npages;) {
-		if (m->pstate[p] != XR_PG_WATCHED) {
+	 * [inferred: a flush also ends volatility, plan 5.7 point 5 "goes back to normal when it stops being written"].
+	 * Only touched pages (ptouch: what watch() ever moved out of plain since the last reset): this loop read all 1M page
+	 * states per flush before (review 2026-12-02). A run whose protection cannot be given back is retried page by page;
+	 * a page that still fails stays watched (and touched): its next write fault releases it again */
+	uint64_t t1 = ticks(m);
+	m->fl_blocks += t1 - t0;
+	uint32_t run = 0, nrun = 0;
+	for (uint32_t w = 0; w < m->npages / 64u; w++) {
+		uint64_t bits = m->ptouch[w];
+		if (!bits)
+			continue;
+		m->ptouch[w] = 0;
+		while (bits) {
+			uint32_t p = w * 64u + (uint32_t)__builtin_ctzll(bits);
+			bits &= bits - 1u;
+			if (m->pstate[p] == XR_PG_WATCHED) {
+				if (nrun && run + nrun == p) {
+					nrun++;
+					continue;
+				}
+				restore_run(m, run, nrun);
+				run = p;
+				nrun = 1;
+				continue;
+			}
 			m->pstate[p] = XR_PG_PLAIN;
 			m->pflips[p] = 0;
-			p++;
-			continue;
 		}
-		uint32_t q = p;
-		while (q < m->npages && m->pstate[q] == XR_PG_WATCHED) {
-			m->pstate[q] = XR_PG_PLAIN;
-			m->pflips[q] = 0;
-			q++;
-		}
-		m->h->protect(m->h->user, page_addr(m, p), (q - p) << m->shift, 1);
-		p = q;
 	}
+	restore_run(m, run, nrun);
+	m->fl_pages += ticks(m) - t1;
 	m->st.live_blocks = 0;
 }
 
 /* the plain configuration's flush: everything dropped, the one region restarts at 0 (pinned blocks stepped over) */
 static void flush_all(xr_machine *m)
 {
-	reset_maps(m);
+	reset_maps(m, 0);
 	xr_region *r = &m->rg[0];
 	r->cursor = r->start;
 	r->first = r->last = 0;
@@ -840,11 +906,13 @@ static void retire_active(xr_machine *m)
 	xr_region *r = act(m);
 	if (!r)
 		return;
+	uint64_t t0 = ticks(m);
 	for (xr_block *b = r->first; b; b = rptr(r->base, b->anext))
 		if (!(b->flags & BF_DEAD))
 			ST_REL(&b->flags, (uint8_t)(b->flags | BF_DEAD));
+	m->fl_blocks += ticks(m) - t0;
 	m->npend = 0;	/* pending drops of the region's blocks: nothing to unlink, the region is dead */
-	reset_maps(m);
+	reset_maps(m, 1);	/* the loop above marked every hashed block */
 	if (m->opts & XR_OPT_IC) {
 		uint64_t *jt = (uint64_t *)(void *)r->base;
 		for (uint32_t k = 0; k < (1u << XR_JTAB_BITS); k++)
@@ -1011,8 +1079,18 @@ static void watch(xr_machine *m, uint32_t p)
 {
 	if (m->pstate[p] != XR_PG_PLAIN)
 		return;
+	m->ptouch[p >> 6] |= 1ull << (p & 63u);	/* every way out of plain starts here */
 	if (page_writable(m, p)) {
-		m->h->protect(m->h->user, page_addr(m, p), page_size(m), 0);
+		if (m->h->protect(m->h->user, page_addr(m, p), page_size(m), 0) != 0) {
+			/* review 2026-12-02: the page could not be made read-only, so a write would not fault. It was marked
+			 * watched anyway and stale code could run. Now it is volatile: never watched, its blocks check their
+			 * bytes on every entry. Whatever view the failed call changed gets write access back (best effort) */
+			m->st.protect_failures++;
+			m->h->protect(m->h->user, page_addr(m, p), page_size(m), 1);
+			m->pstate[p] = XR_PG_VOLATILE;
+			m->st.volatile_pages++;
+			return;
+		}
 		m->pstate[p] = XR_PG_WATCHED;
 	} else {
 		m->pstate[p] = XR_PG_CODE_RO;
@@ -1140,10 +1218,22 @@ static void max_of(uint64_t *mx, uint64_t t0, xr_machine *m)
 static int make_room(xr_machine *m, xr_thread *self)
 {
 	uint64_t t0 = ticks(m);
+	m->fl_blocks = m->fl_pages = m->fl_pick = 0;
+	m->fl_calls = m->fl_npages = 0;
 	m->st.cache_full++;
 	retire_active(m);
+	uint64_t t1 = ticks(m);
 	int r = region_pick(m, self);
-	max_of(&m->st.flush_max_ticks, t0, m);
+	uint64_t t2 = ticks(m);
+	m->fl_pick = t2 - t1;
+	if (m->h->counter && t2 - t0 > m->st.flush_max_ticks) {	/* the longest flush, and where its time went */
+		m->st.flush_max_ticks = t2 - t0;
+		m->st.flush_max_blocks_ticks = m->fl_blocks;
+		m->st.flush_max_pages_ticks = m->fl_pages;
+		m->st.flush_max_pick_ticks = m->fl_pick;
+		m->st.flush_max_protect_calls = m->fl_calls;
+		m->st.flush_max_protect_pages = m->fl_npages;
+	}
 	return r;
 }
 
@@ -1330,7 +1420,9 @@ relift:
 				if (!same_bytes(m->snap, pc, bend - pc))	/* the literals changed meanwhile: again */
 					goto again;
 			}
-			uint32_t nf = lazy(m) ? 0u : out.nfaults;	/* XR_OPT_LAZY: no fault table in the region */
+			/* XR_OPT_LAZY: no fault table for a block with its bytes copied or from the ROM; any other keeps one */
+			int keep = lazy(m) && !cflag && !rom_pages(m, p0, p1, cp);
+			uint32_t nf = lazy(m) && !keep ? 0u : out.nfaults;
 			/* metadata the region cannot hold is the block's fault, as a refusal (a smaller block fits) */
 			if (es == XB_OK &&
 			    (!meta_fits(pc, (int)thumb, out.code_used, m->faults, out.nfaults, m->sites, out.nsites, ckey, clen) ||
@@ -1380,6 +1472,8 @@ relift:
 				m->st.ctrace_blocks++;
 			m->st.csel_insns += out.ncsel;
 			b->eopts = (uint16_t)out.opts;
+			if (keep)
+				b->flags |= BF_META;
 			m->be->flush_icache(bcode(b), b->code_size);
 			if (oneshot) {
 				b->flags |= BF_DEAD | BF_ONESHOT;
@@ -1431,7 +1525,7 @@ static void unit_stats(xr_machine *m)
 /* the emitter options (and XU_EOPTS_LAZY) a unit's records carry */
 static uint32_t unit_eopts(const xr_machine *m, int reloc)
 {
-	uint32_t e = m->eopts | (lazy(m) ? XU_EOPTS_LAZY : 0u);
+	uint32_t e = m->eopts | (lazy(m) ? XU_EOPTS_LAZY | XU_EOPTS_ROMLAZY : 0u);
 	return reloc ? XU_RELOC_EOPTS(e) : e;
 }
 
@@ -1464,12 +1558,17 @@ static xr_block *place(xr_machine *m, const xu_record *r, xr_thread *self, const
 	if (!act(m) && !region_pick(m, self))
 		return 0;
 	uint32_t p0 = page_of(m, pc), p1 = page_of(m, gend - 1u);
+	uint32_t cp = clen ? page_of(m, cpc) : p0;
+	/* XR_OPT_LAZY: the record's fault table unless the code is the ROM (a record of a lazy run carries one then:
+	 * XU_EOPTS_ROMLAZY). Was: never, so a block loaded onto pages the guest may write had neither table nor copy */
+	int keep = lazy(m) && !rom_pages(m, p0, p1, cp);
+	uint32_t nf = lazy(m) && !keep ? 0u : r->nfaults;
 	xr_region *rg;
 	uint64_t c, hdr, total;
 	for (int flushed = 0;;) {
 		rg = act(m);
 		uint64_t lim = extent(m, &c);
-		total = block_total(c, r->code_size, hashw(m), lazy(m) ? 0u : r->nfaults, 0, r->nsites, !norefs(m), clen != 0,
+		total = block_total(c, r->code_size, hashw(m), nf, 0, r->nsites, !norefs(m), clen != 0,
 		                    &hdr);
 		if (total <= lim - c)
 			break;
@@ -1488,7 +1587,6 @@ static xr_block *place(xr_machine *m, const xu_record *r, xr_thread *self, const
 			flush_all(m);
 		}
 	}
-	uint32_t cp = clen ? page_of(m, cpc) : p0;
 	watch(m, p0);
 	if (p1 != p0)
 		watch(m, p1);
@@ -1502,7 +1600,6 @@ static xr_block *place(xr_machine *m, const xu_record *r, xr_thread *self, const
 	 * emitter's tables, free under the lock) */
 	const xb_fault_entry *faults = r->faults;
 	const xb_exit_site *sites = r->sites;
-	uint32_t nf = lazy(m) ? 0u : r->nfaults;
 	if (delta) {
 		if (nf > MAX_FAULTS || r->nsites > MAX_SITES)
 			return 0;
@@ -1542,7 +1639,7 @@ static xr_block *place(xr_machine *m, const xu_record *r, xr_thread *self, const
 		return 0;	/* a record no lazy run of ours wrote */
 	xr_block *b = commit(m, rg, c, hdr, total, key, gend, r->code_size, faults, nf, sites, r->nsites, 0, 0, 0, &bm);
 	b->eopts = (uint16_t)r->eopts;	/* XB_OPT_RELOC for a relocatable unit's block (lazy metadata emits it so) */
-	b->flags |= BF_LOADED;
+	b->flags |= BF_LOADED | (keep ? BF_META : 0u);
 	m->be->flush_icache(bcode(b), b->code_size);
 	insert(m, b);
 	jtab_fill(m, b);
@@ -1613,7 +1710,7 @@ static tres fill(xr_machine *m, uint32_t key, xr_thread *self)
 	const xr_callee *ce = b ? bcallee(b) : 0;
 	if (u >= 0 && b && !(b->flags & (BF_ONESHOT | BF_SELFCHECK | BF_DEAD)) && pc - id.base < id.size &&
 	    b->gend - id.base <= id.size && m->pstate[bpage(m, b, 0)] == XR_PG_CODE_RO &&
-	    m->pstate[bpage(m, b, 1)] == XR_PG_CODE_RO && (b->eopts | (ue & XU_EOPTS_LAZY)) == ue &&
+	    m->pstate[bpage(m, b, 1)] == XR_PG_CODE_RO && (b->eopts | (ue & (XU_EOPTS_LAZY | XU_EOPTS_ROMLAZY))) == ue &&
 	    (!ce || ((ce->key & ~1u) - id.base < id.size && ce->len <= id.base + id.size - (ce->key & ~1u) &&
 	             m->pstate[bpage(m, b, 2)] == XR_PG_CODE_RO))) {
 		/* the emitter's own tables (m->faults, m->sites, m->relocs) still hold this translation's entries, insn and
@@ -1694,7 +1791,7 @@ static int persist_on(const xr_config *c)
 static xu_params unit_params(const xr_config *c)
 {
 	/* the unit tag holds the emitter options and whether records carry fault tables (XR_OPT_LAZY: none) */
-	uint32_t ue = eopts_of(opts_of(c), c) | ((opts_of(c) & XR_OPT_LAZY) ? XU_EOPTS_LAZY : 0u);
+	uint32_t ue = eopts_of(opts_of(c), c) | ((opts_of(c) & XR_OPT_LAZY) ? XU_EOPTS_LAZY | XU_EOPTS_ROMLAZY : 0u);
 	xu_params p = { c->host, c->backend, c->unit_build_id, ue, c->unit_index_bits,
 	                c->unit_max_files, c->unit_buffer_bytes, c->unit_open_max };
 	return p;
@@ -1726,6 +1823,7 @@ static uint64_t layout(const xr_config *c, uint64_t *off)
 	off[10] = o; o = align_up(o + unit_bytes(c), 16);			/* P4: the units */
 	off[11] = o; o = align_up(o + ((opts_of(c) & XR_OPT_LAZY) ? EMIT_WINDOW : 0u), 16);	/* lazy metadata */
 	off[12] = o; o = align_up(o + sizeof(xb_reloc) * MAX_RELOCS, 16);	/* P4b: relocations */
+	off[13] = o; o = align_up(o + npages / 8u, 16);			/* touched pages (bitmap) */
 	return o;
 }
 
@@ -1773,7 +1871,7 @@ static int config_ok(const xr_config *c)
 
 uint64_t xr_machine_size(const xr_config *c)
 {
-	uint64_t off[13];
+	uint64_t off[14];
 	return config_ok(c) ? layout(c, off) : 0;
 }
 
@@ -1781,7 +1879,7 @@ xr_status xr_machine_init(void *mem, uint64_t size, const xr_config *c, xr_machi
 {
 	if (!config_ok(c) || !out || ((uintptr_t)mem & 15u))
 		return XR_BAD_CONFIG;
-	uint64_t off[13];
+	uint64_t off[14];
 	if (!mem || size < layout(c, off))
 		return XR_NO_MEMORY;
 	uint8_t *base = mem;
@@ -1810,11 +1908,13 @@ xr_status xr_machine_init(void *mem, uint64_t size, const xr_config *c, xr_machi
 	m->faults = (xb_fault_entry *)(void *)(base + off[7]);
 	m->sites = (xb_exit_site *)(void *)(base + off[8]);
 	m->relocs = (xb_reloc *)(void *)(base + off[12]);
+	m->ptouch = (uint64_t *)(void *)(base + off[13]);
 	m->scratch = (m->opts & XR_OPT_LAZY) ? base + off[11] : 0;
 	for (uint32_t i = 0; i < m->maxreg; i++)
 		m->rg[i].gidx = (uint32_t *)(void *)(base + off[9] + 4ull * m->ngran * i);
 	zero(m->pstate, m->npages);
 	zero(m->pflips, m->npages);
+	zero(m->ptouch, m->npages / 8u);
 	zero(m->buckets, 8ull << m->hbits);
 	zero(m->pbuckets, 8ull << m->hbits);
 	zero(base + off[9], 4ull * m->ngran * m->maxreg);
@@ -2271,16 +2371,14 @@ xr_exit xr_run(xr_machine *m, xr_thread *t)
 /* a write fault on page p (under the lock): 1 = retry */
 static int write_fault_page(xr_machine *m, uint32_t p, int stale_ok)
 {
-	if (m->pstate[p] == XR_PG_WATCHED && page_writable(m, p)) {
-		release_page(m, p);
-		return 1;
-	}
+	/* a retry only when write access is back: else the write would fault again forever (the guest gets the fault) */
+	if (m->pstate[p] == XR_PG_WATCHED && page_writable(m, p))
+		return release_page(m, p) == 0;
 	/* another thread released the page between this write's fault and our lock: give the protection back again
 	 * (idempotent) and retry; a page we never released is not ours */
 	if (stale_ok && m->pstate[p] != XR_PG_WATCHED && m->pflips[p] && page_writable(m, p)) {
-		restore_page(m, p);
 		m->st.stale_write_faults++;
-		return 1;
+		return restore_page(m, p) == 0;
 	}
 	return 0;
 }
@@ -2312,8 +2410,9 @@ void xr_invalidate(xr_machine *m, uint32_t addr, uint32_t len)
 		for (xr_block *b; (b = page_block(m, p, addr, hi)) != 0;)
 			drop(m, b);
 		if (!page_block(m, p, 0, 1ull << 32)) {
-			if (m->pstate[p] == XR_PG_WATCHED)
-				restore_page(m, p);
+			/* a page whose write access cannot be given back stays watched (no blocks): its write fault releases it */
+			if (m->pstate[p] == XR_PG_WATCHED && restore_page(m, p) != 0)
+				continue;
 			if (m->pstate[p] != XR_PG_VOLATILE)
 				m->pstate[p] = XR_PG_PLAIN;
 		}
@@ -2439,14 +2538,15 @@ xr_sigaction xr_signal(xr_machine *m, xr_thread *t, const xr_siginfo *si, xb_hos
 	xb_fault_entry fbuf;
 	int miss = 0;		/* XR_OPT_LAZY: no exact entry (fbuf is the block's first instruction) */
 	uint64_t code = b ? (uint64_t)(uintptr_t)bcode(b) : 0;
-	if (b && hc->pc >= code && hc->pc - code < b->code_size && lazy(m)) {
+	if (b && hc->pc >= code && hc->pc - code < b->code_size && lazy(m) && !(b->flags & BF_META)) {
 		uint32_t off = (uint32_t)(hc->pc - code);
 		if (meta_fault(m, b, off, &fbuf)) {
 			fe = &fbuf;
 		} else {
-			/* [doubt] no exact entry: the block's guest bytes changed after it was dropped (an invalidation while a
-			 * thread still ran it). Reported at its first instruction with the registers as they are: the thread
-			 * runs code that is gone, as a prefetch abort would end it on the ARM1176 */
+			/* no exact entry: the block's guest bytes changed or went away after it was dropped. Since the review of
+			 * 2026-12-02 only a ROM block rebuilds from memory (any other keeps its table or a copy), and the ROM never
+			 * changes: [inferred] unreachable on the phone. Reported at its first instruction with the registers as
+			 * they are (not a state the guest could have had: counted, meta_misses) */
 			m->st.meta_misses++;
 			xb_fault_entry z = { off, b->key & ~1u, 0, 31u, XI_MEM_U32, (uint8_t)(b->key & 1u), XB_REC_ABORT, 0 };
 			fbuf = z;

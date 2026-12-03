@@ -136,10 +136,56 @@ static int nu_inside(const struct nu_lowmem *m, uint64_t a, uint64_t len)
 #define NU_USER_TOP 0xC0000000ull
 static int nu_user(const struct nu_lowmem *m, uint64_t a, uint64_t len) { return m->mirror && a + len <= NU_USER_TOP; }
 
-/* zero [a, a+len) of the user memfd (a hole: both views read zeros, the memory goes back) */
-static void nu_punch(struct nu_lowmem *m, uint64_t a, uint64_t len)
+/* zero [a, a+len) of the user memfd (a hole: both views read zeros, the memory goes back); 0 or -errno */
+static int64_t nu_punch(struct nu_lowmem *m, uint64_t a, uint64_t len)
 {
-	nu_sys(NU_SYS_fallocate, m->ufd, 3 /* FALLOC_FL_PUNCH_HOLE | KEEP_SIZE */, a, len, 0, 0);
+	return nu_sys(NU_SYS_fallocate, m->ufd, 3 /* FALLOC_FL_PUNCH_HOLE | KEEP_SIZE */, a, len, 0, 0);
+}
+
+/* [a, a+len) of one view: PROT_NONE, nothing behind it (what an unmapped range is); 0 or -errno */
+static int64_t nu_none(uint64_t a, uint64_t len)
+{
+	int64_t r = nu_sys(NU_SYS_mmap, a, len, NU_PROT_NONE, NU_MAP_PRIVATE | NU_MAP_ANONYMOUS | NU_MAP_NORESERVE | NU_MAP_FIXED,
+	                   -1, 0);
+	return r == (int64_t)a ? 0 : r < 0 ? r : NU_EINVAL;
+}
+
+/* review 2026-12-02: the two views must agree. A map whose mirror failed returned the low view's success (the kernel saw
+ * the new mapping, translated code the old one). Now a failure after the low view changed puts both views back to
+ * PROT_NONE and returns the error (a fixed mapping replaced what was there: that is gone either way); if even that fails
+ * the views cannot be made to agree and the nucleus stops */
+static int64_t nu_both_none(struct nu_lowmem *m, uint64_t addr, uint64_t len, int64_t err)
+{
+	if (nu_none(addr, len) || nu_none(m->mirror + addr, len))
+		nu_die("map: the guest view and the kernel's disagree and cannot be reset", addr);
+	return err;
+}
+
+/* the file's bytes [off, off + len) into the user memfd at addr (a short read past the end leaves the hole's zeros); 0 or
+ * -errno (review 2026-12-02: a read error was taken for the end of the file, and pwrite64's result was ignored) */
+static int64_t nu_fill(struct nu_lowmem *m, uint64_t addr, uint64_t len, int64_t fd, uint64_t off)
+{
+	static uint8_t buf[65536];
+	for (uint64_t done = 0; done < len; ) {
+		uint64_t want = len - done < sizeof buf ? len - done : sizeof buf;
+		int64_t got = nu_sys(NU_SYS_pread64, fd, buf, want, off + done, 0, 0);
+		if (got == -4 /* EINTR */)
+			continue;
+		if (got < 0)
+			return got;
+		if (got == 0)
+			break;			/* past the end of the file: zeros (the hole) */
+		for (int64_t put = 0; put < got; ) {
+			int64_t w = nu_sys(NU_SYS_pwrite64, m->ufd, buf + put, got - put, addr + done + put, 0, 0);
+			if (w == -4)
+				continue;
+			if (w <= 0)
+				return w < 0 ? w : NU_EIO;
+			put += w;
+		}
+		done += (uint64_t)got;
+	}
+	return 0;
 }
 
 /* a user-range mapping in both views; called with the lock held. Returns the low view's address or -errno */
@@ -149,28 +195,26 @@ static int64_t nu_map_user(struct nu_lowmem *m, uint64_t addr, uint64_t len, uin
 	if (fd >= 0 && (flags & NU_MAP_SHARED)) {
 		/* a shared file (a process's local memory, an EXE's data, board RAM): the same file twice */
 		int64_t r = nu_sys(NU_SYS_mmap, addr, len, prot, flags | NU_MAP_FIXED, fd, off);
-		if (r == (int64_t)addr)
-			nu_sys(NU_SYS_mmap, m->mirror + addr, len, prot, NU_MAP_SHARED | NU_MAP_FIXED, fd, off);
-		return r;
+		if (r != (int64_t)addr)
+			return r;
+		int64_t r2 = nu_sys(NU_SYS_mmap, m->mirror + addr, len, prot, NU_MAP_SHARED | NU_MAP_FIXED, fd, off);
+		return r2 == (int64_t)(m->mirror + addr) ? r : nu_both_none(m, addr, len, r2 < 0 ? r2 : NU_EINVAL);
 	}
 	/* anonymous memory, or a private file mapping (the ROM: the kernel patches it after mapping, so a private mirror
-	 * would not see the patches): the user memfd at offset = address, filled from the file */
-	nu_punch(m, addr, len);
-	if (fd >= 0) {
-		static uint8_t buf[65536];
-		for (uint64_t done = 0; done < len; ) {
-			uint64_t want = len - done < sizeof buf ? len - done : sizeof buf;
-			int64_t got = nu_sys(NU_SYS_pread64, fd, buf, want, off + done, 0, 0);
-			if (got <= 0)
-				break;			/* past the end of the file: zeros (the hole) */
-			nu_sys(NU_SYS_pwrite64, m->ufd, buf, got, addr + done, 0, 0);
-			done += (uint64_t)got;
-		}
+	 * would not see the patches): the user memfd at offset = address, filled from the file. A hole that cannot be made
+	 * would show the bytes of whatever was here before: an error */
+	int64_t e = nu_punch(m, addr, len);
+	if (e == 0 && fd >= 0)
+		e = nu_fill(m, addr, len, fd, off);
+	if (e) {
+		nu_punch(m, addr, len);
+		return e;
 	}
 	int64_t r = nu_sys(NU_SYS_mmap, addr, len, prot, NU_MAP_SHARED | NU_MAP_FIXED, m->ufd, addr);
-	if (r == (int64_t)addr)
-		nu_sys(NU_SYS_mmap, m->mirror + addr, len, prot, NU_MAP_SHARED | NU_MAP_FIXED, m->ufd, addr);
-	return r;
+	if (r != (int64_t)addr)
+		return r;
+	int64_t r2 = nu_sys(NU_SYS_mmap, m->mirror + addr, len, prot, NU_MAP_SHARED | NU_MAP_FIXED, m->ufd, addr);
+	return r2 == (int64_t)(m->mirror + addr) ? r : nu_both_none(m, addr, len, r2 < 0 ? r2 : NU_EINVAL);
 }
 
 /* host call: map. addr 0 = anywhere; MAP_FIXED replaces; MAP_FIXED_NOREPLACE fails with EEXIST on a page in use */
@@ -214,9 +258,10 @@ static int64_t nu_unmap(uint64_t ctx, uint64_t addr, uint64_t len)
 	if (r == (int64_t)addr) {
 		nu_mark(m, (uint32_t)(addr / NU_PAGE), (uint32_t)(len / NU_PAGE), 0);
 		if (nu_user(m, addr, len)) {
-			nu_sys(NU_SYS_mmap, m->mirror + addr, len, NU_PROT_NONE,
-			       NU_MAP_PRIVATE | NU_MAP_ANONYMOUS | NU_MAP_NORESERVE | NU_MAP_FIXED, -1, 0);
-			nu_punch(m, addr, len);
+			/* review 2026-12-02: a mirror left mapped would let translated code reach memory the kernel freed */
+			if (nu_none(m->mirror + addr, len) && nu_none(m->mirror + addr, len))
+				nu_die("unmap: the guest view keeps memory the kernel unmapped", addr);
+			nu_punch(m, addr, len);		/* a failure keeps the memory, never shows it: the next map punches first */
 		}
 		r = 0;
 	}
@@ -238,11 +283,16 @@ int64_t nu_protect(uint64_t ctx, uint64_t addr, uint64_t len, uint64_t prot)
 static int64_t nu_discard(uint64_t ctx, uint64_t addr, uint64_t len)
 {
 	struct nu_lowmem *m = (struct nu_lowmem *)ctx;
-	if (nu_user(m, addr, len)) {
-		nu_punch(m, addr, len);
-		return 0;
-	}
-	return nu_sys(NU_SYS_madvise, addr, len, 4 /* MADV_DONTNEED */, 0, 0, 0);
+	if (nu_user(m, addr, len))
+		return nu_punch(m, addr, len);	/* both views read zeros, or the error (review 2026-12-02: it was ignored) */
+	int64_t r = nu_sys(NU_SYS_madvise, addr, len, 4 /* MADV_DONTNEED */, 0, 0, 0);
+	/* a Linux without CONFIG_ADVISE_SYSCALLS (the test VM's: madvise is -ENOSYS) never zeroed a kernel-side discard (the
+	 * error was ignored until 2026-12-02, then it stopped the kernel at the first decommit). Fresh anonymous pages over
+	 * the range give the same zeros for the private anonymous memory a discard is for; PROT_NONE, as the caller sets next
+	 * (lxwin32.cpp VirtualFree) */
+	if (r == NU_ENOSYS)
+		r = nu_none(addr, len);
+	return r;
 }
 
 static int64_t nu_query(uint64_t ctx, uint64_t addr)

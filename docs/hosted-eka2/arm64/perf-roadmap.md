@@ -101,6 +101,20 @@ Expected after 1-5: code ~4-6 bytes per guest byte, metadata ~1-3, executed ~2-3
     or a region was retired meanwhile; svc-heavy bench 87.50 -> 52.13 host insns per guest insn, the 808 shape with an
     svc per 26 instructions 18.04 -> 12.46, no dispatcher pass per exec [measured, qemu-aarch64]. Pixel: not measured.
 
+11. **Cleanup thread for flushes and store work (owner's idea 2026-12-02)**: a host thread on another core takes tasks
+    from a ring buffer; the thread that hits the full cache only does what must be synchronous and queues the rest,
+    and blocks only when the ring is full. A flush on the Pixel was 70 ms with the kernel's lock held (every Symbian
+    thread stopped, ~4 frames), of which ~1 ms must stay synchronous: empty the hash and jump table, bump the epoch,
+    give watched pages their protection back (0.2 ms), pick the next region (0.3 ms). The rest (marking ~390k blocks of
+    the retired region dead, 69 ms) can be queued: the epoch rule already keeps a retired region from being reused
+    until every thread has passed a quiescent point, so the cleanup only has to finish before region_pick may reuse
+    it (a "cleaned" flag per region, waited on there). Same channel for the store: opening and indexing unit files
+    ahead of use from the boot set (first use 5.8 ms under the lock), writing buffered records, eviction scans.
+    Care: the dispatcher reads blocks without the lock, so what the cleaner writes must be invisible to readers
+    (only blocks of a region no thread can enter); the fuzzer's schedule mode is the test for it. Alternative for
+    the flush part only: no per-block mark at all, a block's death read from its region's state (rt/README.md
+    "Flush cost").
+
 ## Already done
 
 P3b (lock-free hits, chaining, inline caches), P4 (persistent units: second boot loads 187k blocks, translates 15

@@ -131,6 +131,54 @@ class LightReal(unittest.TestCase):
         self.assertTrue(any('unusable' in l for l in c.lines))
 
 
+class LightIdleClock(unittest.TestCase):
+    """The 808's big-clock screensaver (docs/research/808-idle-screen.md): partial band set (the board's GLCHAN_W_PARTIAL),
+    then LightsOff. Bug 2026-12-01: the light service always wrote backlight 0 + panel off, the Pixel 3a went black."""
+    def run_off(self, env_extra, partial):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, 'max_brightness'), 'w').write('1023\n')
+            open(os.path.join(d, 'brightness'), 'w').write('0\n')
+            chan = os.path.join(d, 'gl.chan')
+            b = bytearray(4096)
+            struct.pack_into('<I', b, hd.W_PARTIAL * 4, partial)
+            open(chan, 'wb').write(b)
+            c = Ctx('real', dict({'HOST_BACKLIGHT': d, 'GLCHAN': chan}, **env_extra))
+            h = light.create(c, None)
+            h.request(1, 1001, p(1, 50, 0))
+            h.request(2, 1004, p(1, 0))
+            word = struct.unpack_from('<I', open(chan, 'rb').read(), hd.W_PANEL * 4)[0]
+            level = open(os.path.join(d, 'brightness')).read()
+            h.close()
+            return level, word, c.lines[-1]
+
+    def test_808_idle_clock_not_blanked_on_oled_host(self):
+        level, word, line = self.run_off({'HOST_PANEL': 'oled'}, 7)
+        self.assertEqual(level, '51\n')                 # 5 % of 1023 (default idle_brightness), not 0
+        self.assertEqual(word, hd.PANEL_OFF)            # the light is off: the GL server picks idle (band only)
+        self.assertIn('panel=idle', line)
+
+    def test_oled_idle_brightness_from_profile(self):
+        self.assertEqual(self.run_off({'HOST_PANEL': 'oled', 'HOST_IDLE_BRIGHTNESS': '10'}, 7)[0], '102\n')
+
+    def test_lcd_host_still_blanks(self):
+        level, word, line = self.run_off({'HOST_PANEL': 'lcd'}, 7)
+        self.assertEqual((level, word), ('0\n', hd.PANEL_OFF))
+        self.assertIn('panel=off', line)
+
+    def test_oled_without_partial_blanks(self):
+        self.assertEqual(self.run_off({'HOST_PANEL': 'oled'}, 0)[0], '0\n')
+
+    def test_no_panel_key_is_lcd(self):
+        self.assertEqual(self.run_off({}, 7)[0], '0\n')
+
+    def test_profile_defaults_and_bad_values(self):
+        self.assertEqual((hd.panel_kind({}), hd.idle_percent({})), ('lcd', 5))
+        self.assertEqual(hd.panel_kind({'HOST_PANEL': 'OLED'}), 'oled')
+        self.assertEqual(hd.panel_kind({'HOST_PANEL': 'plasma'}), 'lcd')
+        for bad in ('0', '101', 'x'):
+            self.assertEqual(hd.idle_percent({'HOST_IDLE_BRIGHTNESS': bad}), 5)
+
+
 class FakeIoctl:
     def __init__(self):
         self.calls = []

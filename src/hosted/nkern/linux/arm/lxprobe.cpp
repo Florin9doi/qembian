@@ -341,8 +341,66 @@ TBool HostedExecGrant(TLinAddr aAddr, hucontext* aUc)
 	return ETrue;
 	}
 
+// ---- a copy that survives a bad address (as Linux's copy_from_user and its exception table): a leaf routine that
+// saves nothing, so a fault inside it (SIGSEGV or SIGBUS with the PC in [LxSafeCopyBegin, LxSafeCopyEnd)) resumes at
+// LxSafeCopyEnd, which returns KErrBadDescriptor to its caller. Replaces process_vm_readv on ourselves (+ getpid) for
+// the GL channel's reads and writes of the requester's memory (hgl.cpp): N9 2026-12-03, 5% of the CPU on a menu scroll
+// in those two calls. Same reach as before: what this process can read or write at that moment.
+extern "C" TInt LxCpuSafeCopy(TAny* aDst, const TAny* aSrc, TUint32 aLen);
+extern "C" char LxSafeCopyBegin[], LxSafeCopyEnd[];
+__asm__(
+	"	.text\n"
+	"	.arm\n"
+	"	.align 2\n"
+	"	.global LxCpuSafeCopy\n"
+	"	.type LxCpuSafeCopy, %function\n"
+	"LxCpuSafeCopy:\n"
+	"	.global LxSafeCopyBegin\n"
+	"LxSafeCopyBegin:\n"
+	"	orr ip, r0, r1\n"
+	"	tst ip, #3\n"
+	"	bne 3f\n"				/* not both word-aligned: bytes */
+	"1:	cmp r2, #8\n"
+	"	blo 2f\n"
+	"	ldmia r1!, {r3, ip}\n"
+	"	stmia r0!, {r3, ip}\n"
+	"	sub r2, r2, #8\n"
+	"	b 1b\n"
+	"2:	cmp r2, #4\n"
+	"	blo 3f\n"
+	"	ldr r3, [r1], #4\n"
+	"	str r3, [r0], #4\n"
+	"	sub r2, r2, #4\n"
+	"3:	cmp r2, #0\n"
+	"	beq 4f\n"
+	"	ldrb r3, [r1], #1\n"
+	"	strb r3, [r0], #1\n"
+	"	sub r2, r2, #1\n"
+	"	b 3b\n"
+	"4:	mov r0, #0\n"
+	"	bx lr\n"
+	"	.global LxSafeCopyEnd\n"
+	"LxSafeCopyEnd:\n"
+	"	mvn r0, #37\n"			/* KErrBadDescriptor (-38) */
+	"	bx lr\n"
+	"	.size LxCpuSafeCopy, . - LxCpuSafeCopy\n");
+TUint32 HostedSafeCopyFaults;			// bad addresses met by LxCpuSafeCopy (tests)
+
+static TBool SafeCopyFault(TInt aSig, hucontext* aUc)
+	{
+	hsigcontext& c = aUc->mc;
+	if ((aSig != SIGSEGV && aSig != SIGBUS) || (c.cpsr & 0x20) ||
+	    c.pc < (TUint32)LxSafeCopyBegin || c.pc >= (TUint32)LxSafeCopyEnd)
+		return EFalse;
+	c.pc = (TUint32)LxSafeCopyEnd;
+	++HostedSafeCopyFaults;
+	return ETrue;
+	}
+
 TBool LxCpuFaultFixup(TInt aSig, hucontext* aUc)
 	{
+	if (SafeCopyFault(aSig, aUc))
+		return ETrue;
 	if (aSig == SIGILL && ProbeHit(aUc))
 		return ETrue;
 	if (aSig == SIGILL && EmulateArm11(aUc))

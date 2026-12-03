@@ -233,3 +233,21 @@ class BootSet(unittest.TestCase):
 
 if __name__ == '__main__':
     sys.exit(unittest.main())
+
+
+@unittest.skipUnless(HAVE, 'needs aarch64-suse-linux-gcc and build/hosted/qemu/build-user64/qemu-aarch64')
+class WriterLock(unittest.TestCase):
+    def test_regression_one_writer_per_store(self):
+        """review 2026-12-02 (finding 6): two processes appended to one store (offsets predicted at open went wrong, a
+        cut truncated a file the other had mapped). The first takes writer.lock; a second gets -EWOULDBLOCK (it runs
+        without the store) until the first is gone; the lock file is no unit (never counted or evicted)"""
+        d = tempfile.mkdtemp(dir=_tmp)
+        first = subprocess.Popen([QEMU64, harness(), 'lock', d, '3'], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(first.stdout.readline().split(), ['lock', '0'])
+        second = subprocess.run([QEMU64, harness(), 'lock', d, '0'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(second.stdout.split(), ['lock', '-11'])
+        first.wait(timeout=60)
+        third = subprocess.run([QEMU64, harness(), 'lock', d, '0'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(third.stdout.split(), ['lock', '0'])
+        self.assertTrue(os.path.exists(os.path.join(d, 'writer.lock')))
+

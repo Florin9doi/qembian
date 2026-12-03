@@ -164,6 +164,17 @@ static inline uint32_t xa_ldst_uxtw(uint32_t kind, uint32_t t, uint32_t n, uint3
 	                                   0xB8000000u, 0xB8400000u, 0xF8000000u, 0xF8400000u, 0xFC000000u, 0xFC400000u };
 	return base[kind] | 0x00204800u | (m & 31u) << 16 | (n & 31u) << 5 | (t & 31u);
 }
+/* exclusives (the guest's swp, ldrex/strex: plan 5.3, a64/README.md "Atomic guest accesses"): size 0 byte, 1 half,
+ * 2 word, 3 doubleword; `ldaxr t, [xn]`, `stlxr ws, t, [xn]` (ws = 0: stored), `clrex` */
+static inline uint32_t xa_ldaxr(uint32_t size, uint32_t t, uint32_t n)
+{
+	return 0x085FFC00u | (size & 3u) << 30 | (n & 31u) << 5 | (t & 31u);
+}
+static inline uint32_t xa_stlxr(uint32_t size, uint32_t s, uint32_t t, uint32_t n)
+{
+	return 0x0800FC00u | (size & 3u) << 30 | (s & 31u) << 16 | (n & 31u) << 5 | (t & 31u);
+}
+static inline uint32_t xa_clrex(void) { return 0xD5033F5Fu; }
 /* ADD (extended register) xd = xn + uxtw(wm) */
 static inline uint32_t xa_add_uxtw(uint32_t d, uint32_t n, uint32_t m)
 {

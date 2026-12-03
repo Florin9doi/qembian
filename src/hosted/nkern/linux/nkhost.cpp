@@ -150,53 +150,195 @@ TInt HostedUserDataProt = PROT_READ | PROT_WRITE;				// execute granted per page
 TInt HostedUserDataProt = PROT_READ | PROT_WRITE | PROT_EXEC;
 #endif
 
-// ---- the system timer: an 'interrupt' thread ticking NTimerQ every aPeriodUs ----
+// ---- the system timer: an 'interrupt' thread running NTimerQ's ticks: a dynamic tick ----
+// The tick count NTimerQ should be at is the clock's: HwTick(now) = ticks of aPeriodUs since the timer started. The
+// h-tick thread sleeps until the next tick that has work (NTimerQ::IdleTime: a final queue's expiry, a holding-queue
+// sort, an ordered-queue transfer) or the running thread's timeslice end, and is woken early when a timer is added
+// for an earlier tick (HostedTimerAdded). Ticks with no work are not run, only counted (NTimerQ::Advance, as a port's
+// idle tick suppression), and that happens wherever the count is read: a timer started (NTimer::OneShot/Again) or the
+// tick count read (NKern::TickCount, the kernel's TTickQ) first brings the count up to the clock (HostedTimerSync;
+// htest.py SOURCE_FIXES puts the calls into the EPL sources). So a timer never starts from a stale count (the bug a
+// plain long sleep has: an OneShot(n) issued k ticks into a sleep fired k ticks early).
+// Before (2026-11, "tick suppression"): the thread woke every 1 ms and skipped empty ticks under the interrupt lock,
+// with a real tick at least every 8. Nokia N9 2026-12-02 (one Cortex-A8): 1031 wakes a second, each a nanosleep, a
+// reprogram of the 32 kHz clockevent and two Linux switches (~15 us each): h-tick took 8-10% of the CPU while the
+// menu scrolled, 12% on an idle phone. HostedTickSkip=0 (htest --env TICK_SKIP=0): a real tick every period.
 static TInt TimerPeriodUs;
+static TUint64 TimerPeriodNs, TickBaseNs;	// the clock at tick count TickBase
+static TUint32 TickBase;
 static volatile TInt TimerStop;
 volatile TUint32 HostedTicks;			// ticks elapsed (suppressed ones included)
-
-volatile TUint32 HostedTicksSkipped;
+volatile TUint32 HostedTicksSkipped;	// of them counted without running (Advance)
+volatile TUint32 HostedTickWakes;		// the h-tick thread's wake-ups (tests: an idle phone's wakes)
+volatile TUint32 HostedTickWoken, HostedTickShortPlans;	// of them: woken by a new earlier timer; plans <= 2 ticks
 TInt HostedTickSkip = 1;
-static const TInt KMaxSkip = 7;
+static TBool Dynamic;					// the dynamic tick is running
+static volatile TInt TickWake;			// futex: bumped to wake the h-tick thread before its plan
+static TUint32 TickPlan;				// the clock tick (HwTick) the h-tick thread sleeps until (interrupts off)
+static TUint32 SliceSkipped;			// ticks counted since the last real tick (owed to TimesliceTick) ...
+static NThreadBase* SliceThread;		// ... of this thread (the one running when they were counted)
+static const TInt KMaxSleepTicks = 1000;	// a wake at least each second (a clock jump is caught up then)
+static const TInt KBusySleepTicks = 16;	// while a timesliced thread runs alone at its priority: a peer made ready
+										// later gets its turn within this many ticks (no hook in Ready)
+static TBool InTick;					// NTimerQ::Tick runs (its expiry handlers): the queue is mid-tick, no sync
+
+static inline TUint32 HwTick(TUint64 aNow)
+	{
+	return TickBase + (TUint32)((aNow - TickBaseNs) / TimerPeriodNs);
+	}
+
+// bring NTimerQ's count towards aHw over ticks with no work (interrupts off); the ticks with work are left to the
+// h-tick thread's real tick. Returns the ticks still owed (> 0: a tick with work is due)
+static TInt SyncTo(TUint32 aHw)
+	{
+	NTimerQ& q = TheTimerQ;
+	TInt behind = (TInt)(aHw - q.iMsCount);
+	if (behind <= 0)
+		return 0;
+	TInt free = q.IdleTime();			// the next `free` ticks have no work
+	TInt k = free < behind ? free : behind;
+	if (k > 0)
+		{
+		q.Advance(k);
+		HostedTicks += k;
+		HostedTicksSkipped += k;
+		NThreadBase* cur = TheScheduler.iCurrentThread;
+		if (cur != SliceThread)
+			{
+			SliceThread = cur;		// a thread's slice is charged with the ticks counted while it ran, not before
+			SliceSkipped = 0;
+			}
+		SliceSkipped += k;
+		}
+	return behind - k;
+	}
+
+/** NTimerQ's count up to the clock before it is read: called with interrupts disabled by NTimer::OneShot/Again and
+	the tick-count readers (htest.py SOURCE_FIXES). No-op before the timer runs or with the periodic tick. */
+void HostedTimerSync()
+	{
+	if (Dynamic && !InTick)
+		SyncTo(HwTick(hnow_ns()));
+	}
+
+/** NKern::TickCount and the kernel's NTickCount() readers (kernel/stimer.cpp): the count brought up to the clock. */
+TUint32 HostedTickCount()
+	{
+	TInt irq = NKern::DisableAllInterrupts();
+	HostedTimerSync();
+	TUint32 c = TheTimerQ.iMsCount;
+	NKern::RestoreInterrupts(irq);
+	return c;
+	}
+
+/** A timer was just queued (interrupts disabled; NTimer::OneShot/Again): wake the h-tick thread if the queue now has
+	work before the tick it sleeps until. */
+void HostedTimerAdded()
+	{
+	if (!Dynamic)
+		return;
+	TUint32 due = TheTimerQ.iMsCount + (TUint32)TheTimerQ.IdleTime() + 1;	// the clock tick that runs it
+	if ((TInt)(due - TickPlan) < 0)
+		{
+		TickPlan = due;
+		__atomic_add_fetch(&TickWake, 1, __ATOMIC_SEQ_CST);
+		++HostedTickWoken;
+		hpfutex_wake(&TickWake, 1);
+		}
+	}
+
+/** A thread is switched in (kernel locked): if it is timesliced with a peer of its priority ready, the tick thread
+	must wake when its slice ends; wake it now to plan for that when its plan is later. The count may lag the clock
+	(then the estimate is early: the tick thread only plans again). */
+void HostedTickOnSwitch(NThreadBase* aNext)
+	{
+	if (!Dynamic || aNext->iTimeslice <= 0 || aNext->iTime <= 0 || aNext->iNext == aNext)
+		return;
+	TUint32 end = TheTimerQ.iMsCount + (TUint32)aNext->iTime;
+	if ((TInt)(end - __atomic_load_n(&TickPlan, __ATOMIC_RELAXED)) < 0)
+		{
+		__atomic_add_fetch(&TickWake, 1, __ATOMIC_SEQ_CST);
+		++HostedTickWoken;
+		hpfutex_wake(&TickWake, 1);
+		}
+	}
 
 static TInt TimerThread(TAny*)
 	{
 	hsys(SYS_prctl, 15 /* PR_SET_NAME */, "h-tick");	// its name in the Linux view (lxtop)
-	TInt skipped = 0;
-	TUint64 next = hnow_ns();
+	if (!HostedTickSkip)
+		{
+		TUint64 next = hnow_ns();
+		while (!TimerStop)
+			{
+			next += TimerPeriodNs;
+			TUint64 now = hnow_ns();
+			if (next > now)
+				hsleep_us((TUint32)((next - now) / 1000));
+			else if (now - next > 100000000ull)
+				next = now;		// more than 100 ms behind (a stopped VM): do not replay every tick
+			++HostedTickWakes;
+			StartOfInterrupt();
+			++HostedTicks;
+			TheTimerQ.Tick();
+			TheScheduler.TimesliceTick();
+			EndOfInterrupt();
+			}
+		return 0;
+		}
 	while (!TimerStop)
 		{
-		next += (TUint64)TimerPeriodUs * 1000;
-		TUint64 now = hnow_ns();
-		if (next > now)
-			hsleep_us((TUint32)((next - now) / 1000));
-		else if (now - next > 100000000ull)
-			next = now;		// more than 100 ms behind (a stopped VM): do not replay every tick
-		// Tick suppression (as a port's idle tick suppression: NTimerQ::IdleTime/Advance): under the interrupt
-		// lock only, without stopping the running nanothread, skip a tick that expires nothing; take the real
-		// interrupt when a timer (or a queue transfer) is due and at least every KMaxSkip ticks, catching up the
-		// timeslice ticks then. A full tick suspends and resumes the running thread (signals, futexes): at
-		// 1 kHz that was the largest kernel cost under TCG. HostedTickSkip=0 (htest --env TICK_SKIP=0): off.
-		if (HostedTickSkip && skipped < KMaxSkip)
+		++HostedTickWakes;
+		TInt irq = NKern::DisableAllInterrupts();
+		TUint32 hw = HwTick(hnow_ns());
+		TBool due = SyncTo(hw) > 0;
+		// the running thread's timeslice: exact when a peer of its priority is ready (round robin), else a bound
+		NThreadBase* cur = TheScheduler.iCurrentThread;
+		TInt slice = KMaxTInt;
+		if (cur && cur->iTimeslice > 0 && cur->iTime > 0)
 			{
-			TInt irq = NKern::DisableAllInterrupts();
-			TBool due = TheTimerQ.IdleTime() <= 1;
-			if (!due)
-				TheTimerQ.Advance(1);
-			NKern::RestoreInterrupts(irq);
-			if (!due)
-				{
-				++skipped;
-				++HostedTicks;
-				++HostedTicksSkipped;
-				continue;
-				}
+			slice = cur->iTime - (cur == SliceThread ? (TInt)SliceSkipped : 0);
+			if (slice <= 0)
+				due = ETrue;
+			else if (cur->iNext == cur && slice > KBusySleepTicks)
+				slice = KBusySleepTicks;
 			}
+		if (!due)
+			{
+			// tick iMsCount + r has work: it runs at clock tick iMsCount + r + 1. r < 0: an ordered-queue transfer is
+			// waiting for the timer DFC (NTimerQ::Dfc; its AddFinal wakes this thread): look again next tick
+			TInt r = TheTimerQ.IdleTime();
+			TInt ahead = r < 0 ? 1 : r < KMaxSleepTicks ? r + 1 : KMaxSleepTicks;
+			if (slice < ahead)
+				ahead = slice;
+			TickPlan = TheTimerQ.iMsCount + (TUint32)ahead;
+			if (ahead <= 2)
+				++HostedTickShortPlans;
+			TInt w = __atomic_load_n(&TickWake, __ATOMIC_SEQ_CST);
+			TUint64 at = TickBaseNs + (TUint64)(TUint32)(TickPlan - TickBase) * TimerPeriodNs;
+			NKern::RestoreInterrupts(irq);
+			TUint64 now = hnow_ns();
+			if (at > now)		// +100 us: a wake just before the tick would only go round again
+				hpfutex_wait_us(&TickWake, w, (TUint32)((at - now) / 1000) + 100);
+			continue;
+			}
+		NKern::RestoreInterrupts(irq);
+		// a real tick: the interrupt, the owed timeslice ticks, then the due ticks (each one with work, the free ones
+		// between them counted)
 		StartOfInterrupt();
-		++HostedTicks;
-		for (; skipped > 0; --skipped)
-			TheScheduler.TimesliceTick();
-		TheTimerQ.Tick();
+		if (SliceThread == TheScheduler.iCurrentThread)
+			for (; SliceSkipped > 0; --SliceSkipped)
+				TheScheduler.TimesliceTick();
+		SliceSkipped = 0;
+		for (TInt n = 0; n < 64; ++n)
+			{
+			if (SyncTo(hw) <= 0)
+				break;
+			++HostedTicks;
+			InTick = ETrue;
+			TheTimerQ.Tick();			// its TimesliceTick included
+			InTick = EFalse;
+			}
 		EndOfInterrupt();
 		}
 	return 0;
@@ -205,6 +347,11 @@ static TInt TimerThread(TAny*)
 void HostedStartSystemTimer(TInt aPeriodUs)
 	{
 	TimerPeriodUs = aPeriodUs;
+	TimerPeriodNs = (TUint64)aPeriodUs * 1000;
+	TickBase = TheTimerQ.iMsCount;
+	TickBaseNs = hnow_ns();
+	TickPlan = TickBase;
+	Dynamic = HostedTickSkip != 0;
 	CreateLinuxThread(EThreadEvent, &TimerThread, 0, ETrue);
 	}
 

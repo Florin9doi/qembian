@@ -18,7 +18,7 @@
  * Code identity: the RAM program [RAM, idlimit) is one RAM-loaded module (id = a hash of its bytes and address, after
  * the pokes; idfix=1: a constant id), the ROM one ROM module (romid); everything else has none. Keys: pokea/pokev (a
  * word written into the program before the identity is taken), warm=ADDR (another thread runs from ADDR to its exit
- * first: this run's blocks land elsewhere in the cache), nomap=1 (no store_map), build, ibits, ufiles, ubuf, rocode=1 (the
+ * first: this run's blocks land elsewhere in the cache), nomap=1 (no store_map), build, ibits, ufiles, ubuf, rocode=1 (rocode=2: and ROM, XG_PAGE_ROM) (the
  * RAM program is a read-only code segment, as a loaded image on the phone: only such code is stored), uopen (the open
  * unit-file budget). P4b: rambase=ADDR maps the program at ADDR (the test links it there: the literal pools hold the
  * addresses the guest's loader would have written), reloc=1 makes it a relocatable module (fileid, dbase).
@@ -79,9 +79,10 @@ static uint32_t h_guest_page(void *u, uint32_t a)
 {
 	(void)u;
 	if (a >= RAM && a < RAM + RAM_SIZE)
-		return RoCode ? XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE : XG_PAGE_READ | XG_PAGE_WRITE | XG_PAGE_EXEC;
+		return RoCode ? XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE | (RoCode > 1 ? XG_PAGE_ROM : 0u) :
+		                XG_PAGE_READ | XG_PAGE_WRITE | XG_PAGE_EXEC;
 	if (a >= ROM && a < ROM + ROM_SIZE)
-		return XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE;
+		return XG_PAGE_READ | XG_PAGE_EXEC | XG_PAGE_CODE | XG_PAGE_ROM;
 	if (a >= DATA && a < DATA + DATA_SIZE)
 		return XG_PAGE_READ | XG_PAGE_WRITE | XG_PAGE_EXEC;
 	if (a >= RODATA && a < RODATA + RODATA_SIZE)
@@ -91,8 +92,17 @@ static uint32_t h_guest_page(void *u, uint32_t a)
 	return 0;
 }
 
+/* review 2026-12-02, keys pfail=N / rfail=N: the Nth and later protect (write access away) / restore calls fail; mfail=1:
+ * the failure comes after the low view changed (the mirror's mprotect fails: the nucleus's half-done case) */
+static unsigned long PFail, RFail, MFail, PCalls, RCalls;
 static int32_t h_protect(void *u, uint32_t a, uint32_t len, uint32_t writable)
 {
+	unsigned long n = writable ? ++RCalls : ++PCalls, lim = writable ? RFail : PFail;
+	if (lim && n >= lim) {
+		if (MFail && !writable)
+			mprotect((void *)(uintptr_t)a, len, PROT_READ);	/* the low view only */
+		return -1;
+	}
 	for (uint32_t off = 0; off < len; off += 4096) {
 		uint32_t r = h_guest_page(u, a + off);
 		int prot = (r & XG_PAGE_READ) ? PROT_READ : PROT_NONE;
@@ -625,7 +635,9 @@ static const char *const StatNames[] = {
 	"literal_blocks", "rechecks", "meta_rebuilds", "meta_misses", "unlink_scans",
 	"unlink_sites_visited", "reloc_blocks", "unit_reloc_loads", "unit_relocs", "unit_reopens", "unit_handle_closes",
 	"svc_fasts", "ctrace_blocks", "csel_insns", "emit_shrinks",
-	"flush_max_ticks", "unit_open_max_ticks", "unit_load_max_ticks", "unit_cut_tails", "region_leaves"
+	"flush_max_ticks", "unit_open_max_ticks", "unit_load_max_ticks", "unit_cut_tails", "region_leaves", "protect_failures",
+	"flush_max_blocks_ticks", "flush_max_pages_ticks", "flush_max_pick_ticks", "flush_max_protect_calls",
+	"flush_max_protect_pages"
 };
 _Static_assert(sizeof StatNames / sizeof StatNames[0] == sizeof(xr_stats) / 8, "stat names");
 
@@ -717,6 +729,9 @@ int main(int argc, char **argv)
 	RamId[1] = IdFix ? RAM : fnv64((const uint8_t *)(uintptr_t)RAM, IdLimit - RAM, 0x84222325cbf29ce4ull) ^ RAM;
 	vprotect(ROM, ROM_SIZE, PROT_READ);
 	RoCode = key("rocode", argc, argv, 0);
+	PFail = key("pfail", argc, argv, 0);
+	RFail = key("rfail", argc, argv, 0);
+	MFail = key("mfail", argc, argv, 0);
 	if (RoCode)
 		vprotect(RAM, RAM_SIZE, PROT_READ);
 	vprotect(RODATA, RODATA_SIZE, PROT_READ);

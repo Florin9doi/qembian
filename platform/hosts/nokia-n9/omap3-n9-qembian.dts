@@ -154,8 +154,16 @@
 	};
 };
 
-/* [doubt] SGX clock: it stays at the reset default 130 MHz. At 195 MHz (assigned-clocks = <&sgx_fck>, parent core_d2_ck;
- * <&sgx_mux_fck> deferred the module for ever) the replayed 808 frames got slower (3.9 vs 5.1 per s), also with the SGX no
- * longer power-cycling (patch 0003) and the driver's sleeps precise (patch 0005), with the GPU only ~30% busy
- * (docs/research/n9-hosted-808.md, 2026-12-02) */
+/* SGX clock: CORE/2 = 195.2 MHz, not the reset default CORE/3 = 130.1 MHz (2026-12-03). The SGX530 is rated 200 MHz
+ * [inferred: DM3730/OMAP3630 data sheet from memory, not re-read], and the driver's timing set-up assumes 200 MHz
+ * (SYS_SGX_CLOCK_SPEED). It needs patch 0006: without it the clock framework's mux write lost bit 0 of CM_CLKSEL_SGX,
+ * and this request (index 5) ran the SGX at 96 MHz while debugfs said 195.2 MHz; that was the "195 MHz is slower"
+ * experiment of 2026-12-02. Measured with raw register writes, the 808 boot replay: 130 MHz 21.1, 195 MHz 26.2,
+ * 260 MHz (COREX2/3, value 6: over the rating) 29.9 presents/s. [verified 2026-12-03, kernel #82: CM_CLKSEL_SGX
+ * reads 5, the GPU module probes, the SGX's cycle counter runs at 195.2 MHz: tools/hosted/n9/sgxclock.sh check;
+ * an assigned parent on sgx_mux_fck instead deferred the module for ever] */
+&sgx_module {
+	assigned-clocks = <&sgx_fck>;
+	assigned-clock-parents = <&core_d2_ck>;
+};
 

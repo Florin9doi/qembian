@@ -29,6 +29,11 @@ static inline int64_t nu_sys6(int64_t n, int64_t a, int64_t b, int64_t c, int64_
 	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
 	return x0;
 }
+#ifdef NU_SYS_HOOK	/* tests (tests/nu_map_harness.c): every system call through a hook that can fail chosen ones */
+static int64_t NU_SYS_HOOK(int64_t n, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f);
+#define nu_sys(n, a, b, c, d, e, f) NU_SYS_HOOK((n), (int64_t)(a), (int64_t)(b), (int64_t)(c), (int64_t)(d), (int64_t)(e), (int64_t)(f))
+#else
 #define nu_sys(n, a, b, c, d, e, f) nu_sys6((n), (int64_t)(a), (int64_t)(b), (int64_t)(c), (int64_t)(d), (int64_t)(e), (int64_t)(f))
+#endif
 
 #endif

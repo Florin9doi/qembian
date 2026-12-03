@@ -35,6 +35,12 @@ int main(int argc, char **argv)
 		printf("\nleft %llu\n", (unsigned long long)left);
 		return 0;
 	}
+	if (argc >= 4 && !strcmp(argv[1], "lock")) {	/* lock DIR SECONDS: take the writer lock, hold it SECONDS */
+		printf("lock %lld\n", (long long)nu_store_writer_lock(argv[2]));
+		fflush(stdout);
+		sleep((unsigned)atoi(argv[3]));
+		return 0;
+	}
 	if (argc < 5 || strcmp(argv[1], "run"))
 		return 2;
 	const char *dir = argv[2];

@@ -43,10 +43,45 @@ static TBool PatchOnTrap;
 // trapped nor patched, reached Linux as system calls, and the file server never received a second message.
 // Regression: nk_exec (an inline svc outside the stub range).
 extern "C" void HostedExecDirectB();
+
+// what still traps (read from the process's memory by tools/hosted/n9/uibench.py; tests): every SIGSYS exec, the
+// Thumb ones, the ARM svcs that could not be patched, and the trap sites (svc address | Thumb bit, count), a small
+// open-addressed table filled with atomics (any thread, in a signal handler); full = sites no longer recorded
+volatile TUint32 HostedExecSigsys, HostedExecSigsysThumb, HostedExecPatchFails;
+struct TTrapSite { TUint32 iPc; TUint32 iCount; };
+const TInt KTrapSites = 64;
+TTrapSite HostedExecTrapSites[KTrapSites];
+static void CountTrapSite(TUint32 aPc)
+	{
+	TUint32 h = (aPc >> 1) * 2654435761u;
+	for (TInt i = 0; i < KTrapSites; ++i)
+		{
+		TTrapSite& e = HostedExecTrapSites[(h + i) % KTrapSites];
+		TUint32 cur = __atomic_load_n(&e.iPc, __ATOMIC_ACQUIRE);
+		if (cur == 0)
+			{
+			TUint32 zero = 0;
+			if (!__atomic_compare_exchange_n(&e.iPc, &zero, aPc, EFalse, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				cur = zero;
+			else
+				cur = aPc;
+			}
+		if (cur == aPc)
+			{
+			__atomic_add_fetch(&e.iCount, 1, __ATOMIC_RELAXED);
+			return;
+			}
+		}
+	}
+
 static void ExecTrap(int, hsiginfo* aInfo, hucontext* aUc)
 	{
 	TUint32 n;
 	TBool thumb = (aUc->mc.cpsr & 0x20) != 0;
+	__atomic_add_fetch(&HostedExecSigsys, 1, __ATOMIC_RELAXED);
+	if (thumb)
+		__atomic_add_fetch(&HostedExecSigsysThumb, 1, __ATOMIC_RELAXED);
+	CountTrapSite((aInfo->sys.call_addr - (thumb ? 2 : 4)) | (thumb ? 1 : 0));
 	if (thumb)
 		n = *(const TUint16*)(aInfo->sys.call_addr - 2) & 0xff;	// Thumb svc #imm8 (trap only)
 	else
@@ -279,16 +314,24 @@ static const TUint32 KTrampolineSpare = 0x10000;		// for svcs patched when they 
 static TUint32* TrampNext;
 static TUint32* TrampEnd;
 
-// a lone `svc #n` -> `b T`; T saves the resume address (svc + 4) above lr -> HostedExecDirectB.
+// whether a lone svc at st can get a trampoline: the pool has room and the next one is within branch range
+static TBool CanPatchLone(const TUint32* st)
+	{
+	TUint32* t = TrampNext;
+	if (!t || t + 9 > TrampEnd)
+		return EFalse;
+	TInt off = ((TInt)t - ((TInt)st + 8)) >> 2;
+	return off >= -0x800000 && off < 0x800000;
+	}
+
+// a lone `svc<cond> #n` -> `b<cond> T`; T saves the resume address (svc + 4) above lr -> HostedExecDirectB.
 // The caller has made the page writable. False when T is out of branch range or the pool is full.
 static TBool PatchLone(TUint32* st)
 	{
+	if (!CanPatchLone(st))
+		return EFalse;
 	TUint32* t = TrampNext;
-	if (t + 9 > TrampEnd)
-		return EFalse;
 	TInt off = ((TInt)t - ((TInt)st + 8)) >> 2;
-	if (off < -0x800000 || off >= 0x800000)
-		return EFalse;
 	TUint32 n = st[0] & 0x00ffffff;
 	t[0] = 0xe24dd004u;			// sub sp, sp, #4
 	t[1] = 0xe92d500fu;			// push {r0-r3, ip, lr}
@@ -302,17 +345,25 @@ static TBool PatchLone(TUint32* st)
 	t[8] = (TUint32)(st + 1);	// resume
 	hsys(SYS_ARM_cacheflush, (TUint32)t, (TUint32)(t + 9), 0);
 	TrampNext = t + 9;
-	st[0] = 0xea000000u | ((TUint32)off & 0x00ffffffu);	// b T (one word: atomic for other threads)
+	// b<cond> T, the svc's own condition (one word: atomic for other threads): a conditional svc not taken falls
+	// through as before, taken it runs the exec as the trap did
+	st[0] = (st[0] & 0xf0000000u) | 0x0a000000u | ((TUint32)off & 0x00ffffffu);
 	hsys(SYS_ARM_cacheflush, (TUint32)st, (TUint32)(st + 1), 0);
 	return ETrue;
 	}
 
-// an unconditional ARM svc that just trapped: patch it (once; with interrupts masked, the pool is shared)
+// an ARM svc that just trapped: patch it (once; with interrupts masked, the pool is shared). Conditional ones too
+// (N9 2026-12-02: the 808 ROM's `svcne #0xdf` at 0x804bfed4 trapped ~76 times a second, every other svc was patched)
+static TBool IsArmSvc(TUint32 aW) { return (aW & 0x0f000000u) == 0x0f000000u && (aW >> 28) != 0xf; }
 volatile TUint32 HostedExecSvcsPatchedOnTrap;
 static void PatchLoneOnce(TUint32* aSvc)
 	{
 	TInt irq = NKern::DisableAllInterrupts();
-	if ((aSvc[0] & 0xff000000u) == 0xef000000u)
+	if (!IsArmSvc(aSvc[0]))
+		;							// already patched by another thread
+	else if (!CanPatchLone(aSvc))	// no mprotect pair on every trap of an svc that cannot be patched
+		++HostedExecPatchFails;
+	else
 		{
 		TLinAddr pg = (TLinAddr)aSvc & ~0xfffu;
 		if (hsys(SYS_mprotect, pg, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC) == 0)

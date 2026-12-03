@@ -27,6 +27,8 @@ firmware: the Nokia 808 (`nokia-808-rm807`).
 - Nothing firmware-specific: no module names, addresses or "if this DLL" in the translator.
 - No hand-written decode tables: `tools/xlat/gen_decoder.py` generates them from `decode/arm.isa`.
 - Every shortcut and guess: `docs/hosted-eka2/arm64/hacks.md` and the module README ("Open doubts").
+- The invariants translated code, page states, the two memory views and the store must keep, with their tests:
+  `INVARIANTS.md` (a change that bends one updates it in the same commit).
 
 ## Build and test
 

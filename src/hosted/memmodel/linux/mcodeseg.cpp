@@ -117,6 +117,7 @@ static const TLinAddr KRamCodeBase = 0x70000000u, KRamCodeSize = 0x08000000u;		/
 // 2026-11-12: the region reached 0x7ff00000, the ROM DLL data pages stayed inside its inaccessible
 // reservation and the first process switch faulted the kernel (808 DEVAGENT.EXE). 0x7ff00000+: exec trampolines.
 // Regression: kn_efile on the 808 (the switch copies ROM DLL data).
+// Its top 32 MB is the WSD window (KWsdWinBase, memmodel.h): large DLL data, switched by one mapping per process.
 static const TLinAddr KDllDataBase = 0x78000000u, KDllDataSize = 0x06000000u;
 // The two regions are allocated page by page and given back when a segment goes away. Bug 2026-12-02 (Pixel, 808
 // translated): a bump allocator that never freed (the region would run out after enough app launches). Where a module
@@ -128,10 +129,14 @@ struct SRegionMap
 	TUint32 iPages;
 	TUint32 iCursor;		// first-fit starts here (wraps)
 	TUint8* iUsed;			// one byte per page
+	TBool iWsdWindow;		// the WSD window: its pages are the live process's window file (no protection changes)
 	};
-static TUint8 RamCodeUsed[0x08000000u >> 12], DllDataUsed[0x06000000u >> 12];
-static SRegionMap RamCodeMap = { 0x70000000u, 0x08000000u >> 12, 0, RamCodeUsed };
-static SRegionMap DllDataMap = { 0x78000000u, 0x06000000u >> 12, 0, DllDataUsed };
+static TUint8 RamCodeUsed[0x08000000u >> 12], DllDataUsed[(KWsdWinBase - 0x78000000u) >> 12], WsdWinUsed[KWsdWinSize >> 12];
+static SRegionMap RamCodeMap = { 0x70000000u, 0x08000000u >> 12, 0, RamCodeUsed, EFalse };
+static SRegionMap DllDataMap = { 0x78000000u, (KWsdWinBase - 0x78000000u) >> 12, 0, DllDataUsed, EFalse };
+static SRegionMap WsdWinMap = { KWsdWinBase, KWsdWinSize >> 12, 0, WsdWinUsed, ETrue };
+__ASSERT_COMPILE(KWsdWinBase + KWsdWinSize == KDllDataBase + KDllDataSize);
+extern void HostedWsdWinGrow(TLinAddr aEnd);		// mutils.cpp: the live window covers a new top
 static TBool RegionsReady;
 
 
@@ -186,8 +191,15 @@ static TLinAddr RegionAlloc(SRegionMap& aR, TInt aSize, TInt aProt, TLinAddr aHi
 	for (TUint32 p = first; p < first + n; ++p)
 		aR.iUsed[p] = 1;
 	aR.iCursor = (first + n) % aR.iPages;
-	NKern::Unlock();
 	TLinAddr a = aR.iBase + (first << 12);
+	if (aR.iWsdWindow)
+		{
+		// the window is the live process's file, read/write from end to end (or still the reservation)
+		HostedWsdWinGrow(a + (n << 12));
+		NKern::Unlock();
+		return a;
+		}
+	NKern::Unlock();
 	if (hprotect(a, n << 12, aProt) != 0)
 		{
 		NKern::Lock();
@@ -205,9 +217,10 @@ static void RegionFree(SRegionMap& aR, TLinAddr aAddr, TInt aSize)
 	TUint32 n = ((TUint32)aSize + 0xfff) >> 12;
 	if (!aAddr || !n || aAddr - aR.iBase >= (aR.iPages << 12))
 		return;
-	// a fresh mapping, not only a protection change: large DLL data is mapped from each process's memory file
-	// (iWsdMap), and the next module placed here must not write into that file
-	hmmap((TAny*)aAddr, n << 12, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+	// the WSD window keeps the live process's file mapped: each process freed its pages of the module (a hole in
+	// its file, mprocess.cpp DllDataFree), so the next module placed here starts from zeros in every file
+	if (!aR.iWsdWindow)
+		hmmap((TAny*)aAddr, n << 12, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 	NKern::Lock();
 	for (TUint32 p = (aAddr - aR.iBase) >> 12, e = p + n; p < e && p < aR.iPages; ++p)
 		aR.iUsed[p] = 0;
@@ -218,7 +231,7 @@ static void RamRegionsFree(TLinAddr aCode, TInt aCodeSize, TLinAddr aData, TInt 
 	{
 	RegionFree(RamCodeMap, aCode, aCodeSize);
 	if (aData)
-		RegionFree(DllDataMap, aData, aDataSize);
+		RegionFree(aData >= KWsdWinBase ? WsdWinMap : DllDataMap, aData, aDataSize);
 	}
 
 TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, TBool aExe)
@@ -244,8 +257,17 @@ TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, T
 	TInt total = aInfo.iDataSize + aInfo.iBssSize;
 	if (ok)
 		code = RegionAlloc(RamCodeMap, map, PROT_READ | PROT_WRITE | PROT_EXEC, 0);
+	TBool window = EFalse;
 	if (code && total && !aExe)
-		data = RegionAlloc(DllDataMap, total, PROT_READ | PROT_WRITE, 0);
+		{
+		// large DLL data (libc 64 KB, libEGL, libcrypto, QtGui, WebKit on the 808) goes into the WSD window: a process
+		// switch maps the incoming process's window file once, not one file per DLL (N9 2026-12-03: 1260 maps/s,
+		// ~9% of the CPU in mmap2 on a menu scroll). The window full: the plain region, copied on switches.
+		if (total >= KWsdMapMin)
+			window = (data = RegionAlloc(WsdWinMap, total, PROT_READ | PROT_WRITE, 0)) != 0;
+		if (!data)
+			data = RegionAlloc(DllDataMap, total, PROT_READ | PROT_WRITE, 0);
+		}
 	iRegionData = data;
 	iRegionDataSize = data ? total : 0;
 	DCodeSeg::Signal();
@@ -266,9 +288,9 @@ TInt DWin32CodeSeg::DoCreateRam(TCodeSegCreateInfo& aInfo, DProcess* aProcess, T
 		{
 		iRamDataRun = data;
 		// large DLL data (libc 64 KB, libcrypto, iris, QtGui, WebKit on the 808): swapped by mapping each process's
-		// memory file on switch-in, not by copying out and in (13% of the CPU on the 808's home page 2). The DLL's
+		// window file on switch-in, not by copying out and in (13% of the CPU on the 808's home page 2). The DLL's
 		// data region is page-aligned and its own (RegionAlloc).
-		iWsdMap = data && total >= KWsdMapMin;
+		iWsdMap = window;
 		}
 	iRealDataSize = aInfo.iDataSize;
 	iRealBssSize = aInfo.iBssSize;

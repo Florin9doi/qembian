@@ -405,3 +405,266 @@ No volume control and no Call key in milestone 1. [doubt] the evdev device names
   and RGB out the same way: one program per (format, RGB out) now (`cp_use`, `tests/glserver_cp_variants_test.py`,
   `SYBORG_GL_CP_GENERIC=1` the old one): 12.7 -> 14.6 frames/s (the panel-less replay also reads every frame back).
   [doubt] clear-only passes measured 80 ms each in the probe (round 2): not understood; our frames have few.
+- 2026-12-02 night: **decision roadmap** `docs/research/n9-speed-roadmap.md` (numbered steps with if/else rules,
+  from an outside review checked against our code; the question and answer in build/n9/chatgpt-*.md, not committed).
+  Two findings from the code: the GL server sleeps to its 60 Hz grid after a frame's swap in its only thread, and
+  the guest's `GlLock` (d_display.cpp) is held across every synchronous GL request, so all GL clients queue behind a
+  swap or that sleep [verified in code; its share of the frame not measured yet].
+  - **Dynamic tick** (nkhost.cpp, tests `nk_ticktimer`; all 36 hosted tests pass): the h-tick thread sleeps until
+    the next tick with work. On the N9: h-tick 10.5% -> 2.2% of the CPU while scrolling, ~980 of ~1045 ticks a
+    second counted without running. Bug found on the way: ticks counted while one thread ran were charged to the
+    next thread's timeslice (round robin 6 turns instead of 26; regression in nk_ticktimer).
+  - **Step 0** (uibench, dynamic tick, warm runs): 7.9 / 9.1 / 9.5 fps, mean 8.8 (a cold first menu open after a
+    reboot: 4.2, excluded). `--idle` (10 s on the menu grid): CPU busy 10-12% = B; scrolling 69% busy, so the CPU per
+    frame C = (69 - 11) / 8.8 ~ 66 ms. B < 15%: step 6 (CPU attribution) stays before step 8. Idle background: GOOM's
+    async thread 3.9%, h-tick 1.5%, nfcserver 2.1% [doubt: why nfcserver polls].
+  - **Step 1** (`--vsync-hz 0`): 8.9 / 8.9 / 9.8 fps, mean 9.2: +0.4, inside the 1.0 fps rule -> step 2. The owner
+    judged the phone "a way better" by eye with the dynamic tick + unpaced swaps [doubt: smoother frame spacing that
+    the fps mean does not show; step 2's per-frame intervals will tell]. The phone keeps `--vsync-hz 0` for now;
+    the bundle default is unchanged.
+  - **Step 2** (trace: kn_efile SCHEDTRACE/GLTRACE rings + glserver `SYBORG_GL_TRACE` ring, one dump trigger
+    phone.shm 0x80, `tools/hosted/n9/frametrace.py`): 71 scroll frames, median 81 ms: RUN_GUEST 40.7, RUN_SRV 10.4,
+    W_GPU (server in eglSwapBuffers, CPU idle) 18.7, W_HOP (request open, nobody working) 8.4, W_GUEST 0; W_LOCK
+    (beside) 7.7 [inferred from the rings]. The 808 never waits for its own timers while scrolling: guest pacing is
+    out. GL round trips per frame: alfredserver 9.1 (38.6 ms), the surface update server 3.0 (32.8 ms), goom 5.6.
+    Traced runs 7.9 / 8.8 / 7.6 (mean 8.1) vs untraced 8.8-9.2 [doubt: 8-12% below, at the rule's 10% edge; the
+    rings cost ~1% by count].
+  - **Step 4a** (glserver SIGUSR2: no layer draws, no OpenVG fills, protocol/replies/swaps kept; `uibench --skipdraw`,
+    interleaved): 18.9 / 18.6 / 17.4 fps (mean 18.3) against 9.3 / 9.8 / 9.4 (mean 9.5). **The GPU's drawing halves
+    the frame rate**: rule "4a >= 16" -> the GPU wait is in the chain; W_LOCK 7.7 < 10 ms -> step 9 (fewer/cheaper
+    GPU passes) before step 5 (overlap). With drawing off the CPU is 79-83% busy: the CPU limit comes right after.
+  - **Outside review (GPT "Astra", 2026-12-02)** of the GL layer, verified in code. Besides the renderer costs (next
+    steps), two correctness bugs, both fixed with regression tests:
+    - The flip queue took a flip with no event for 1 s as done and released the shown buffer (the N9's command-mode
+      panel can be that slow); a late event of an old flip could also complete a newer one. Now each flip carries its
+      number as the event's data, and a flip with no event in 1 s is finished by a blocking `drmModeSetCrtc` onto
+      the same buffer (`kms_resync`); events with a stale number are ignored (`tests/kms_flipq_test.c`: a 1.5 s flip,
+      with and without a queued frame).
+    - `vg_fill` took any 4-edge SRC image fill whose box held the surface as a whole overwrite and skipped the copy
+      back after a swapping present (`--present-swap`): a diamond, or an image smaller than the surface, left old
+      pixels showing the swapped-in texture. Now the edges must be the surface's rectangle and the image must cover
+      every pixel centre (`tests/glserver_full_overwrite_test.py`: fails on the old code by 18 and 48 pixels; the
+      covering rectangle still needs no copy back). The live server prints `SYBORG_GL_STATS` at its end too.
+  - **Measurement switches and a release build** (owner: "are the measurement things zero cost?"; they were not:
+    two clock reads per command, ~2 us each on the N9, and getenv debug hooks on hot paths). `SYGL_DIAG` (default 1)
+    wraps the statistics, counts, per-command timing, event trace, drawing skips and debug hooks in syborg_gl.c and
+    glserver.c as `if (SYGL_DIAG && ...)`; `-DSYGL_DIAG=0` compiles them out. The N9 bundle uses the release build
+    (`tools/hosted/n9/build-glserver.sh`; `DIAG=1` -> `build/n9/glserver-diag/` for measuring); a release server
+    ignores SIGUSR2 and says so when asked for a trace. `tests/glserver_release_build_test.py` (no diagnostic code in
+    the release binary, same drawing); the pixel tests pass on both builds. New for the measurement step:
+    SIGUSR2 modes from `SYBORG_GL_DIAG_FILE` (all, compose, fills, sblend, off; `uibench.py --skipdraw=MODE`, which
+    stops when the server does not switch) and `SYBORG_GL_COUNTS=1` (per frame: layers, pixels, opaque layers drawn
+    with blending, layers hidden under a later opaque one, shader-blend copies by mode and bytes, uploads;
+    `tests/glserver_diag_modes_test.py`). [doubt] the release build's gain on the N9 is not measured yet.
+  - **Measurement step (2026-12-03, menu-grid scroll, uibench means of 3):** release build (SYGL_DIAG=0) 9.8 / 10.4 /
+    10.2 = 10.1 fps against the measurement build 9.1 / 8.1 / 8.7 = 8.6: the server's CPU per frame 14 vs 17 ms (two
+    clock reads per command were ~3 ms a frame) [inferred: two boots, boot-to-boot spread not measured]. One run
+    discarded (57% idle, the taps did not act: not a slow run). Skip modes on the measurement build, interleaved, 3
+    rounds: nothing skipped 9.5 / 9.6 / 9.3; shader-blend fills 8.3 / 10.4 / 8.8; composition draws 10.4 / 10.3 / 10.7;
+    OpenVG fills 13.5 / 13.8 / 12.6; all 19.4 / 19.2 / 20.3. Counts per frame: one composition layer (230400 px, never
+    opaque, nothing hidden), no shader-blend copies; ~12 OpenVG fills, all image paints, convex (one pass), scissored,
+    0.57 Mpx, 0.75 of them the whole-surface canvas copy; ~3 render-target changes. The outside review's composition
+    fixes (opaque layers unblended, hidden layers culled) and the shader-blend copy limit do not apply to this scroll.
+    The fills cost ~30 ms per frame (7.7 ms of it server CPU) for ~4 ms worth of pixels at the SGX's measured rate:
+    a per-fill cost, not a per-pixel one [doubt: which; next: the SGX HWPerf timeline against the server trace].
+    SYBORG_GL_FINISH_EACH (glFinish after every command) did not lower the frame rate (10.1 / 8.4 / 9.1): CPU and
+    GPU work already alternate. The window's eglSwapBuffers takes ~27 ms per frame with the GPU idle on entry except
+    the composition's own draw; `--selftest` through the same present path on the panel runs 54 fps (18.5 ms a frame,
+    flips on time): the panel and flip queue are not the limit.
+  - **Which calls end the SGX's passes (2026-12-03, replay of `boot.cap` on the panel, diagnostic build):** the
+    journal runs 20.9 fps with 12.1 3D passes per present (20.1 ms GPU), 26 TA kicks; the same journal on the PC
+    makes ~3.6 render-target visits per frame. Switches on the diagnostic build (`SYBORG_GL_X_*`, measurement only):
+    OpenVG fills off 32.0 fps / 8.0 passes; composition draws off 29.6 fps but still 12.1 passes; no rebind of the
+    bound framebuffer (X_SAMEFB) TA kicks 26 -> 18.4, passes 12.1; colour paint for images, no texture parameters,
+    no cover draw, no clears: all 12.0-12.1; no cover draw and no stencil discard 8.5. New: `tools/hosted/n9/kickcount.c`
+    (`build-kickcount.sh`), an LD_PRELOAD ioctl counter of the PowerVR bridge calls (openpvrsgx is a DRM driver: the
+    call is the bridge ID's low byte in the ioctl's argument), and `SYBORG_GL_X_KICKLOG=1`, which charges each bridge
+    call to the GL call that made it (`gls_kn`: bind, clear, draw, buffer data, discard, texture copy and upload; the
+    rest: eglSwapBuffers, syncs, texture definitions) and prints totals (`KICKTOT`). Bridge numbers (TI 1.17 user
+    space, pvr_bridge.h / sgx_bridge.h preprocessed with the module's defines) [verified]: 90 SGX_DOKICK, 100
+    SGX_SUBMITTRANSFER, 73 EVENT_OBJECT_WAIT (a CPU wait for the GPU), 7/8 ALLOC/FREE_DEVICEMEM, 12
+    MHANDLE_TO_MMAP_DATA, 26 RELEASE_MMAP_DATA. Over the journal (1428 framebuffer binds, 939 draws):
+    glBindFramebuffer 952 kicks; glDrawArrays 1078 kicks + 158 transfers; eglSwapBuffers and the rest 369 kicks +
+    1855 waits; clears, buffer uploads and discards none. Findings: (1) every glBindFramebuffer kicks, even a rebind of
+    the framebuffer already bound (seven fills in a row on one surface: one kick each) [verified]; (2) a fill's draws
+    kick too, 1-7 per fill [doubt: why: TA buffer limits, a texture still being rendered, stencil state?]; (3) the
+    boot's image renders make a surface, fill it, turn it into a texture and free it (commands 1/11/12/2): ~30 device
+    allocations per surface and 2-7 CPU waits per free; (4) the composition's eglSwapBuffers waits 5-11 times per
+    frame. Firmware reverse engineering would not change this: the passes are split by TI's user-space driver (the
+    kicks are its ioctls); the kernel module only forwards them.
+  - **The redundant framebuffer binds and what the SGX really spends (2026-12-03):** fix 07eb3365 (no
+    glBindFramebuffer of the framebuffer already bound; `tests/glserver_fb_rebind_test.py`) on the menu-grid scroll,
+    release builds, two boots each interleaved, warm runs: before 10.4 / 9.6 / 8.8 / 8.7 = 9.4 fps, after 11.6 / 10.5 /
+    10.3 / 11.5 = 11.0 fps (+1.6). Kicks per frame 28 -> 12; the rest moved to the fills' draws (one TA kick per image
+    fill), which do not end scenes. New measurement tools: `kickcount.c` now also counts the kicks that end a scene
+    (bLastInScene in SGX_DOKICK's input, offsets from the 1.17 headers, the input size checked) and
+    `tools/hosted/n9/hwperf.c` (`build-hwperf.sh`) reads the SGX's HWPerf events from user space through TI's
+    libsrv_um (no kernel module change; the kernel's qdiag reader off), one line per event with its render target data
+    (RTDATA); `tools/hosted/n9/hwperf_report.py` groups them into renders per target. Findings [verified]:
+    (1) qdiag's "12 3D passes per present" was 3.1 renders per present, each reported as ~4 back-to-back 3D runs; the
+    3.1 matches the kicks that end a scene; (2) per present on the boot replay: the composition into the window 10.3 ms,
+    the app surface 6.2 ms, another surface 2.8 ms; on the live scroll the composition 10.4 ms and the app surface
+    8.9 ms per frame (the app surface has ~36 image fills in busy frames); (3) composition variants on the replay
+    (ms per composition render): as now 10.35; no stretch (no --fit, 1:1) 7.0 (replay 20.7 -> 23.2 fps); no blending
+    8.4; nearest filtering 10.35; an ordinary uploaded texture instead of the layer's 10.35; a 16-bit (RGB565) window
+    10.4 (RG16 framebuffers confirmed in debugfs): not texture layout, not filtering, not memory traffic of the
+    window; (4) `tools/hosted/n9/targetprobe.c` (clear + one stretched textured quad, each frame finished, GPU time
+    from HWPerf): window 480x864 5.1 ms, FBO 480x864 4.4 ms, a GBM scan-out buffer imported as an FBO
+    (EGL_EXT_image_dma_buf_import works on TI's 1.17 EGL) 4.2 ms, FBO 360x640 2.75 ms. A render of a whole target has
+    a floor of ~2.75 ms (360x640) / ~4.5 ms (480x864) however little is drawn; more quads in the same render are cheap
+    (fillprobe: 540 Mpx/s for 20 layers in one pass); fillprobe's earlier "pass 230 Mpx/s" alternated two fully
+    cleared FBOs without a scene end and is not a render's cost [inferred: the driver dropped the cleared scenes].
+    The window surface is not slower than an FBO. [doubt] the composition's 10.4 ms against the probe's 5.1 ms:
+    blending explains 2 ms, the rest is open (the layer texture is a render target written in the same frame?).
+  - **The SGX ran at the wrong clock: a Linux clock-driver bug (2026-12-03, patch 0006).** Raising the SGX clock
+    looked slower (2026-12-02: "195 MHz", 3.9 vs 5.1 fps; again today with a run-time parent switch, sgxclk.ko) while
+    HWPerf showed the 3D runs 2x faster. `hwperf.c` now prints HWT lines (the host clock next to the newest entry's
+    clock field): the field counts SGX clocks/16 at the real clock, and at "195.2 MHz" it ticked at 96 MHz. The
+    register CM_CLKSEL_SGX (0x48004b40) held 4 where the clock tree said index 5; every odd index lost bit 0 (1->0,
+    3->2, 5->4, 7->6); written by hand (devmem) the odd values stay. Cause [verified, mainline has the same code]:
+    `of_ti_composite_mux_clk_setup()` (drivers/clk/ti/mux.c) zero-allocates the mux and never sets `latch`, so it is
+    0 instead of -EINVAL, and `ti_clk_mux_set_parent()` ends with `ti_clk_latch(reg, 0)`: set and clear bit 0. Every
+    TI composite mux (OMAP2/3/4/5 DT clocks) changed to an odd parent index is affected [inferred: SGX checked only].
+    Fix: patch 0006 (latch from ti,latch-bit, else -EINVAL), `tests/n9_clk_mux_latch_test.py`; the N9 device tree
+    now asks for sgx_fck from core_d2_ck (195.2 MHz). Real clocks by raw value [verified, counter against host time]:
+    0 130.1, 1 97.6, 2 65.1, 3 96.0, 4 96.0, 5 CORE/2 (~195), 6 260.2, 7 156.1 MHz. The 808 boot replay (release
+    server, --fit, two runs each): 130 MHz 21.1, 195 MHz 26.2 (+24%), 260 MHz 29.9 presents/s (+42%). targetprobe
+    (window, ms per frame): 8.3 / 7.2 / 6.8. 260 MHz is above the SGX530's rating [inferred: 200 MHz, DM3730 data
+    sheet from memory]: the owner's call. [verified] booted (kernel #82, 03:09): register 5, the GPU module
+    probes, `tools/hosted/n9/sgxclock.sh check` gives "linux 195200000 from core_d2_ck, reg 5, real 195.2 MHz ok";
+    the replay 25.4 / 26.3 presents/s. (`sgxclock.sh` restores the register it found; the kernel turns HWPerf on
+    only with the SGX awake, so the script draws a few frames with qdiag=10 first.) The CPU is not held low either
+    (owner's question): `tools/hosted/n9/cpuclk.c`, a chain of dependent ADDs against the wall clock, 994-998 MHz,
+    cpufreq 1000 MHz (governor performance; DPLL1 19.2 MHz x 625 / 12, M2 1). Tools: `sgxclock.sh` (check / per parent / per raw value), `tools/hosted/n9/sgxclk/` (a GPL module
+    that sets sgx_fck's parent at run time and prints the mux set-up). Corrections: (a) the ms figures in the two
+    entries above used 12500 units per ms; at the real 130.1 MHz it is 8133, so they are 1.54x too small (composition
+    ~15.9 ms, app surface ~13.7 ms per frame on the live scroll; targetprobe window 7.8 ms); `hwperf_report.py`
+    now takes the rate from HWT lines or --mhz. (b) TI's `SGXReadHWPerfCB` reports a 200 MHz clock: the driver's
+    SYS_SGX_CLOCK_SPEED constant, not the hardware's. Also checked today and ruled out: CPU memory bandwidth
+    (`tools/hosted/n9/membw.c`: normal), the client's sleeps (strace: only the probe's own pauses; the GPU waits are
+    EventObjectWait), DSS overlay planes (`planeprobe.c`: both VID planes accept a 360x640 XRGB8888 buffer scaled to
+    480x864; on the panel [verified 2026-12-03, owner: the 8 bars fill the whole screen with the white border, no
+    console through them]: the DSS scales a 360x640 XRGB8888 buffer to the panel on vid1, above the primary plane,
+    in DSI command mode).
+  - **Live scroll after the clock fix: the CPU side is the cap (2026-12-03).** Menu-grid scroll at 195 MHz 11.3 /
+    11.6 fps (130 MHz: 11.0): the GPU clock hardly moves the live phone, while the replay (no guest) went 21 -> 26.
+    CPU user 31-45%, sys 38-43%, idle 12-31%; "62-70% of the run a Symbian thread waits on the GL server, 2.6-3.7 ms
+    per request" (171 requests/s, 75 blocked). The GL server's main thread over the same 5 s (`kickcount.c` with
+    KICKCOUNT_PROFILE=1, an LD_PRELOAD wait profile: thread CPU, bridge ioctls by number, poll, futex on its bell):
+    CPU 0.86-1.05 s, bridge calls 0.17 s (the GPU wait, EVENT_OBJECT_WAIT, not among the top four), poll 2-10 ms,
+    asleep on its bell (no request) 3.5-3.8 s. Both sides mostly wait for each other [inferred: the time goes to
+    hand-overs between the requester, the GL server, h-glhelper, h-irq and the hosted scheduler on one core, and to
+    other Symbian threads running while the requester is blocked; not separated yet]. `GLSPINUS=0` (no spin
+    before blocking; the 1 ms default was tuned on the Pixel's 8 cores): 9.3 fps, no gain (as roadmap step 8a's
+    earlier note). A design for the one-core hand-over and wait scheme is being drafted (Fable, owner's
+    instruction) [doubt: open until measured].
+  - **Where the live scroll's kernel time goes (2026-12-03, `tools/hosted/n9/ksample.c`, `uibench.py --ksample`):**
+    no perf on the phone and no syscall tracepoints (CONFIG_FTRACE_SYSCALLS off), so a system-wide CPU-clock
+    sampler on perf_event_open (1 kHz, kernel call chains against /proc/kallsyms, the user r7 = the syscall number,
+    named from syscall.tbl), started by uibench.sh over the measured run only. Scroll at 8.9-11.4 fps, kernel 44%
+    of all samples [verified, runs ks3/ks4]: futex 13.8% (hand-overs; in every thread: homescreen, EwSrv,
+    alfredser, glserver, h-glhelper, symbian, h-irq, h-tick), mmap2 7.1% (the DLL static-data remaps on process
+    switches, mutils.cpp DoProcessSwitch: homescreen 2.5%, EwSrv 2.4%, nfcserver 1.2%), clock_gettime 4.1% (a
+    syscall on the A8: alfredser 1.7%, goom 0.9%, !SURFACE_ 0.8%, the GL requesters [inferred: the request spin reads
+    the clock every 16 rounds, hgl.cpp]), process_vm_readv 3.5% (alfredser 2.5%: hgl.cpp SelfCopy/prefetch copies
+    of the guest's own memory through a syscall), openat/execve/fork ~5% (the harness's telnet polls and a periodic
+    dmesg [doubt: who runs dmesg]). Every syscall takes the traced slow path (__sys_trace_return in 30% of the
+    chains; __seccomp_filter in the leaves): the hosted kernel's seccomp filter [inferred]. The ARM kernel's chains
+    stop at __sys_trace_return, hence the r7 attribution. Guest user time ~40% (~39 ms per frame) is itself above a
+    30 fps budget [inferred: the 808 UI's own work plus hosted user-mode code, not split yet].
+  - **The GL server in the real-time class (2026-12-03).** Fable's plan step 1, measured before coding with a run-time
+    switch (`tools/hosted/n9/rtprio.c`; busybox chrt fails "Function not implemented"): the GL server plus the
+    hosted kernel's event threads (h-irq, h-tick, h-glhelper, symbian) at SCHED_FIFO: 3.8 / 4.5 fps, h-irq 57-66%
+    of the CPU in sched_yield [verified by ksample]: the hosted kernel's locks spin with sched_yield (nkhost.cpp heap
+    lock, hsnd/hptr/hkeyb/hmodem Acquire, hgl.cpp ServeLock), and a FIFO thread's yield never lets the preempted
+    normal-class holder run. The GL server alone at FIFO: 12.1 / 12.7 fps (baseline 8.9-11.6 over 7 runs), blocked
+    GL requests 65-75/s -> 13-14/s, time waiting on the GL server 62-70% -> 47-49%, the server's run-queue wait 20% ->
+    0. Made a setting: glserver `--rt-priority N` (refused unless the kernel's RT throttling is on, which this kernel
+    had off: runtime = period), the host profile's `[glserver] rt_priority = 10`, start.sh turns throttling on
+    (950000 of 1000000 us); tests `glserver_rt_priority_test.py`, `n9_start_sh_test.py`. Deployed (glserver-rel3,
+    start.sh patched to the template): 10.0 (first run after boot) / 13.3 / 12.5 fps. Next for the kernel's own
+    threads: futex-based locks instead of the yield spins (then FIFO for h-irq etc. is possible), Fable's step 2.
+  - **Where the server waits for the GPU, and the present thread (2026-12-03).** The server spent ~35% of its time in
+    the SGX bridge's EVENT_OBJECT_WAIT. Attribution in two steps:
+    - Boot replay (GPU-bound): gdb at PVRSRVEventObjectWait with a stack scan, then breakpoints on
+      libGLESv2_PVR_MESA's render-surface flush (file 0x16c54; Thumb, so `set arm force-mode thumb`; Ghidra loads the
+      library at 0x10000: Ghidra address = file address + 0x10000). The flush's flag 4 means "wait for the GPU". It is
+      set by the framebuffer destroy (flag 5 = kick and wait: an FBO whose render is still queued is drawn, waited for,
+      then freed). glFramebufferTexture2D, glTexImage2D, glRenderbufferStorage and glCopyTex* on a texture with a
+      queued render take the same path. eglSwapBuffers' flush also sets it: pvr_dri asks for the wait [verified: Ghidra
+      FUN_0001ba04 adds 4 when its last argument is set, from libpvr_dri_support]. In the replay, 84 of 86
+      glDeleteFramebuffers came from surf_free (the guest freeing surfaces).
+    - Deferring those deletes by two presents: 26.4 -> 26.5 presents/s on the replay, 15.4 -> 15.2 fps live. No gain:
+      a render that was never kicked is still kicked and waited for when deleted later. Reverted.
+    - Live scroll, per-call-site counters (diag build: new tags teximg / fbtex / rbstore / deltex / delfb, KICKTOT
+      printed every 300 presents with SYBORG_GL_X_KICKLOG): over ~600 presents, eglSwapBuffers 3082 waits for 12.6 s,
+      about 21 ms per frame. Draws: 27 ms in total. Deletes, attachments and texture definitions: none. gdb attached
+      to the live server stalls the phone (the server is SCHED_FIFO): use the counters. A gdb killed with breakpoints
+      inserted kills the server (`tools/hosted/n9` live scripts now end with SIGINT and detach).
+    - The roadmap's gate (step 4a) again after the clock fix and FIFO: no drawing 22.5 / 22.5 fps against 14.6 / 14.9
+      fps with drawing. The GPU wait is in the chain.
+    - Why the swap waits: there are no fences on the panel's buffers on this kernel [inferred]. Without the wait, a
+      half-drawn buffer could reach the panel, so the wait stays; it moves off the server's thread instead.
+      `glserver --present-thread`: the composition onto the window is drawn into one of two window-sized frame
+      textures on the server's thread (its own 16x16 dummy surface, never the window) and flushed, not waited for. A
+      present thread with a context shared with the server's has the window bound for good. It draws the texture 1:1,
+      draws the key strip, swaps and page-flips (the flip queue K under a lock shared with the main loop). The
+      server's thread waits only for a frame texture still being presented (one frame of lead).
+    - Cost: one more full-screen pass for the GPU. Replay (GPU-bound) 25.8 -> 23.2 presents/s.
+    - Live menu scroll, warm runs: **15.1 / 15.5 / 15.5 -> 19.1 / 19.2 / 19.4 fps**, single scroll steps 25-27 fps.
+      Soak: 20.0 / 19.6 / 18.8, no errors.
+    - Correctness (`tools/hosted/n9/ptcheck.sh`, `tests/n9_present_thread_test.py` with N9_LIVE=1): every present, a
+      clean exit, the panel's last frame unshifted and equal to the old path's up to filtering (mean 0.57 of 765, 0.06%
+      of the pixels over 64: the 1.333x bilinear scale into a texture rounds differently from the window on edges)
+      [inferred: rounding; no row, column or pixel shift].
+    - The host profile's `[glserver] present_thread = true` puts `--present-thread` into start.sh (`GLSURF=--window-bound`
+      goes back).
+    - Next: the CPU per frame (~44 ms with drawing off, the 22.5 fps ceiling): Fable's step 2 (fewer hops per request)
+      and the guest's kernel time (futex, WSD remaps, clock reads).
+  - **One mapping per process switch for large DLL data (2026-12-03, roadmap step 8b).** Kernel time by system call
+    on the menu scroll (`tools/hosted/n9/ksample`, by the user r7): futex 14%, mmap2 9%, process_vm_readv 5%. The
+    mmap2 calls were the switch of large DLL data (16 KB and more): one memory file per DLL per process, mapped at the
+    DLL's address on each switch, 1260 maps/s for 1447 switches/s. `WSDSTAT` over 25 s: libc 7612 maps, libEGL 7611,
+    libpthread 2608, libm, then small DLLs copied (sgresource 10137 copies of 2 KB). Now such data is placed in a WSD
+    window (0x7c000000, 32 MB, the top of the DLL data region) and each process keeps all of its own in one sparse
+    file; a switch maps the incoming process's file over the window once (`mutils.cpp` `WsdWinMap`, docs/hacks.md).
+    - Maps 1273 -> 725/s (homescreen and the window server, both with libc, still alternate: one map each way). Kernel
+      mmap2 time per frame -17% (faults on the touched pages included [inferred: ksample files a fault under the r7
+      the thread held, so the faults after a map count as mmap2]).
+    - Menu scroll, warm runs, both kernels built from the same tree: **19.1 fps (8 runs: 17.4-20.3) -> 20.1 fps (8
+      runs: 19.0-20.9)**. At the roadmap's keep line (> 1.0 fps); kept, also for fewer files (one per process, not
+      one per DLL per process).
+    - ROM DLL data stays copied: ~9 KB a switch on the 808, cheaper to copy than one more map (~100 us here).
+    - Tests: kn_efile "WSD window" (one map for all of a process's window DLLs, none when it is already in place;
+      only the window owner's data counts as live for IPC). The test VM's kernel had no madvise
+      (CONFIG_ADVISE_SYSCALLS off); since the 2026-12-02 review a failed discard stops the 32-bit kernel (exit 70), so
+      the 808 tests stopped at the first decommit. On in `src/hosted/linux/hosted.config` (every real host has it).
+  - **The GL channel's copies without a system call (2026-12-03, roadmap 8c).** Every read or write of the requester's
+    memory by the GL channel (a kick's descriptor and commands, the server's callbacks and write log; `hgl.cpp`
+    SelfCopy) was process_vm_readv on our own process plus getpid: 5.2% of the CPU on the menu scroll (alfredserver
+    4.2%). Now `LxCpuSafeCopy` (`nkern/linux/arm/lxprobe.cpp`): a leaf copy routine whose faults the SIGSEGV/SIGBUS
+    handler resumes at a return of KErrBadDescriptor, as Linux's copy_from_user with its exception table. The arm64
+    build keeps process_vm_readv behind the same name [doubt: whether its translator's signal hook allows the same].
+    - Kernel time in process_vm_readv 5.2% -> 0; mean of 8 warm runs: sys 43% -> 37%, idle 14% -> 21%; **20.1 ->
+      19.8 fps** (one run 16.1; the others 19.7-21.0): no fps effect, the scroll is not CPU-bound at this point.
+      Kept for the CPU (the roadmap's rule: not for speed).
+    - Tests: nk_fault "safe copy" (alignments, lengths, bad source/destination, part-way faults); kn_gl now runs
+      LxInit first (it had no fault handlers; the refused kick at address 4 killed it).
+  - **Where the scroll stands (2026-12-03, after the two changes above).** Paired runs on the measurement GL server:
+    no drawing 28.2 / 26.8 / 26.8 fps, drawing 21.2 / 19.5 / 20.2 fps, CPU idle ~19% in both (one no-draw run 0%).
+    So drawing still costs ~12 ms a frame, and without it ~37 ms of CPU and hand-overs remain [inferred: neither the
+    GPU nor the CPU alone sets 20 fps; the chain of request hand-overs between guest, kernel threads and server is the
+    open question, Fable's step 2]. No single change in sight gives a large step. Paused here by the owner.
+  - **The frame timeline, ready to run (2026-12-03).** The owner's point: totals (fps, CPU %, syscall shares) cannot
+    say where a frame that is short of both CPU and GPU waits. The step-2 trace (2026-12-02, at 9 fps) already did
+    this, but nothing since used it, and the present thread moved the swap off the thread it watched. Brought up to
+    date: the GL server's ring has the present thread's jobs and swaps and the server's slot waits (two writers:
+    atomic index); `frametrace.py` has W_SLOT / W_PT, the SGX's runs from HWPerf mapped to CLOCK_MONOTONIC through the
+    HWT lines (rate from the first and last read, offset from the smallest lag [inferred: the method's error is that
+    lag, ~0.4 ms]) and a Perfetto timeline; `frametl.py` does the restart with tracing, a warm-up, the traced scroll,
+    the dump, the pull and the analysis in one command per step. Tests: `n9_frametrace_test.py` (present-thread case
+    with a wrapping GPU counter), `n9_frametl_test.py`. Not run on the phone yet [doubt: HWPerf enabled by a Menu
+    open/close with qdiag=10, as sgxclock.sh does with targetprobe; the rings' capacity (SCHED 16384, GLREQ 4096)
+    against the time from the scroll's end to the dump].
+    Correction: the SGX clock is 195.2 MHz since patch 0006 (this log above), not the 130 MHz in hwperf_report.py's
+    docstring; frametl records sgx_fck and CM_CLKSEL_SGX with each run.

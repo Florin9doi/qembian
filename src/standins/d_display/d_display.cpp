@@ -13,6 +13,14 @@
 //                                 Programmed into the Syborg fb (PARTIAL_* registers)
 //   ctl 4                         cancel partial display
 //   ctl 5 -> TInt                 partial display active
+//   Belle (d_display.partial_belle: the 808's r_display.dll, through power_save_display_mode.dll; the big-clock
+//   screensaver, docs/research/808-idle-screen.md):
+//   ctl 7 {startRow, endRow, a3, a4}  enter partial mode / move the band (every minute, burn-in): panel rows
+//                                 start..end (inclusive) stay lit. a3 a pointer, a4 = 0 [I: buffer, colour mode];
+//                                 shown in full colour [I]
+//   ctl 8                         leave partial mode (instead of the N95 numbering's screen update)
+//   ctl 9 -> TInt                 query before each ctl 7: 0 (r_display ord24 returns it, starting from 0; the
+//                                 screensaver goes on to ctl 7 with 0 [V], the value's meaning [I])
 //   ctl 10 (screen by value)      select screen: only 0
 //   ctl 11 -> 26 words            capabilities (table below; 23 words on the N73, whose
 //                                 CDisplayDriver keeps 0x5c bytes for them: board config d_display.caps)
@@ -45,6 +53,7 @@ static TInt PitchTurned = 0;			// d_display.pitch_turned: the stride while the p
 										// (portrait panel showing a landscape mode); 0 = FbPitch at every rotation
 static TUint PanelRows = 240;			// d_display.rows
 static TBool PartialCtls = ETrue;		// d_display.partial: controls 3..5 are the partial display mode
+static TBool PartialBelle = EFalse;		// d_display.partial_belle: controls 7/8/9 are Belle's partial display mode
 static TBool PanelCopy = EFalse;		// d_display.panel: the panel shows what ctl 8/9 posted (see PanelUpdate)
 static TBool Posting = EFalse;			// d_display.posting: the posting (overlay) API ctl 15..22 + 44/45, req 0x2001/0x2002,
 										// as the C6-00's d_display.ldd (docs/research/c6-posting-api.md); off = ignored as before
@@ -73,6 +82,8 @@ static void ReadDisplayConfig()
 	// the N95/5800 driver's partial (power save) display mode; the N8's driver has none, and Belle's
 	// TV-out behaviour plugin uses control 3 for something else (args 1,0,1,1; it panics on an error)
 	PartialCtls = BoardConfigInt("d_display.partial", 1) != 0;
+	// Belle's (808) partial mode on controls 7/8/9 (r_display ord15/17/24): the screensaver's big clock
+	PartialBelle = BoardConfigInt("d_display.partial_belle", 0) != 0;
 	PanelCopy = BoardConfigInt("d_display.panel", 0) != 0;
 	Posting = BoardConfigInt("d_display.posting", 0) != 0;
 	Kern::Printf("SYBSTUB: DisplayDriver %s panel, %d caps words, stride %d, %d panel rows",
@@ -320,10 +331,48 @@ static TInt GlSubmit(DThread* aClient, const TUint32* aW)
 	return r;
 	}
 
+// a band from a partial-mode request: start..end panel rows, end inclusive; an exclusive bottom (end = panel rows, the
+// 5730's screensaver) is taken as the last row. EFalse: outside the panel or empty
+static TBool PartialBand(TUint aStart, TUint aEnd, TUint& aEndOut)
+	{
+	aEndOut = aEnd == PanelRows && aStart < aEnd ? PanelRows - 1 : aEnd;
+	return aStart < aEndOut && aEndOut < PanelRows;
+	}
+
+// Belle's partial mode (d_display.partial_belle), controls 7/8/9 (see the top of the file)
+static TInt BellePartialCtl(DThread* aClient, TInt aFn, TAny* a1, const TUint32* aWords)
+	{
+	switch (aFn)
+		{
+	case 7:
+		{
+		TUint end;
+		if (!PartialBand(aWords[0], aWords[1], end))
+			return KErrArgument;
+		SetPartial(ETrue, aWords[0], end, ETrue);
+		Kern::Printf("SYBSTUB: DisplayDriver partial display (Belle) panel rows %d..%d, a3 %08x a4 %d, rotation %d",
+					 aWords[0], end, aWords[2], aWords[3], Rotation);
+		return KErrNone;
+		}
+	case 8:
+		if (PartialActive)
+			Kern::Printf("SYBSTUB: DisplayDriver partial display (Belle) left");
+		SetPartial(EFalse, 0, 0, EFalse);
+		return KErrNone;
+	default:		// 9
+		{
+		TInt v = 0;
+		return Kern::ThreadRawWrite(aClient, a1, &v, sizeof(TInt));
+		}
+		}
+	}
+
 static TInt DisplayCtl(DThread* aClient, TInt aFn, TAny* a1, TAny*, const TUint32* aWords)
 	{
 	if (!PartialCtls && aFn >= 3 && aFn <= 5)
 		return KStubNotHandled;		// not this driver's partial mode: the table / generic answer
+	if (PartialBelle && aFn >= 7 && aFn <= 9)
+		return BellePartialCtl(aClient, aFn, a1, aWords);
 	if (aFn >= 0x7f11 && aFn <= 0x7f13 && !GlOwnerTracked(aClient->iOwningProcess->iId))
 		return KErrNotSupported;
 	switch (aFn)
@@ -388,8 +437,8 @@ static TInt DisplayCtl(DThread* aClient, TInt aFn, TAny* a1, TAny*, const TUint3
 		// the 5730's screensaver passes TRect::iBr.iY, an exclusive bottom: a band down to the last row arrives as
 		// end = panel rows (docs/research/5730-partial-display.md) and was refused with KErrArgument
 		{
-		TUint end = aWords[1] == PanelRows && aWords[0] < aWords[1] ? PanelRows - 1 : aWords[1];
-		if (aWords[0] >= end || end >= PanelRows)
+		TUint end;
+		if (!PartialBand(aWords[0], aWords[1], end))
 			return KErrArgument;
 		SetPartial(ETrue, aWords[0], end, aWords[2] != 0);
 		Kern::Printf("SYBSTUB: DisplayDriver partial display panel rows %d..%d %s, rotation %d -> picture %s",

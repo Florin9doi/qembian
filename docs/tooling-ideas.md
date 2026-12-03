@@ -301,3 +301,9 @@ no kernel change. Record/replay (3) is still open.
   no memory-write op (forcing a branch flag needed a whole new boot); logging catches on hot kernel paths
   (`DTimer::After`, the tick one-shot) from boot stalled the start-up, so add them later with `break` or use
   `?r2==N` conditions; no delta-queue walker (the frozen tick queue was found by walking links by hand).
+- **Live GL server on the N9, from the swap-wait hunt (2026-12-03):** gdb attached to the running server (SCHED_FIFO)
+  stalls the phone (0-2 fps in the measured run), and a gdb killed by `timeout` with breakpoints inserted kills the
+  server at the next hit (end with SIGINT, then `detach`). gdb can't unwind TI's libraries, and an address breakpoint
+  in their Thumb code needs `set arm force-mode thumb` (ARM by default: the server crashed). What worked: the diag
+  build's per-call-site counters (KICKTOT, every 300 presents). Missing: a sampled call-site profile of the server's
+  GPU waits without ptrace (e.g. kickcount.so recording `__builtin_return_address` chains per EVENT_OBJECT_WAIT).

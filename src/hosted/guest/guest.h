@@ -35,7 +35,8 @@ typedef struct xg_context {
 	uint32_t excl_addr;
 	uint32_t excl_size;
 	uint32_t flags;		/* XG_CTX_* */
-	uint32_t pad[2];
+	uint64_t excl_value;	/* the value the ldrex read (zero-extended): a strex stores only if memory still holds it,
+				   checked and stored as one host atomic (a64/README.md "Atomic guest accesses") */
 } xg_context;
 
 enum {
@@ -48,7 +49,8 @@ enum {
 enum { XG_EXC_PREFETCH = 0, XG_EXC_DATA = 1, XG_EXC_UNDEF = 2, XG_EXC_BKPT = 3, XG_EXC_ALIGN = 4 };
 
 /* page rights for the guest (plan 3.4: execute = read on these phones, no XN for user data) */
-enum { XG_PAGE_READ = 1u, XG_PAGE_WRITE = 2u, XG_PAGE_EXEC = 4u, XG_PAGE_CODE = 8u /* a code segment or the ROM */ };
+enum { XG_PAGE_READ = 1u, XG_PAGE_WRITE = 2u, XG_PAGE_EXEC = 4u, XG_PAGE_CODE = 8u /* a code segment or the ROM */,
+       XG_PAGE_ROM = 16u /* the XIP ROM: its bytes never change (the translator may rebuild its metadata from them) */ };
 
 /* ---- engine interface (kernel -> engine) ---- */
 typedef struct xg_engine {

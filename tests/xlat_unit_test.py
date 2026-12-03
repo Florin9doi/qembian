@@ -288,25 +288,36 @@ class Persist(unittest.TestCase):
             self.assertEqual(b['h_conv_bad'], 0)
 
     def test_lazy_units_carry_no_fault_tables_and_fault_exactly(self):
-        """speed round 2 (XR_OPT_LAZY 0x200): records hold no fault table but the meta word (instruction bytes / 2,
-        literal window); the unit's options word has the lazy bit (another configuration never opens it); loaded blocks
-        rebuild their tables on a fault, exactly as translated ones, with and without the guest view"""
+        """speed round 2 (XR_OPT_LAZY 0x200): ROM records (rocode=2) hold no fault table but the meta word (instruction
+        bytes / 2, literal window); the unit's options word has the lazy bits (another configuration never opens it);
+        loaded blocks rebuild their tables on a fault, exactly as translated ones, with and without the guest view.
+        Review 2026-12-02 (finding 4): records of loaded code segments (rocode=1) carry their tables (code there can be
+        replaced under a running block), so their faults need no rebuild"""
         for o in (0x200, ALL | 0x200, ALL | 0x1200):     # 0x1200: + XR_OPT_LAZYLINKS (the same records)
             for g in (0, 1):
-                d, a, b = self.twice('lzf_%d' % g, T.FAULTS, opts=o, mode='faults', gbase=g)
-                self.assertTrue(same_state(a, b), o)
-                self.assertEqual(b['st_translations'], 0, o)
-                self.assertEqual(b['st_guest_faults'], 5, o)
-                self.assertEqual(b['st_meta_misses'], 0, o)
-                self.assertGreater(b['st_meta_rebuilds'], 0, o)
-                for u in units(d):
-                    hdr, recs = read_unit(u)
-                    self.assertTrue(hdr['eopts'] & 0x80000000)
-                    self.assertTrue(recs)
-                    for rc in recs:
-                        self.assertEqual(rc['nfaults'], 0)
-                        self.assertGreater(rc['meta'] & 0xff, 0)
-                        self.assertLessEqual(2 * (rc['meta'] & 0xff), rc['gend'] - rc['pc'])
+                for ro in (2, 1):
+                    d, a, b = self.twice('lzf_%d_%d' % (g, ro), T.FAULTS, opts=o, mode='faults', gbase=g, rocode=ro)
+                    self.assertTrue(same_state(a, b), o)
+                    self.assertEqual(b['st_translations'], 0, o)
+                    self.assertEqual(b['st_guest_faults'], 5, o)
+                    self.assertEqual(b['st_meta_misses'], 0, o)
+                    if ro == 2:
+                        self.assertGreater(b['st_meta_rebuilds'], 0, o)
+                    else:
+                        self.assertEqual(b['st_meta_rebuilds'], 0, o)
+                    nf = 0
+                    for u in units(d):
+                        hdr, recs = read_unit(u)
+                        self.assertEqual(hdr['eopts'] & 0xc0000000, 0xc0000000)
+                        self.assertTrue(recs)
+                        for rc in recs:
+                            nf += rc['nfaults']
+                            self.assertGreater(rc['meta'] & 0xff, 0)
+                            self.assertLessEqual(2 * (rc['meta'] & 0xff), rc['gend'] - rc['pc'])
+                    if ro == 2:
+                        self.assertEqual(nf, 0, o)
+                    else:
+                        self.assertGreater(nf, 0, o)
 
     def test_changed_module_new_identity(self):
         """one instruction changed between runs and the identity with it (a new build of the module): a new unit, the
@@ -412,7 +423,7 @@ class Persist(unittest.TestCase):
         self.assertTrue(read_unit(plain)[0]['ok'])
         # the plain configuration's emitter options: 0, or XB_OPT_GBASE when every run goes through the guest view
         self.assertEqual(read_unit(plain)[0]['eopts'], (0x80 if int(os.environ.get('XR_GBASE', '0'), 16) else 0) |
-                         (0x80000000 if os.environ.get('XU_LAZY') else 0))
+                         (0xc0000000 if os.environ.get('XU_LAZY') else 0))
         h = R('basic', T.BASIC, store=e, opts=0)
         self.assertEqual(h['st_translations'], 0)
 

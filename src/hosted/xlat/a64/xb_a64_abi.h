@@ -53,6 +53,7 @@
 #define XG_OFF_TPIDRURO 332
 #define XG_OFF_EXCL_VALID 336
 #define XG_OFF_FLAGS   348
+#define XG_OFF_EXCL_VALUE 352
 #define XG_CTX_SIZE    360
 #define XG_CTX_DIRTY_BIT 1     /* XG_CTX_DIRTY = 1 << this (guest.h; the svc fast stub tests it) */
 
@@ -188,7 +189,8 @@ _Static_assert(__builtin_offsetof(xg_context, r) == XG_OFF_R && __builtin_offset
                __builtin_offsetof(xg_context, fpscr) == XG_OFF_FPSCR && __builtin_offsetof(xg_context, d) == XG_OFF_D &&
                __builtin_offsetof(xg_context, tpidrurw) == XG_OFF_TPIDRURW &&
                __builtin_offsetof(xg_context, excl_valid) == XG_OFF_EXCL_VALID &&
-               __builtin_offsetof(xg_context, flags) == XG_OFF_FLAGS && sizeof(xg_context) == XG_CTX_SIZE,
+               __builtin_offsetof(xg_context, flags) == XG_OFF_FLAGS &&
+               __builtin_offsetof(xg_context, excl_value) == XG_OFF_EXCL_VALUE && sizeof(xg_context) == XG_CTX_SIZE,
                "xg_context offsets (xb_a64_abi.h)");
 _Static_assert(XG_CTX_DIRTY == 1u << XG_CTX_DIRTY_BIT, "XG_CTX_DIRTY (xb_a64_abi.h)");
 #if __SIZEOF_POINTER__ == 8
@@ -231,8 +233,9 @@ extern char xb_a64_call[];
 extern char xb_a64_svc_exit[];
 extern char xb_a64_lookup[];
 /* XB_OPT_COMPACT stubs, reached by `blr` from a block's out-of-line part with x30 = the address of the stub's data:
- *   fault: two words, XG_EXC_* | insn << 8 | address register << 24, then guest pc | Thumb (a fault exit, exactly as the
- *          inline fault stub: the address register's value goes to fault_addr)
+ *   fault: two words, XG_EXC_* | insn << 8 | address register << 24 | edge << 29, then guest pc | Thumb (a fault exit,
+ *          exactly as the inline fault stub: the address register's value goes to fault_addr; edge: an access that may
+ *          cross 0xC0000000, max(value, 0xC0000000) goes there)
  *   link:  one word, target | Thumb; the stub's `ldr` is 8 bytes before it (link_site = that address: the dispatcher
  *          finds the exit by its stub offset); stop check, then a branch exit
  *   miss:  the inline cache's 8-byte slot is 16 bytes before x30 (link_site = the slot); x2 = xr_thread.jtab, then

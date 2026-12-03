@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -146,8 +147,14 @@ class MainActivity : Activity() {
         details = ScrollView(this).apply {
             addView(col)
             setOnApplyWindowInsetsListener { v, ins ->   // the details stay clear of the status and navigation bars
-                val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(b.left, b.top, b.right, b.bottom)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    v.setPadding(b.left, b.top, b.right, b.bottom)
+                } else {        // Android 10: no WindowInsets.Type (the call crashed the app before its first frame)
+                    @Suppress("DEPRECATION")
+                    v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop, ins.systemWindowInsetRight,
+                        ins.systemWindowInsetBottom)
+                }
                 ins
             }
         }

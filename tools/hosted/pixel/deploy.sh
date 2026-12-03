@@ -67,7 +67,9 @@ if [ "${SEED:-0}" != 1 ] && "${SSH[@]}" "sudo sh -c 'ls /var/lib/qembian/$ROM/nv
     EXCL=(--exclude /seed/); echo "  the phone has its drives (/var/lib/qembian/$ROM): seed/ not sent"
 fi
 if "${SSH[@]}" 'command -v rsync >/dev/null'; then
-    rsync -aS --delete "${EXCL[@]}" -e "ssh -i $KEY -o BatchMode=yes" "$BUNDLE/" "$PHONE:$DEST/"
+    # the phone's own products are not the bundle's: build/ (run.sh build-gl, as root) and Python caches; excluded, so
+    # --delete keeps them (bug 2026-12-01: every deploy after the first build-gl failed with rsync code 23, Permission denied)
+    rsync -aS --delete --exclude /build/ --exclude __pycache__/ "${EXCL[@]}" -e "ssh -i $KEY -o BatchMode=yes" "$BUNDLE/" "$PHONE:$DEST/"
 else
     tar -C "$BUNDLE" --sparse ${EXCL:+--exclude=./seed} -cf - . | "${SSH[@]}" "tar -C $DEST -xf -"
 fi

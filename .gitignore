@@ -105,3 +105,6 @@ models/**/*.exe
 /package-lock.json
 /phones.txt
 /.pi/
+# crash dumps (fuzzer oracle, harnesses) and per-app SDK library symlink farms made by build.sh
+/*.core
+src/n95apps/*/lib

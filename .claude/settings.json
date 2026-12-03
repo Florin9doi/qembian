@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "c=$(jq -r '.tool_input.command // \"\"'); printf '%s' \"$c\" | grep -qE 'sydb[^;&|]*[[:space:]]dbg([[:space:]]|$)|(^|[^_[:alnum:]])gdb([[:space:]]|$)' && printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"PROJECT RULE (symbian-debugging): raw gdb/sydb dbg detected. For IPC, install failures (result -11 / -N error codes), or who-is-blocked-on-whom: load the symbian-debugging skill FIRST and use sydb strace + sydb catch. Use gdb only after strace/catches have narrowed it. See CLAUDE.md and docs/sydb.md.\"}}' || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

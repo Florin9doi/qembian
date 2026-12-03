@@ -1297,6 +1297,7 @@ class ClockPlugin(unittest.TestCase):
         dis = subprocess.run([gcc + 'objdump', '-d', elf], capture_output=True, text=True, check=True).stdout
         self.assertNotRegex(dis, r'\bbl\s+\w+ <__cxa_pure_virtual@plt>', 'a direct call of __cxa_pure_virtual')
 
+
 class ModemStateService(unittest.TestCase):
     """tools/hostbridge/services/modemstate.py in-process (H-modemstate, docs/hostbridge/modemstate.md): the state file
     format (shared with the modem core's sybmodem_radio_parse), set_fake/clear, the guest ops, the phone's radio requests

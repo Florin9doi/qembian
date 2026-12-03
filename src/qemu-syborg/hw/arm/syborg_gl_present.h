@@ -132,6 +132,60 @@ static inline int sygl_strip_hit(int pw, int ph, SyglPlace p, int px, int py)
     return i < SYGL_STRIP_KEYS ? i : SYGL_STRIP_KEYS - 1;
 }
 
+/* ---- idle on an OLED panel (docs/research/808-idle-screen.md): the 808's big-clock screensaver puts the display in
+   partial (power-save) mode (a band of rows stays lit) and then switches the display light off. A host with an OLED
+   panel keeps the panel powered at a low backlight and shows only the band (the key strip black and inert); an LCD
+   host (or no partial mode) switches the panel off. Leaving partial mode or the light coming back: the full screen. */
+enum { SYGL_PANEL_LIT = 0, SYGL_PANEL_IDLE = 1, SYGL_PANEL_DARK = 2 };
+
+/* what the panel shows: light_off = the display light is off (GLCHAN_PANEL_OFF), partial = the frame buffer's
+   PARTIAL_MODE word (bit 0 on), oled = the host's panel is OLED (host profile panel = "oled") */
+static inline int sygl_panel_state(int light_off, unsigned partial, int oled)
+{
+    if (!light_off) {
+        return SYGL_PANEL_LIT;
+    }
+    return oled && (partial & 1) ? SYGL_PANEL_IDLE : SYGL_PANEL_DARK;
+}
+
+/* the partial band on the panel (r = x, y, w, h top-down; the picture's place p, guest size sw x sh): mode bit 2 = a
+   range of picture rows start..end (inclusive), else of columns. 0: no band (partial mode off, outside the picture) */
+static inline int sygl_band_rect(SyglPlace p, int sw, int sh, unsigned mode, unsigned start, unsigned end, int r[4])
+{
+    int rows = (mode & 4) != 0, n = rows ? sh : sw;
+    if (!(mode & 1) || p.w <= 0 || p.h <= 0 || sw <= 0 || sh <= 0 || start > end || start >= (unsigned)n) {
+        return 0;
+    }
+    if (end >= (unsigned)n) {
+        end = n - 1;
+    }
+    if (rows) {
+        int y0 = p.y + (int)((long long)start * p.h / sh), y1 = p.y + (int)((long long)(end + 1) * p.h / sh);
+        r[0] = p.x; r[1] = y0; r[2] = p.w; r[3] = y1 - y0;
+    } else {
+        int x0 = p.x + (int)((long long)start * p.w / sw), x1 = p.x + (int)((long long)(end + 1) * p.w / sw);
+        r[0] = x0; r[1] = p.y; r[2] = x1 - x0; r[3] = p.h;
+    }
+    return 1;
+}
+
+/* the black rectangles around a band on a pw x ph panel (everything but the band, the key strip included): up to 4
+   rectangles {x, y, w, h} into out, returns how many (no band: the whole panel, 1) */
+static inline int sygl_band_mask(int pw, int ph, int have, const int b[4], int out[4][4])
+{
+    int n = 0;
+    if (!have || b[2] <= 0 || b[3] <= 0) {
+        out[0][0] = 0; out[0][1] = 0; out[0][2] = pw; out[0][3] = ph;
+        return 1;
+    }
+    int bx1 = b[0] + b[2], by1 = b[1] + b[3];
+    if (b[1] > 0) { out[n][0] = 0; out[n][1] = 0; out[n][2] = pw; out[n][3] = b[1]; n++; }
+    if (by1 < ph) { out[n][0] = 0; out[n][1] = by1; out[n][2] = pw; out[n][3] = ph - by1; n++; }
+    if (b[0] > 0) { out[n][0] = 0; out[n][1] = b[1]; out[n][2] = b[0]; out[n][3] = b[3]; n++; }
+    if (bx1 < pw) { out[n][0] = bx1; out[n][1] = b[1]; out[n][2] = pw - bx1; out[n][3] = b[3]; n++; }
+    return n;
+}
+
 /* a raw evdev axis value -> a panel pixel (the digitiser's range may differ from the panel's) */
 static inline int sygl_axis(int v, int min, int max, int pixels)
 {

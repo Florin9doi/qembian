@@ -4,7 +4,10 @@ hostbridged's discovery). Original work.
   Backlight(dir)        sysfs backlight class directory: set(percent) -> brightness = percent * max_brightness / 100
   GlPanel(path)         the GL server's channel file (GLCHAN, src/hosted/include/board/syborg_glchan.h): panel power
                         through GLCHAN_W_PANEL, the same word the hosted light model (hlight.cpp) writes; the server
-                        applies it with --kms (DPMS)
+                        applies it with --kms (DPMS); partial_active(): the board's partial (power-save) display band is
+                        on (GLCHAN_W_PARTIAL bit 0: the 808's big-clock screensaver)
+  panel_kind(env)       the host profile's panel: HOST_PANEL "oled" | "lcd" (default lcd); idle_percent(env): the
+                        backlight while an OLED panel shows only the idle band, HOST_IDLE_BRIGHTNESS (default 5)
   Rumble(dev, ...)      evdev FF_RUMBLE on the input device named `dev` (or a path), one effect re-uploaded per play
   record(ctx, svc, **)  fake mode: the call is kept in ctx.records (tests) and logged (hostbridge.log: QEMU sessions)
 """
@@ -53,21 +56,39 @@ class Backlight:
 
 # ---------------------------------------------------------------- panel power through the GL server's channel
 
-W_SRV_BELL, W_SRV_WAITING, W_PANEL = 162, 163, 176
+W_SRV_BELL, W_SRV_WAITING, W_PANEL, W_PARTIAL = 162, 163, 176, 178
 PANEL_ON, PANEL_OFF = 1, 2
+PANELS = ('oled', 'lcd')
+IDLE_PERCENT = 5
+
+
+def panel_kind(env):
+    v = (env.get('HOST_PANEL') or 'lcd').strip().lower()
+    return v if v in PANELS else 'lcd'
+
+
+def idle_percent(env):
+    try:
+        v = int(env.get('HOST_IDLE_BRIGHTNESS') or IDLE_PERCENT)
+    except ValueError:
+        return IDLE_PERCENT
+    return v if 1 <= v <= 100 else IDLE_PERCENT
 SYS_FUTEX = {'aarch64': 98, 'x86_64': 202, 'armv7l': 240, 'armv8l': 240}
 
 
 class GlPanel:
     def __init__(self, path):
         self.fd = os.open(path, os.O_RDWR)
-        self.mm = mmap.mmap(self.fd, (W_PANEL + 2) * 4)
+        self.mm = mmap.mmap(self.fd, (W_PARTIAL + 4) * 4)
 
     def _ld(self, w):
         return struct.unpack_from('<I', self.mm, w * 4)[0]
 
     def _st(self, w, v):
         struct.pack_into('<I', self.mm, w * 4, v & 0xffffffff)
+
+    def partial_active(self):
+        return bool(self._ld(W_PARTIAL) & 1)
 
     def set(self, on):
         self._st(W_PANEL, PANEL_ON if on else PANEL_OFF)

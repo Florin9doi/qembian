@@ -11,6 +11,7 @@
 
 static volatile int PanelW = 1080, PanelH = 2220, GuestW = 360, GuestH = 640, StripPressed = -1, KmsRedraw;
 static int StripOn = 1;
+static volatile int PanelShown = SYGL_PANEL_LIT;
 static struct { int x, y, down, edge, slot, cancel, key; } Out[256];
 static int NOut;
 static void ring_ptr(int x, int y, int down, int edge, int slot, int cancel)
@@ -100,6 +101,18 @@ int main(void)
     SLOT(0); ID(18); XY(540, 2150); SYN();
     SLOT(0); ID(-1); SYN();
     assert(NOut == 2 && Out[0].key >= 0 && Out[0].down && Out[1].key == Out[0].key && !Out[1].down);
+    /* test_808_idle_button_row_inert (2026-12-01, docs/research/808-idle-screen.md): while the OLED panel shows only the
+       big clock's band (idle), the black key strip sends no key and no pointer; lit again, it works */
+    NOut = 0;
+    PanelShown = SYGL_PANEL_IDLE;
+    SLOT(0); ID(30); XY(540, 2150); SYN();
+    SLOT(0); ID(-1); SYN();
+    assert(NOut == 0);
+    PanelShown = SYGL_PANEL_LIT;
+    SLOT(0); ID(31); XY(540, 2150); SYN();
+    SLOT(0); ID(-1); SYN();
+    assert(NOut == 2 && Out[0].key >= 0);
+    NOut = 0;
     /* events lost (SYN_DROPPED): the state is read back; a finger that lifted meanwhile is released */
     NOut = 0;
     SLOT(5); ID(19); XY(600, 600); SYN();

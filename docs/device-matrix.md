@@ -142,7 +142,7 @@ Values from `models/<id>/device.toml` unless noted ([bring-up] = the device's no
 | Profile id | Hosted state (2026-11-28) | How to run | Open |
 |---|---|---|---|
 | nokia-n95-8gb-rm320 | home screen, keypad, screensaver (panel rotation, partial mode, VSYNC); start-up as fast as on the QEMU board | `tools/hosted/phone.py` | GL apps (the host GL server works, not wired by default); sound |
-| nokia-808-rm807 | home screen with its widgets, multitouch, keys, apps, sound; composition and GLES on the host GPU (no-wait draws, H-gl-guest-arrays); settings persist; NFC chip stand-in (Bounce Boing Battle); re3 (GTA III) 30-60 fps on the Pixel 3a; seed past the first-boot wizard | PC: `tools/hosted/phone.py --rom nokia-808-rm807 --gl`; a phone: `docs/symbian-on-your-linux-phone.md` | N8 Delight hosted start-up stall (parked); fault 630 under heavy XTRACE |
+| nokia-808-rm807 | home screen with its widgets, multitouch, keys, apps, sound; composition and GLES on the host GPU (no-wait draws, H-gl-guest-arrays); settings persist; NFC chip stand-in (Bounce Boing Battle); re3 (GTA III) 30-60 fps on the Pixel 3a; the big-clock screensaver as a lit band on OLED hosts (H-idle-band); seed past the first-boot wizard | PC: `tools/hosted/phone.py --rom nokia-808-rm807 --gl`; a phone: `docs/symbian-on-your-linux-phone.md` | N8 Delight hosted start-up stall (parked); fault 630 under heavy XTRACE |
 | others | not tried hosted | - | - |
 
 On a real device (Pixel 3a, postmarketOS; the 808 boots into Symbian as the phone's system, KMS on its panel):

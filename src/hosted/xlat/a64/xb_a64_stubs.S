@@ -286,7 +286,15 @@ xb_a64_fault_stub:
 	ubfx	x17, x16, #24, #5
 	add	x17, x28, x17, lsl #3
 	ldr	w17, [x17, #XR_OFF_SPILL]
-	str	w17, [x28, #XR_OFF_FAULT_ADDR]
+	tbz	w16, #29, 1f
+	// bit 29 (EXC_DATA_EDGE): an access that may cross 0xC0000000 faults at max(address, 0xC0000000), its first
+	// missing byte; flag-free (the host flags are the guest's NZCV), w0 is free (spilled, the exit sets it)
+	and	w0, w17, w17, lsl #1
+	sbfx	w0, w0, #31, #1
+	eor	w17, w17, #0xc0000000
+	and	w17, w17, w0
+	eor	w17, w17, #0xc0000000
+1:	str	w17, [x28, #XR_OFF_FAULT_ADDR]
 	and	w16, w16, #0xffffff
 	str	w16, [x28, #XR_OFF_FAULT]
 	ldr	w1, [x30, #4]

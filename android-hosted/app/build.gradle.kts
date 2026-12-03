@@ -34,6 +34,12 @@ val copySymbian by tasks.registering(Copy::class) {
 }
 
 android {
+    // a call above minSdk without a version check fails the release build (bug 2026-12-03: WindowInsets.Type, API 30,
+    // crashed the app on Android 10 before its first frame); back is eaten on purpose (the phone screen), not a gesture bug
+    lint {
+        fatal += "NewApi"
+        disable += "GestureBackNavigation"
+    }
     namespace = "org.qembian.hosted"
     compileSdk = 36
     ndkVersion = "28.2.13676358"

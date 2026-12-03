@@ -81,3 +81,13 @@ The store stayed at the limit in every run. One test boot writes ~23 MB at modul
   keeping times makes every unit look new (the next trims would then go by size order only within one second).
 - [inferred] Default 1024 MB: the boot plus a day of apps was 166 MB with the 1024-unit cap; Qt-sized modules at ~9x
   code expansion need room. Change it with `XLAT_STORE_MB`.
+
+## One writer per store (review 2026-12-02, finding 6)
+
+Two processes on one store directory raced. `write_run` checks a unit's size when it opens its write handle, so an
+append by the other process made its predicted record offsets wrong. A cut tail truncated a file the other had mapped.
+Now the first process takes an exclusive `flock` on `<store>/writer.lock` for its life (the kernel drops it at exit,
+crash included). A process that cannot get it runs without the store: it translates everything and touches no file.
+The lock file is no unit (only `*.xu` count). Test: tests/nu_store_test.py `test_regression_one_writer_per_store`.
+[inferred] one phone process per store is the only real use (the Pixel's service, the Android app's private dir); a
+second one (a test run against the live store) is the case this guards.

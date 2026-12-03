@@ -153,6 +153,15 @@ class Mirror(unittest.TestCase):
         self.assertNotIn('translateBox.visibility', m)
         self.assertIn('translateBox.isEnabled = nativeHere && ef.has64', m)
 
+    def test_android10_no_api30_calls(self):
+        # bug 2026-12-03: WindowInsets.getInsets(WindowInsets.Type...) (API 30) in the details' insets listener crashed the
+        # app on Android 10 (Realme 5i) before its first frame; now guarded, and lint's NewApi fails the release build
+        m = kt('MainActivity.kt')
+        i = m.index('ins.getInsets(WindowInsets.Type')
+        self.assertIn('Build.VERSION.SDK_INT >= 30', m[i - 200:i])
+        g = open(os.path.join(APP, 'build.gradle.kts')).read()
+        self.assertIn('fatal += "NewApi"', g)
+
     def test_same_probe_sample(self):
         import android_probe_test
         k = re.search(r'private val sample = """(.*?)"""', open(os.path.join(APP, 'src/test/java/org/qembian/hosted/ProbeTest.kt')).read(), re.S).group(1)
