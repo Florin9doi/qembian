@@ -38,3 +38,10 @@ reply 09 13 14 len=7 11 01                                # phonetsy SIM service
 reply 02 0B 0C 00 00                                      # phonetsy SMS (obj 4C) 02 0B: [10] cause 00 = OK [V handler 0x50947bbc]
 reply 02 14 15 00 00                                      # phonetsy SMS (obj 4C) 02 14 {01 00}: [10] = parameter set count; 0 [I, branch 0x509470ec not traced]
 ind 13 00 59 01 08 00                                     # PN_EPOC_TEST msg 1, sub-id 8 to SelfTestServer (filter 0x5036cc22: res 59, [9] 01; dispatcher 0x5036d2a0 reads [10]): case 8 (0x5036c79c) answers and stops its scheduler, so SelfTestServer exits, closes its BTTestServer session, BTTestServer exits and frees btldd's only channel for the BT stack (docs/research/ngage-bluetooth.md) [V code path; I that the CMT ends the boot test session this way]
+reply 09 29 2A @37 37 FF 00                               # 7650 gs.app -> GSMCUS (ETel, synchronous) SIM 09 29 {37}: unanswered blocked Settings [I layout, as GetALSLine]
+reply 3A 01 02 00 01 07 04 32 00                          # 7650 gs.app Display page: PN_LIGHT 3A 01 {00 00 00 00 10}; gs 0x509ec584 waits for resp 02 with a sub-block id 07 and keeps its bytes [2], [3] (0x509ec6ac: +0x48/+0x49) [V]; [10] 00, [11] 1 sub-block, values 0x32 / 0 [I]
+reply 0B 14 15 d1=01 01 00 00 00 00                       # audio setup 0B 14 {01 SB ...} (7650 voice key: SB 06); resp 15: phonetsy 0x50917d48 reads [10], [11] status (0 = OK), [14] (frame >= 15, else EtelServer panics USER 21) [V]
+reply 0B 14 15 d1=05 05 00 00 00 00                       #   0x509088d8 completes the client only when [10] = the request's sub-block SB with its IPC pending: 01 = 0x96, 05 = 0x97/0x98, 06 = 0x99 (SetIhfMode); [14] != 0 -> -6 [V]
+reply 0B 14 15 d1=06 06 00 00 00 00
+reply 0B 19 1A d1=05 05 00                                # audio release 0B 19 {01 SB 01} (7650: voice dialog closing, SB 06); resp 1A: phonetsy 0x50917f58 reads only [10],
+reply 0B 19 1A d1=06 06 00                                #   0x50908ac4 completes the pending IPC when [10] = SB: 06 = 0x99, 05 = 0x97/0x98; unanswered froze Phone.app (idle screen) [V]
