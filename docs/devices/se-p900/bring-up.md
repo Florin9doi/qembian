@@ -66,7 +66,7 @@ entry (0x24000 bytes; the P910i 0x41000).
 | C: | the P910i's DiskOnChip block device and stand-in (H-p910-doc) at the P900's addresses | same udiskonchip code [V] |
 | display | RGB565, DMA finishing 2 ms after enable (H-p800-dma) | videodriver.dll is the P800's generation [V: module]; the logo and the wizard show correct colours [V by eye] |
 | GSM side | `src/qemu-ngage/p910i-ose-replies.txt` = the P910i's table | swbp.dll is the P910i's size; `eka1/tools/swbp_waits.py eka1/p900/core --table ...` finds every stub-checked reply number the same [V] |
-| input | the P910i's model (touch, keypad panel, jog, flip pins) | the pen; the flip (the window's Flip button, `flip-closed`) tested by the owner (2026-11-27); the P900's keypad driver is critakeypad.dll (P800), its keys not checked |
+| input | the P910i's model (touch, keypad panel, jog, flip pins) with `p900_pads[]` | the pen; the flip (the window's Flip button, `flip-closed`) tested by the owner (2026-11-27); `critakeypad.dll` (`0x500D22E0`) uses the same `0x58000900` ADC block (IRQ 26) and `IrqIOPort2` (IRQ 54, GPIO bit 2, `0xB5`), with a single 19-key table (`0x500D26E8`, `h = 85`, no QWERTY) at P900 coordinates; `critajogdial.dll` (`0x500D1FA0`) uses IRQ 42 (`0xA5`/`0xA6`); keys not live-tested yet |
 
 ## Open
 

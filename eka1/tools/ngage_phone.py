@@ -126,18 +126,21 @@ RA2_BUTTONS = [[('Cover: left soft', 'f1'), ('Select', 'ret'), ('Right soft', 'f
                 ('Contacts', 'f5'), ('Documents', 'f6'), ('Calendar', 'f7'), ('My own', 'f8')]]
 
 
+P800_BUTTONS = [[('Confirm', 'f6'), ('Jog ▲', 'up'), ('Camera', 'f8')],
+                [('Jog Back', 'f5'), ('Jog ▼', 'down'), ('Jog Fwd', 'f7')]]
+
 # Sony Ericsson P910i (p910i_input.c maps them): the flip keypad's pads (flip closed: digits, *, #,
 # F1-F4 the four keys above them; flip open: the QWERTY letters, Backspace, Enter, Space, Shift,
 # comma, period, Alt = RightFunc), F5-F7 the corner pads, Enter = (1023, 1023) = Confirm [I],
-# arrows up/down = jog dial, F8 = side key, F9 = flip. The pen is the mouse on the screen.
+# arrows up/down = jog dial, F8 = camera, F9 = flip. The pen is the mouse on the screen.
 P910_KEYS = dict(QWERTY)
 P910_KEYS.update({Qt.Key.Key_NumberSign: 'backslash', Qt.Key.Key_Asterisk: 'kp_multiply'})
-P910_BUTTONS = [[('Jog ▲', 'up'), ('Jog ▼', 'down'), ('Confirm', 'ret'), ('Side', 'f8'),
-                 ('Pad F1', 'f1'), ('Pad F2', 'f2'), ('Pad F3', 'f3'), ('Pad F4', 'f4')],
-                [('1', '1'), ('2', '2'), ('3', '3'), ('4', '4'), ('5', '5'), ('6', '6'),
-                 ('Corner F5', 'f5'), ('Corner F7', 'f7')],
-                [('7', '7'), ('8', '8'), ('9', '9'), ('*', 'kp_multiply'), ('0', '0'), ('#', 'backslash'),
-                 ('Back', 'backspace'), ('Space', 'spc')]]
+P910_BUTTONS = [[('OK', 'f1'), ('Back', 'f2'), ('C', 'f3'), ('Options', 'f4')],
+                [('Jog ▲', 'up'), ('1', '1'), ('2', '2'), ('3', '3')],
+                [('Confirm', 'f6'), ('4', '4'), ('5', '5'), ('6', '6')],
+                [('Jog ▼', 'down'), ('7', '7'), ('8', '8'), ('9', '9')],
+                [('Jog Back', 'f5'), ('*', 'kp_multiply'), ('0', '0'), ('#', 'backslash')],
+                [('Jog Fwd', 'f7'), ('Camera', 'f8')]]
 
 
 # Nokia 7710 (nokia7710_input.c RM12_KEYS maps the qcodes to ekeyp's matrix)
@@ -259,7 +262,7 @@ class Phone(QtWidgets.QWidget):
             self.labels[0].installEventFilter(self)       # the pen
         rows = {'nokia9210': RAE3_BUTTONS, 'nokia9210i': RAE3_BUTTONS,
                 'nokia9300': RA2_BUTTONS, 'nokia9300i': RA2_BUTTONS, 'nokia9500': RA2_BUTTONS,
-                'p800': P910_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
+                'p800': P800_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
                 'nokia7650': N7650_BUTTONS, 'ngage': NGAGE_BUTTONS,
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
