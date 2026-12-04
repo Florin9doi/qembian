@@ -2,8 +2,14 @@
 
 The phone's IR link (UDP) carries the raw SIR byte stream (docs/devices/nokia-6600-nhl10/infrared.md). This
 script is the other phone: a small IrDA endpoint with SIR framing + FCS, IrLAP, IrLMP/IAS and TinyTP. OBEX
-remains the default; --protocol irtranp selects the in-file IrCOMM cooked 3-Wire + SCEP + bFTP implementation.
-No companion Python module is required.
+remains the default; --protocol irtranp selects the in-file IrCOMM cooked 3-Wire + SCEP + bFTP implementation;
+--protocol rfsd is the Nokia 9000/9110 PC link (IrCOMM + the phone's DLE frames + its remote shell). No companion
+Python module is required.
+
+  # Nokia 9110: start the script, then on the phone System, Infrared activation, Activate
+  python3 ngage_irsend.py --protocol rfsd --list            # the phone's current folder (B:\\NOKIA)
+  python3 ngage_irsend.py --protocol rfsd note.txt          # store files there
+  python3 ngage_irsend.py --protocol rfsd --get '*.TXT' --out got/
 
   python3 eka1/tools/ngage_phone.py --model nokia6600 --phone ir-1 --irda a
   # on the phone: Menu, Connect., Infrared (it listens for about two minutes)
@@ -2158,6 +2164,501 @@ def receive_printer_files(a, link):
     return 0 if total or not a.once else 1
 
 
+# ---------------------------------------------------------------- Nokia 9000/9110 PC link (--protocol rfsd)
+#
+# What the 9110 (GEOS 3.0, uk608) speaks after System, Infrared activation, Activate [V: captured from the phone,
+# 2026-12-04, and read in its code in RAM]. It is not the Geoworks RFSD RPC (rfsd.geo: FSFunction calls in SLIP-like
+# packets on socket SID_RFSD): no rfsd geode is loaded, and the bytes are a remote DOS-style shell instead. The
+# phone is IrLAP primary: it discovers us, reads IAS IrDA:IrCOMM, connects to IrCOMM (cooked, 9-wire service type in
+# its control channel) and then talks a byte stream:
+#
+#   raw "ESC R B", then everything in DLE frames (0x95 = DLE, doubled inside a frame):
+#     data   95 SEQ <data> 95 02 CRCLO CRCHI      SEQ 0/1 alternates per sender; CRC-16/CCITT-FALSE (poly 1021,
+#     ack    95 (4+SEQ) CRCLO CRCHI               init FFFF) over SEQ, data, 02 (the ack: over 4+SEQ) [V]
+#     status 95 SEQ <data> 95 03 X CRC / 95 03 X CRC   error byte X piggy-backed [I: from the sender code, not seen]
+#   stop-and-wait: a sender waits for the ack of each frame (the phone retries 3 times) and ignores data frames
+#   that arrive while it waits [V: a frame we sent then was never acked], so we retransmit until acked.
+#
+#   On top: commands "ESC XY args !" (XF: "ESC XF sub name NUL ..."), each answered by its output, the prompt
+#   "<cwd>>", ";" when EB (echoback) is on and "ESC ACK" / "ESC NAK code" when AK (acknowledge) is on [V].
+#   The phone's server table [V, RAM]: XF LS CD MD RD RF MV CP EX LL LM AD FS EB AK DD DX RB RK FZ RE BT ND FB FA.
+#   Both ends are client and server: right after connecting the phone probes us (EB on, AK on, CD ., AK off,
+#   EB off; we answer as a PC at C:\), then waits for our commands.
+#
+#   XF 04 name NUL     the phone sends the matching files (wildcards work): per file FF name NUL size(4, LE) data
+#                      80; then 02 and ESC ACK [V: seen]
+#   XF 01 name NUL size(4, LE) data 80   the phone stores a file in its current directory, answers ESC ACK [V]
+#   LS pattern !       a DOS-style dir listing (name, size or <DIR>, date, time); ESC NAK when nothing matches [V]
+#   CD path ! / CD . ! change / print the current directory (the phone starts in B:\NOKIA) [V]
+#   [doubt] The phone never answers our closing EB off (AK off is answered); harmless, the link goes down next.
+#   [doubt] XF 04 on a missing or open file stalls the phone after FF (see N9kSession.get).
+
+N9K_DLE = 0x95
+N9K_ESC = b'\x1b'
+
+
+def n9k_crc(data, crc=0xFFFF):
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def _n9k_stuff(b):
+    return bytes(b).replace(b'\x95', b'\x95\x95')
+
+
+def n9k_data_frame(seq, data):
+    return (b'\x95' + bytes([seq]) + _n9k_stuff(data) + b'\x95\x02' +
+            _n9k_stuff(n9k_crc(bytes([seq]) + bytes(data) + b'\x02').to_bytes(2, 'little')))
+
+
+def n9k_ack_frame(seq):
+    v = 4 + seq
+    return b'\x95' + bytes([v]) + _n9k_stuff(n9k_crc(bytes([v])).to_bytes(2, 'little'))
+
+
+class N9kFrameParser:
+    """Bytes in, events out: ('raw', bytes) outside frames, ('data', seq, payload, status), ('ack', seq),
+    ('bad', bytes) for a frame with a wrong CRC (status: None, or the byte after a 95 03 end)."""
+
+    def __init__(self):
+        self.buf = bytearray()
+
+    def feed(self, data):
+        self.buf += data
+        out = []
+        while self.buf:
+            i = self.buf.find(b'\x95')
+            if i:
+                n = len(self.buf) if i < 0 else i
+                out.append(('raw', bytes(self.buf[:n])))
+                del self.buf[:n]
+                continue
+            ev = self._frame()
+            if ev is None:
+                break
+            out.append(ev)
+        return out
+
+    def _unstuff(self, k, n):
+        """n bytes from buf[k:], undoing DLE doubling: (bytes, next index) or None when more input is needed."""
+        got = bytearray()
+        while len(got) < n:
+            if k >= len(self.buf):
+                return None
+            if self.buf[k] == N9K_DLE:
+                if k + 1 >= len(self.buf):
+                    return None
+                k += 1
+            got.append(self.buf[k])
+            k += 1
+        return bytes(got), k
+
+    def _frame(self):
+        b = self.buf
+        if len(b) < 2:
+            return None
+        x = b[1]
+        if x in (3, 4, 5):                  # ack: 95 4+SEQ CRC; bare status: 95 03 X CRC
+            r = self._unstuff(2, 3 if x == 3 else 2)
+            if r is None:
+                return None
+            got, k = r
+            raw = bytes(b[:k])
+            del b[:k]
+            body = bytes([x]) + got[:-2]
+            if int.from_bytes(got[-2:], 'little') != n9k_crc(body):
+                return ('bad', raw)
+            return ('ack', x - 4) if x != 3 else ('data', None, b'', got[0])
+        if x not in (0, 1):
+            del b[:2]                       # not a frame start
+            return ('bad', bytes([N9K_DLE, x]))
+        j, data = 2, bytearray()
+        while True:                         # data frame: 95 SEQ data 95 02|03 [X] CRC
+            if j + 1 >= len(b):
+                return None
+            if b[j] != N9K_DLE:
+                data.append(b[j])
+                j += 1
+                continue
+            end = b[j + 1]
+            if end == N9K_DLE:
+                data.append(N9K_DLE)
+                j += 2
+                continue
+            if end not in (2, 3):
+                del b[:j]
+                return ('bad', b'')
+            r = self._unstuff(j + 2, 3 if end == 3 else 2)
+            if r is None:
+                return None
+            got, k = r
+            raw = bytes(b[:k])
+            del b[:k]
+            status = got[0] if end == 3 else None
+            if int.from_bytes(got[-2:], 'little') != n9k_crc(bytes([x]) + bytes(data) + bytes([end]) + got[:-2]):
+                return ('bad', raw)
+            return ('data', x, bytes(data), status)
+
+
+class N9kLink:
+    """The phone's DLE link over a cooked IrCOMM TinyTP connection: stop-and-wait both ways."""
+    FRAME_MAX = 512                         # the phone's receive buffer holds 1024 data bytes [V: 0x8B4..0xCB4]
+
+    def __init__(self, lmp, ttp, timeout):
+        self.lmp, self.ttp, self.timeout = lmp, ttp, timeout
+        self.parser = N9kFrameParser()
+        self.rx = bytearray()               # the phone's stream, frames delivered in order
+        self.raw = bytearray()              # bytes outside frames (ESC R B, a fallback ESC AK off!)
+        self.txseq, self.last_rx, self.acked = 0, None, set()
+        self.status = None
+
+    def _ircomm(self, data):
+        room = max(1, self.ttp.pdu_max - 1)
+        for i in range(0, len(data), room):
+            self.ttp.queue(ircomm_frame(data[i:i + room]))
+
+    def pump(self):
+        if self.ttp.closed:
+            raise LinkLost('the phone closed the IrCOMM connection')
+        while self.ttp.rx_sdus:
+            try:
+                _ctl, user = parse_ircomm_frame(self.ttp.rx_sdus.pop(0))
+            except ProtocolError as e:
+                log('bad IrCOMM frame: %s' % e, 2)
+                continue
+            for ev in self.parser.feed(user):
+                self._event(ev)
+        self.ttp.service()
+        self.lmp.pump()
+
+    def _event(self, ev):
+        kind = ev[0]
+        if kind == 'raw':
+            self.raw += ev[1]
+            log('  phone raw: %r' % ev[1], 3)
+        elif kind == 'ack':
+            self.acked.add(ev[1])
+        elif kind == 'data':
+            _, seq, data, status = ev
+            self._ircomm(n9k_ack_frame(seq if seq is not None else 0))
+            if status is not None:
+                self.status = status
+            if seq is None or seq != self.last_rx:
+                self.last_rx = seq
+                self.rx += data
+                log('  phone: %r' % data, 3)
+        else:
+            log('  bad frame from the phone: %s' % ev[1].hex(), 2)
+
+    def send(self, data):
+        for i in range(0, len(data), self.FRAME_MAX):
+            self._send_frame(bytes(data[i:i + self.FRAME_MAX]))
+
+    def _send_frame(self, chunk):
+        seq = self.txseq
+        frame = n9k_data_frame(seq, chunk)
+        for _ in range(8):
+            self.acked.discard(seq)
+            self._ircomm(frame)
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                self.pump()
+                if seq in self.acked:
+                    self.txseq ^= 1
+                    return
+        raise LinkLost('the phone did not acknowledge a frame')
+
+    def wait(self, cond, timeout=None, what='the phone'):
+        end = time.monotonic() + (self.timeout if timeout is None else timeout)
+        while not cond():
+            if time.monotonic() > end:
+                raise LinkLost('timed out waiting for %s' % what)
+            self.pump()
+
+    def take(self, n, timeout=None):
+        self.wait(lambda: len(self.rx) >= n, timeout, '%d bytes' % n)
+        out = bytes(self.rx[:n])
+        del self.rx[:n]
+        return out
+
+    def take_until(self, delim, timeout=None):
+        self.wait(lambda: delim in self.rx, timeout, repr(delim))
+        k = self.rx.index(delim) + len(delim)
+        out = bytes(self.rx[:k])
+        del self.rx[:k]
+        return out
+
+
+class N9kSession:
+    """Our side of a connected phone: answer its probe as a PC, then run commands on it."""
+    PC_CWD = b'C:\\'
+
+    def __init__(self, link):
+        self.link = link
+        self.echo = self.ak = False         # our server's EB / AK state (the phone's probe sets them)
+        self.probed = False
+        self.prompt = None
+
+    # -- our server: the phone's probe
+    def serve(self):
+        """Answer the commands the phone has sent us (whole ones only). Returns True when one was handled."""
+        rx = self.link.rx
+        while rx and rx[0] in (0x00, 0x0A, 0x0D):
+            del rx[0]
+        if len(rx) < 3 or rx[:1] != N9K_ESC:
+            if rx and rx[:1] != N9K_ESC:
+                log('  unexpected from the phone: %r' % bytes(rx), 2)
+                rx.clear()
+            return False
+        op = bytes(rx[1:3])
+        if op in (b'RK', b'RB'):            # link reset: no answer [V: the phone's own RK handler]
+            del rx[:3]
+            return True
+        k = rx.find(b'!', 3)
+        if k < 0:
+            return False
+        arg = bytes(rx[3:k])
+        del rx[:k + 1]
+        log('  phone asks %s %r' % (op.decode('latin-1'), arg), 2)
+        out = b''
+        if op == b'EB':
+            self.echo = arg == b'on'
+            if not self.echo:
+                self.probed = True
+        elif op == b'AK':
+            self.ak = arg == b'on'
+        elif op == b'CD' and arg == b'.':
+            out = self.PC_CWD               # the phone strips the ">;" after it [V: its client code]
+        elif op == b'FS':
+            out = b'0'                      # free bytes on our "PC" [I: nothing is stored here]
+        reply = out + b'>' if out else b'\n\r' + self.PC_CWD + b'>'
+        if self.echo:
+            reply += b';'
+        if self.ak:
+            reply += b'\x1bACK' if op in (b'EB', b'AK', b'CD', b'FS') else b'\x1bNAK\x01'
+        self.link.send(reply)
+        return True
+
+    def wait_probe(self, quiet=4.0):
+        """Serve the phone's probe; done when it turns echoback off, or after `quiet` s without a command."""
+        last = time.monotonic()
+        while not self.probed and time.monotonic() - last < quiet:
+            if self.serve():
+                last = time.monotonic()
+            self.link.pump()
+        log('the phone is ready', 1)
+
+    # -- our client
+    def reply(self, timeout=None):
+        """The rest of a command's answer up to ESC ACK / ESC NAK x (AK on): (ok, text without prompt)."""
+        data = bytearray()
+        end = time.monotonic() + (self.link.timeout if timeout is None else timeout)
+        while True:
+            i = self.link.rx.find(b'\x1bACK')
+            j = self.link.rx.find(b'\x1bNAK')
+            if i >= 0 and (j < 0 or i < j):
+                data += self.link.rx[:i]
+                del self.link.rx[:i + 4]
+                return True, self._text(data)
+            if j >= 0 and len(self.link.rx) > j + 4:
+                code = self.link.rx[j + 4]
+                data += self.link.rx[:j]
+                del self.link.rx[:j + 5]
+                return False, self._text(data) + ('\n(error %d)' % code)
+            if time.monotonic() > end:
+                raise LinkLost('timed out waiting for the phone\'s answer')
+            self.link.pump()
+
+    def _text(self, data):
+        t = bytes(data).decode('cp850', 'replace').replace('\r', '')
+        t = t.rstrip(';')
+        lines = t.strip('\n').split('\n')
+        if lines and lines[-1].endswith('>'):
+            self.prompt = lines.pop()[:-1]        # the prompt: the phone's current directory
+        return '\n'.join(lines)
+
+    def command(self, op, arg=b'', ack=True):
+        self.link.send(N9K_ESC + op + arg + b'!')
+        if ack:
+            return self.reply()
+        self.link.take_until(b';')
+        return True, ''
+
+    def start(self):
+        self.command(b'EB', b'on', ack=False)
+        ok, _ = self.command(b'AK', b'on')
+        if not ok:
+            raise LinkLost('the phone refused AK on')
+
+    def stop(self):
+        """AK off, EB off: the phone's server as its own probe left it. Best effort: the link goes down next."""
+        try:
+            self.link.send(N9K_ESC + b'AKoff!')
+            self.link.take_until(b';', 10)
+            self.link.send(N9K_ESC + b'EBoff!')
+            self.link.take_until(b'>', 3)
+        except LinkLost as e:
+            log('closing the session: %s' % e, 2)
+
+    def cwd(self):
+        self.prompt = None
+        ok, _ = self.command(b'CD', b'.')
+        return self.prompt if ok else None
+
+    def put(self, name, data, progress):
+        """XF 01: store `data` as `name` in the phone's current directory."""
+        self.link.send(N9K_ESC + b'XF\x01' + name.encode('cp850', 'replace') + b'\0' +
+                       struct.pack('<I', len(data)))
+        for i in range(0, len(data), 1024):
+            self.link.send(data[i:i + 1024])
+            progress(min(i + 1024, len(data)))
+        self.link.send(b'\x80')            # the byte after the data, as the phone sends it [V: seen]; the
+                                            # receiver reads and drops it [V: its code]
+        return self.reply(timeout=max(self.link.timeout, 60))
+
+    def get(self, pattern, out_dir):
+        """XF 04: the phone sends every file matching `pattern`. Returns the paths saved."""
+        self.link.send(N9K_ESC + b'XF\x04' + pattern.encode('cp850', 'replace') + b'\0')
+        saved = []
+        while True:
+            self.link.wait(lambda: any(b in self.link.rx for b in (b'\xff', b'\x02', b'\x1b')), None,
+                           'the phone\'s file')
+            rx = self.link.rx
+            k = min(rx.find(c) for c in (b'\xff', b'\x02', b'\x1b') if rx.find(c) >= 0)
+            mark = rx[k]
+            del rx[:k + (mark != 0x1B)]
+            if mark != 0xFF:
+                break                                       # 02 = no more files; ESC = an early ACK / NAK
+            # FF goes out before the phone opens the file; when that fails its code sends a message and 02
+            # instead of the name, but nothing more arrives: a missing name and a file the phone holds open
+            # (GEOS.INI, TOKEN_DA.000) both stall after FF [V: seen; [doubt] where it blocks]. n9k_run checks
+            # with LS first, so only the second case gets here.
+            try:
+                self.link.wait(lambda: any(c in self.link.rx for c in (b'\0', b'\x02')), 20, 'the file name')
+            except LinkLost:
+                raise LinkLost('the phone stopped answering after FF: it could not open %s (a file in use, such '
+                               'as GEOS.INI or TOKEN_DA.000?); cancel IR activation on the phone' % pattern)
+            k0, k2 = self.link.rx.find(b'\0'), self.link.rx.find(b'\x02')
+            if k2 >= 0 and (k0 < 0 or k2 < k0):
+                text = self._text(self.link.rx[:k2])
+                del self.link.rx[:k2 + 1]
+                log('the phone could not send %s: %s' % (pattern, text.strip()))
+                break
+            name = self.link.take_until(b'\0')[:-1].decode('cp850', 'replace')
+            size = struct.unpack('<I', self.link.take(4))[0]
+            body, t0 = bytearray(), time.monotonic()
+            while len(body) < size:
+                self.link.wait(lambda: self.link.rx, None, 'file data')
+                n = min(size - len(body), len(self.link.rx))
+                body += self.link.rx[:n]
+                del self.link.rx[:n]
+                sys.stderr.write('\r%s: %d/%d bytes (%.1f kB/s)' % (name, len(body), size,
+                                                                     len(body) / max(time.monotonic() - t0, 1e-3) / 1e3))
+            sys.stderr.write('\n')
+            st = self.link.take(1)[0]             # the byte the sender adds after the data: 80 [V: seen]
+            if st != 0x80:
+                log('the phone ended %s with %02x' % (name, st), 1)
+            saved.append(_n9k_save(out_dir, name, bytes(body)))
+            log('received %s (%d bytes) -> %s' % (name, size, saved[-1]))
+        ok, text = self.reply()
+        if not ok or not saved:
+            log('the phone: %s' % (text.strip() or ('no file matches %s' % pattern)))
+        return saved
+
+
+def _n9k_save(out_dir, name, body):
+    name = os.path.basename(name.replace('\\', '/')).strip().lstrip('.')
+    name = ''.join(ch for ch in name if ch >= ' ' and ch not in '<>:"|?*') or 'received.bin'
+    base, ext = os.path.splitext(name)
+    path, n = os.path.join(out_dir, name), 1
+    while os.path.exists(path):
+        path = os.path.join(out_dir, '%s-%d%s' % (base, n, ext))
+        n += 1
+    with open(path, 'wb') as fh:
+        fh.write(body)
+    return path
+
+
+def n9k_session(a, link, work):
+    """Wait for the phone's IR activation, answer its probe, then run work(session)."""
+    nick = a.nick.encode('latin-1')
+    log('waiting for the phone as "%s" (on the 9110: System, Infrared activation, Activate)' % a.nick)
+    lap = IrLap(link, ftimer=a.ftimer, link_timeout=a.timeout)
+    end = time.monotonic() + (3600 if a.wait is None else a.wait)
+    dev = lap.listen(end, nick)
+    if not dev:
+        log('the phone did not connect')
+        return 2
+    log('"%s" connected' % dev[1], 1)
+    lmp = IrLmp(lap, nick)
+    _irtranp_ias(lmp)
+    ttps = []
+    lmp.listeners[IRCOMM_LSAP] = lambda theirs, udata: ttps.append(
+        TinyTp(lmp, IRCOMM_LSAP, theirs, accept=udata, preserve_sdus=True)) or ttps[-1]
+    try:
+        lmp.wait(lambda: ttps, a.timeout, 'the phone\'s IrCOMM connection')
+        s = N9kSession(N9kLink(lmp, ttps[0], a.timeout))
+        s.link.wait(lambda: b'\x1bRB' in s.link.raw or s.link.rx, a.timeout, 'the phone\'s ESC R B')
+        s.wait_probe()
+        s.start()
+        rc = work(s)
+        s.stop()
+        return rc
+    except LinkLost as e:
+        sys.stderr.write('\n')
+        log('error: %s' % e)
+        return 1
+    finally:
+        try:
+            lap.disconnect()
+        except (LinkLost, OSError):
+            pass
+
+
+def n9k_run(a, link):
+    def work(s):
+        log('phone directory: %s' % s.cwd())
+        if a.cd:
+            ok, text = s.command(b'CD', a.cd.encode('cp850', 'replace'))
+            if not ok:
+                log('CD %s failed: %s' % (a.cd, text.strip()))
+                return 1
+            log('now in %s' % s.cwd())
+        rc = 0
+        if a.list is not None:
+            ok, text = s.command(b'LS', (a.list or '*.*').encode('cp850', 'replace'))
+            print(text.strip('\n'))
+            rc |= 0 if ok else 1
+        for path in a.files:
+            with open(path, 'rb') as fh:
+                data = fh.read()
+            i = a.files.index(path)
+            name = a.name[i] if i < len(a.name) else os.path.basename(path)
+            t0 = time.monotonic()
+
+            def progress(n, name=name, total=len(data), t0=t0):
+                sys.stderr.write('\r%s: %d/%d bytes (%.1f kB/s)' % (name, n, total,
+                                                                     n / max(time.monotonic() - t0, 1e-3) / 1e3))
+            ok, text = s.put(name, data, progress)
+            sys.stderr.write('\n')
+            log(('sent %s' if ok else 'the phone refused %s') % name + ('' if ok else ': ' + text.strip()))
+            rc |= 0 if ok else 1
+        if a.get:
+            os.makedirs(a.out, exist_ok=True)
+            for pattern in a.get:
+                ok, text = s.command(b'LS', pattern.encode('cp850', 'replace'))
+                if not ok:                  # XF on a name that matches nothing stalls the phone (see get)
+                    log('no file on the phone matches %s' % pattern)
+                    rc = 1
+                elif not s.get(pattern, a.out):
+                    rc = 1
+        return rc
+    return n9k_session(a, link, work)
+
+
 # ---------------------------------------------------------------- main
 
 EXT_TYPES = {'.vcf': 'text/x-vcard', '.vcs': 'text/x-vcalendar', '.jad': 'text/vnd.sun.j2me.app-descriptor',
@@ -2259,7 +2760,8 @@ def main():
     global VERBOSE, DISCOVERY_HINTS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('files', nargs='*', help='files to send; none = receive what the phone sends')
-    ap.add_argument('--protocol', choices=('obex', 'irtranp'), default='obex', help='transfer protocol (default: obex)')
+    ap.add_argument('--protocol', choices=('obex', 'irtranp', 'rfsd'), default='obex',
+                    help='transfer protocol (default: obex; rfsd = the Nokia 9000/9110 PC link)')
     ap.add_argument('--link', default='b', help='our end of the link: a, b, udp:..., tcp:..., tcp-listen:... '
                     '(default b: the phone runs with --irda a)')
     ap.add_argument('--name', action='append', default=[], help='send: name shown on the phone (once per file, in '
@@ -2269,6 +2771,11 @@ def main():
     ap.add_argument('--out', default='.', help='receive: folder for the files (default: the current one)')
     ap.add_argument('--once', action='store_true', help='receive: stop after the first connection')
     ap.add_argument('--printer', action='store_true', help='receive as an IrLPT printer: a phone\'s Print, Connection type Infrared (default: an OBEX inbox)')
+    ap.add_argument('--get', action='append', default=[], metavar='PATTERN',
+                    help='rfsd: fetch the phone\'s files matching PATTERN into --out (repeatable)')
+    ap.add_argument('--list', nargs='?', const='', default=None, metavar='PATTERN',
+                    help='rfsd: list the phone\'s folder (default *.*)')
+    ap.add_argument('--cd', default=None, metavar='DIR', help='rfsd: change the phone\'s folder first')
     ap.add_argument('--nick', default='qembian', help='our device name, as the phone lists it (default qembian)')
     ap.add_argument('--wait', type=float, default=None, help='seconds to look for (send, default 120) or wait '
                     'for (receive, default for ever) the phone')
@@ -2282,11 +2789,13 @@ def main():
     VERBOSE = a.verbose + 1
     DISCOVERY_HINTS = (bytes.fromhex(a.hints) if a.hints is not None else
                        PRINTER_HINTS if a.printer else
-                       (bytes([0x80, 0x24]) if a.protocol == 'irtranp' else bytes([0x80, 0x20])))
+                       (bytes([0x80, 0x24]) if a.protocol in ('irtranp', 'rfsd') else bytes([0x80, 0x20])))
     link = Link(a.link)
     try:
         if a.printer:
             return receive_printer_files(a, link)
+        if a.protocol == 'rfsd':
+            return n9k_run(a, link)
         if a.protocol == 'irtranp':
             return send_irtranp_files(a, link) if a.files else receive_irtranp_files(a, link)
         return send_files(a, link) if a.files else receive_files(a, link)
