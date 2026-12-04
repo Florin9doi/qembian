@@ -1,0 +1,32 @@
+--- a/hw/block/pflash_cfi01.c	2026-12-04 09:21:33.814886634 +0200
++++ b/hw/block/pflash_cfi01.c	2026-12-04 09:21:33.826886674 +0200
+@@ -101,6 +101,7 @@
+      */
+     uint8_t write_buffer_log2;
+     bool nor_program;               /* qembian: programming ANDs with the old contents */
++    bool status_keeps_ready;        /* qembian: Clear Status leaves SR.7 (ready) set */
+     hwaddr cmd_offset;
+ };
+ 
+@@ -532,7 +533,12 @@
+             break;
+         case 0x50: /* Clear status bits */
+             trace_pflash_write(pfl->name, "clear status bits");
+-            pfl->status = 0x0;
++            /*
++             * qembian: Clear Status clears the error bits; SR.7 is the write state machine's "ready",
++             * which an idle Intel chip keeps at 1 (status-keeps-ready). The Nokia 9000's TrueFFS
++             * clears status and then polls SR.7 after every erase: with 0 here it waited for ever.
++             */
++            pfl->status = pfl->status_keeps_ready ? 0x80 : 0x0;
+             goto mode_read_array;
+         case 0x60: /* Block (un)lock */
+             trace_pflash_write(pfl->name, "block unlock");
+@@ -963,6 +969,7 @@
+     DEFINE_PROP_UINT32("partition-size", PFlashCFI01, partition_size, 0),
+     DEFINE_PROP_UINT8("write-buffer-log2", PFlashCFI01, write_buffer_log2, 0),
+     DEFINE_PROP_BOOL("nor-program", PFlashCFI01, nor_program, false),
++    DEFINE_PROP_BOOL("status-keeps-ready", PFlashCFI01, status_keeps_ready, false),
+     /* width here is the overall width of this QEMU device in bytes.
+      * The QEMU device may be emulating a number of flash devices
+      * wired up in parallel; the width of each individual flash

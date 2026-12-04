@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ngage_phone: an emulator window for the virtual EKA1 phones (N-Gage, N-Gage QD, 6600, 7650, 3230, 6630, 7710, 9500, P800, P900, P910i; like `sydb phone`).
+"""ngage_phone: an emulator window for the virtual EKA1 phones (N-Gage, N-Gage QD, 6600, 7650, 3230, 6630, 7710, 9000, 9210, 9500, P800, P900, P910i, SX1; like `sydb phone`).
 
   python3 eka1/tools/ngage_phone.py [--model ngageqd|ngage|nokia6600|nokia7650|nokia7710|nokia9500|p800|p900|p910i] [--phone NAME] [--fresh]
                                     [--scale 2] [--keep] [--irda a|b|udp:...]
@@ -21,7 +21,7 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   press is a long press.
   Host keyboard: arrows, Enter = select, F1/F2 = left/right softkey, F3 = call (green),
   F4 = end (red), F5 = menu, Backspace = clear, Shift = edit, 0-9, * and #, F12 = power.
-- Infrared (6600, 6260, 9210, 9500 ...): --irda a on one phone and --irda b on another (different --phone names)
+- Infrared (6600, 6260, 9210, 9500, 9000, 9110 ...): --irda a on one phone and --irda b on another (different --phone names)
   links them; eka1/tools/ngage_irsend.py takes end b for a phone on a. 6600: Menu, Connect., Infrared to receive,
   an item's Send, Via infrared to send. 9210: Menu, Tools, Receive via infrared; File, Send, Via infrared. 9500:
   Chr + Right turns infrared on; a Calendar entry's File, Send, Via infrared (docs/eka1-ngage.md "Infrared").
@@ -45,6 +45,15 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   pads: with the flip closed 0-9, * and # (or \\), F1-F4 the keys above the digits; with it open the
   QWERTY letters, Backspace, Enter, Space, Shift, comma, period; F5-F7 the corner pads, Enter =
   Confirm, Up/Down = the jog dial, F8 = the side key (p910i_input.c; key names partly [I]).
+- Nokia 9000 / 9000i Communicator (--model nokia9000 / nokia9000i; GEOS on an x86 PDA side, qemu-system-i386,
+  docs/devices/nokia-9000/bring-up.md): one 640x200 screen; the host keyboard is the QWERTY (letters, digits,
+  arrows, Enter, Esc, Tab, Space, Backspace); F1-F4 = the four command buttons beside the screen (F1 = OK);
+  F5-F12, Page Up/Down and Insert reach the other keys [I which]. A blank phone formats its user flash on the
+  first boot (the board holds the service keys); no phone side ("PHONE OFF"); no crash catches.
+- Nokia 9110 / 9110i Communicator (--model nokia9110 / nokia9110i; GEOS on an AMD Élan SC450, qemu-system-i386,
+  docs/devices/nokia-9110/bring-up.md): one 640x200 screen, the host keyboard is the QWERTY as on the 9000.
+  A new phone is formatted on its first boot (the board holds Shift+Tab+F and presses F1 = Format; ~40 s
+  until the start-up wizard). Hold keys at least ~0.1 s: the BIOS debounces.
 - Nokia 7710: one 640x320 touch screen; the mouse is the pen (pressed = touching). Keys
   (nokia7710_input.c, names partly [I]): arrows + Enter = the 5-way key, F1 = Menu, F2 or Home = Desk,
   F3 = call, F4 = end, Esc or Backspace = back, F5-F7 = the other hardware keys. C: is kept in
@@ -97,6 +106,8 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
           'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90',
+          'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
+          'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
           'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator', 'sx1': 'Siemens SX1',
           'nokia7710': 'Nokia 7710', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i'}
@@ -193,6 +204,17 @@ RAE3_BUTTONS = [[('Cmd 1 (OK)', 'f1'), ('Cmd 2', 'f2'), ('Cmd 3', 'f3'), ('Cmd 4
 RAE3_HOST = dict(QWERTY)
 RAE3_HOST.update({Qt.Key.Key_Delete: 'delete'})
 
+# Nokia 9000 / 9000i (nokia9000.c n9k_matrix_xt: GEOS reads the matrix as PC/XT scan codes): the QWERTY as typed,
+# F1-F4 the command buttons beside the screen (F1 = the top one, OK) [V]; F5-F12, Page Up/Down, Insert the
+# application keys and the rest [I: not identified one by one]; the key right of System is XT 0x59, QEMU's kp_equals
+# (no PC key has it) [I: Extras]
+N9000_BUTTONS = [[('Cmd 1 (OK)', 'f1'), ('Cmd 2', 'f2'), ('Cmd 3', 'f3'), ('Cmd 4', 'f4'),
+                  ('Esc', 'esc'), ('Enter', 'ret'), ('Tab', 'tab'), ('PgUp', 'pgup'), ('PgDn', 'pgdn')],
+                 [('Tel (F5)', 'f5'), ('Fax (F6)', 'f6'), ('SMS (F7)', 'f7'), ('Internet (F8)', 'f8'), ('Contacts (F9)', 'f9'), ('Notes (F10)', 'f10'),
+                  ('Calendar (F11)', 'f11'), ('System (F12)', 'f12'), ('Extras', 'kp_equals'), ('Help', 'insert')]]
+N9000_HOST = dict(QWERTY)
+N9000_HOST.update({Qt.Key.Key_PageUp: 'pgup', Qt.Key.Key_PageDown: 'pgdn', Qt.Key.Key_Insert: 'insert'})
+
 
 class Phone(QtWidgets.QWidget):
     def __init__(self, session, scale, model='ngageqd'):
@@ -212,6 +234,9 @@ class Phone(QtWidgets.QWidget):
         elif model in ('nokia9210', 'nokia9210i'):
             self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = RAE3_HOST
+        elif model in ('nokia9000', 'nokia9000i', 'nokia9110', 'nokia9110i'):
+            self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
+            self.host_keys = N9000_HOST
         elif model in COMMUNICATORS:
             self.views = [('cover', {'device': 'cover'}, (128, 128), scale),
                           ('inner', {}, (640, 200), max(1, scale // 2 + scale % 2))]
@@ -264,7 +289,8 @@ class Phone(QtWidgets.QWidget):
             self.flip.clicked.connect(self.toggle_flip)
             lay.addWidget(self.flip)
             self.labels[0].installEventFilter(self)       # the pen
-        rows = {'nokia9210': RAE3_BUTTONS, 'nokia9210i': RAE3_BUTTONS,
+        rows = {'nokia9000': N9000_BUTTONS, 'nokia9000i': N9000_BUTTONS, 'nokia9110': N9000_BUTTONS, 'nokia9110i': N9000_BUTTONS,
+                'nokia9210': RAE3_BUTTONS, 'nokia9210i': RAE3_BUTTONS,
                 'nokia9300': RA2_BUTTONS, 'nokia9300i': RA2_BUTTONS, 'nokia9500': RA2_BUTTONS,
                 'p800': P800_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
                 'nokia7650': N7650_BUTTONS, 'ngage': NGAGE_BUTTONS,
@@ -467,7 +493,9 @@ def main():
     ap.add_argument('--scale', type=int, default=2)
     ap.add_argument('--model', default='ngageqd', choices=sorted(TITLES),
                     help='which phone model (ngageqd = N-Gage QD, ngage = N-Gage (NEM-4), nokia6600 = Nokia 6600, nokia7650 = Nokia 7650, '
-                         'nokia9500 = Nokia 9500 Communicator, p910i = Sony Ericsson P910i, nokia7710 = Nokia 7710, p800 = Sony Ericsson P800, p900 = Sony Ericsson P900, nokia3230 = Nokia 3230, nokia7610 = Nokia 7610, nokia6670 = Nokia 6670, nokia6260 = Nokia 6260)')
+                         'nokia9500 = Nokia 9500 Communicator, p910i = Sony Ericsson P910i, nokia7710 = Nokia 7710, p800 = Sony Ericsson P800, p900 = Sony Ericsson P900, '
+                         'nokia3230 = Nokia 3230, nokia7610 = Nokia 7610, nokia6670 = Nokia 6670, nokia6260 = Nokia 6260, '
+                         'nokia9000 = Nokia 9000 Communicator, nokia9110 = Nokia 9110 Communicator)')
     ap.add_argument('--phone', help="which phone (its flash file); default: the model's name")
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')
     ap.add_argument('--irda', default='', help='infrared (6600, 9210, 9500 ...): "a" or "b" = the two ends of a local UDP link (one phone '
