@@ -314,6 +314,7 @@ class Phone(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(100)
+        self.held = set()                           # host keys down now (released when the window loses the focus)
 
     def key(self, code, down):
         try:
@@ -328,12 +329,23 @@ class Phone(QtWidgets.QWidget):
             return
         code = self.host_keys.get(e.key())
         if code and not e.isAutoRepeat():
+            self.held.add(code)
             self.key(code, True)
 
     def keyReleaseEvent(self, e):
         code = self.host_keys.get(e.key())
         if code and not e.isAutoRepeat():
+            self.held.discard(code)
             self.key(code, False)
+
+    def changeEvent(self, e):
+        # Alt+Tab (or any switch away) takes the focus before the key comes up: the window never sees the release
+        # and the phone kept Alt pressed. Release every host key still down when the window loses the focus.
+        if e.type() == QtCore.QEvent.Type.ActivationChange and not self.isActiveWindow():
+            for code in sorted(self.held):
+                self.key(code, False)
+            self.held.clear()
+        super().changeEvent(e)
 
     def pen(self, e, down=None):
         """The P910i's / 7710's touch screen: absolute pointer events on the board's console."""
