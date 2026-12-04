@@ -132,6 +132,54 @@ class ReceiverDeafAfterAbandonedLink(unittest.TestCase):
         self.assertIn(lap.ua, link.sent)
 
 
+class RfsdExitLeavesPhonePolling(unittest.TestCase):
+    """rfsd_exit_leaves_phone_polling: as the 9110's secondary the script left without a word (disconnect() did
+    nothing when not primary). The phone polled the dead link (RR every 0.5 s) until its 40 s link-disconnect
+    threshold, a new script heard no discovery meanwhile, and the phone's Cancel waited on the same timeout."""
+
+    def secondary(self, link):
+        lap = connected_lap(link)
+        lap.primary = False
+        return lap
+
+    def test_secondary_asks_rd_and_answers_disc_with_ua(self):
+        link = FakeLink()
+        lap = self.secondary(link)
+        poll = bytes([lap.ca << 1 | 1, I.RR | I.PF])
+        disc = bytes([lap.ca << 1 | 1, I.DISC | I.PF])
+        link.batches = [[poll], [disc]]
+        lap.disconnect()
+        self.assertEqual(link.sent, [bytes([lap.ca << 1, I.RD | I.PF]), bytes([lap.ca << 1, I.UA | I.PF])])
+        self.assertFalse(lap.connected)
+
+    def test_secondary_gives_dm_when_rd_is_ignored(self):
+        link = FakeLink()
+        lap = self.secondary(link)
+        poll = bytes([lap.ca << 1 | 1, I.RR | I.PF])
+        link.batches = [[poll]] * 4
+        lap.disconnect()
+        self.assertEqual(link.sent[-1], bytes([lap.ca << 1, I.DM | I.PF]))
+        self.assertEqual(link.sent.count(bytes([lap.ca << 1, I.RD | I.PF])), 3)
+
+    def test_secondary_disconnect_ends_when_the_phone_is_silent(self):
+        lap = self.secondary(FakeLink())
+        t0 = time.monotonic()
+        lap._secondary_disconnect(timeout=0.2)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertFalse(lap.connected)
+
+    def test_listen_answers_a_stale_poll_with_dm(self):
+        """A script killed outright leaves the phone polling; the next one tells it the link is gone."""
+        link = FakeLink([[bytes([0x51, 0x31])]])           # the 9110's RR P, captured: connection address 28h
+        I.IrLap(link).listen(time.monotonic() + 0.1)
+        self.assertEqual(link.sent, [bytes([0x50, I.DM | I.PF])])
+
+    def test_listen_ignores_responses_and_unpolled_frames(self):
+        link = FakeLink([[bytes([0x50, 0x31]), bytes([0x51, 0x21])]])   # a response; a command without P
+        I.IrLap(link).listen(time.monotonic() + 0.1)
+        self.assertEqual(link.sent, [])
+
+
 class NicknameUnicode(unittest.TestCase):
     """nokia9210_nickname_unicode: the 9210 announces "EPOC" in charset 0xFF (UTF-16, little-endian) and the
     script printed it as "E P O C " (latin-1 with the zero bytes)."""

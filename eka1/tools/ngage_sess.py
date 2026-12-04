@@ -140,7 +140,7 @@ class Daemon:
         irda_udp = a.irda.startswith('udp:')
         if irda_udp:
             mach += ',irda=%s' % a.irda
-        cmd = [str(nr.QEMU), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none',
+        cmd = [str(nr.M.get('qemu', nr.QEMU)), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none',
 
                '-serial', 'file:%s' % (d / 'serial'),
                '-serial', (a.irda if a.irda and not irda_udp else 'file:%s' % (d / 'serial2')),
@@ -483,6 +483,8 @@ def main():
     CATCHES.update(pabt=vec + 0x0c, dabt=vec + 0x10, undef=vec + 0x04)
     if m.get('panic'):
         CATCHES['panic'] = m['panic']           # EUser RThread::Panic (thread panics, not kernel faults)
+    if m.get('arch') == 'x86':
+        a.catch = ''                            # the catches are ARM vectors / EKA1 kernel addresses
     a.rom = str(m['rom']) if a.rom is None else a.rom
     a.ppm = (str(m['ppm']) if m['ppm'] else '') if a.ppm is None else a.ppm
     a.isi = (str(m['isi']) if m['isi'] and m['isi'].exists() else '') if a.isi is None else a.isi
