@@ -620,6 +620,32 @@ answers the DSY IPC and the AT channels from `src/qemu-ngage/sx1-ipc-replies.txt
 | **H-sx1-align:** no alignment faults while the MMU is off (opt-in): the bootstrap's first-boot flash write polls status with an LDR at 0x42 with SCTLR.A set; QEMU faulted (also by its ARMv7 "MMU off = Device" rule) and the vectors were read from flash status words. | patch 0042 (`arm_no_align_fault_mmu_off`) | the ARM925T's own behaviour, unverified on hardware |
 | **H-sx1-omap:** OMAP1 fixes the SX1 needs: MPUIO/CLKM 32-bit access (0032), I2C XUDF (0033), RTC fields coherent after writes + month off by one (0034; changes every OMAP1 board's clock by the host time zone), UART2 as a board chardev (0035), OMAP UART mode B and a level THR interrupt (0036), LCD panel frame memory (0040). I2C chips at 0x60/0x32 are logging register files; GPIO 4 is raised after reset. | patches 0032-0036, 0040; `siemens_sx1.c` | the parts' real behaviour (I2C chips not identified) |
 
+## Nokia 9000 / 9000i Communicator (GEOS 3.0 on an x86 E3G, not Symbian) on its own board (-M nokia9000, qemu-system-i386, src/qemu-ngage/hw/i386/nokia9000.c)
+
+Evidence: [devices/nokia-9000/bring-up.md](devices/nokia-9000/bring-up.md). Everything not listed is a logging
+catch-all that keeps written values (the memory bus floats: reads all ones, so the BIOS sizes DRAM right).
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-n9k-format:** a phone whose CS1 flash is all erased boots with the service keys 069 + 002 + 033 + 011 held (AUTOEXEC's TF.BAT / TFOK.BAT format A: with TFORMAT); they are let go when the scan leaves column 1 after 011 | `n9k_reset`, `n9k_format_keys`, `n9k_kbd_rows` | a technician formats a new phone with those keys; the factory's own image |
+| **H-n9k-sr:** Intel Clear Status (0x50) leaves SR.7 (ready) set: TrueFFS polls SR.7 after it, QEMU's pflash_cfi01 cleared the whole status | patch 0043 (`status-keeps-ready`), set by `n9k_flash_init` | the chip's own status register |
+| **H-n9k-pins:** input pins read fixed: F863 bit 2 high (not test mode), F873 bits 6/7 high (else GEOS stops at "Internal error"), F822 revision 0 | `n9k_xio_read` | the E3G's real pins and revision [doubt] |
+| **H-n9k-kbdtick:** with FC38 in rescan mode (F5) IRQ1 is pulsed every 16 ms [I rate] for GEOS's rescan routine | `n9k_kbd_tick` | the E3G's keyboard scan timer |
+| **H-n9k-cmt:** no CMT (phone MCU): COM2 is a plain UART with nothing behind it; "PHONE OFF", empty battery | `serial_hds_isa_init` | a CMT stand-in on COM2 |
+
+## Nokia 9110 / 9110i Communicator (GEOS 3.0 on an AMD Élan SC450, not Symbian) on its own board (-M nokia9110, qemu-system-i386, src/qemu-ngage/hw/i386/nokia9110.c)
+
+Evidence: [devices/nokia-9110/bring-up.md](devices/nokia-9110/bring-up.md). Everything not listed is a logging
+catch-all that keeps written values.
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-n9110-format:** a phone whose RFD chip (ROMCS2) is all erased boots with Shift + Tab + F (service keys 069 023 033) held for 8 s, then the board presses F1 (Format): AUTOEXEC's `pre 1` question, `nokiafmt b`, restart | `e9_board_init` (`e9_rfd_blank`), `e9_keys_step` | a technician formats a new phone with those keys; the factory's own image |
+| **H-n9110-flash:** QEMU's pflash_cfi01 now writes a one-word buffered write (E8h with count 0) and takes D0h at idle as Resume; both are real Intel behaviour, both broke the RFD | patch 0044 | (none needed: model fixes) |
+| **H-n9110-pins:** input pins read fixed: the lid open (C9h[6] and 72h[4]), no charger and no battery-low input (72h[3:0] = 0), GPIOs read their last write | `e9_csc_read`, `e9_kbd_rows` | the phone's real lid, battery and GPIO lines [doubt] |
+| **H-n9110-cmt:** the CMT (phone MCU) is a stand-in on UART2 (`nokia9110_cmt.c`): it deframes GEOS's FBUS-like frames, logs them ("n9110-cmt", `-d unimp`) and ACKs each; it answers no message yet. Power: a PWRONx low pulse toggles VBB after 5 ms (with 64 ms GEOS's CMT driver gave up and showed "Internal error") | `nokia9110_cmt.c`, `e9_pwron_fire` | the CMT's replies (calls, status), the real VBB delay |
+| **H-n9k-ir:** the 9000's and 9110's infrared is UART1's byte stream on the IR link while the chip's IR-mode bit is set (9110 CSC EAh bit 0, 9000 F3F8h bit 0); no pulse timing, no receive blocking or echo, slow-speed only | `nokia9_irport.c` | high-speed IrDA if anything uses it |
+
 ## Hosted EKA2 (src/hosted, tools/hosted/htest.py; docs/hosted-eka2/)
 
 The EPL kernel running as a 32-bit Linux process, the phone's ROM code native (design:

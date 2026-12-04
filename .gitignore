@@ -86,6 +86,10 @@ models/**/*.exe
 # Nokia N90 (RM-42)
 /eka1/rm42_rom/
 /eka1/rm42/
+# Nokia 9000 Communicator (RAE-1)
+/eka1/rae1/
+# Nokia 9110 Communicator (RAE-2)
+/eka1/rae2/
 # Nokia 9210 Communicator (RAE-3)
 /eka1/rae3_rom/
 /eka1/rae3/

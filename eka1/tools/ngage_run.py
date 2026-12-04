@@ -15,6 +15,7 @@ import argparse, collections, os, pathlib, re, socket, subprocess, sys, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 QEMU = pathlib.Path(os.environ['NGAGE_QEMU']) if os.environ.get('NGAGE_QEMU') else ROOT / 'build/qemu-ngage/build/qemu-system-arm'   # NGAGE_QEMU: another build (A/B runs)
+QEMU_I386 = ROOT / 'build/qemu-ngage/build-i386/qemu-system-i386'     # the Nokia 9000 (x86, GEOS): M['qemu']
 
 # The phones on the ngage board (src/qemu-ngage/hw/arm/ngage.c NgageModel). Per phone: the QEMU
 # machine, its ROM, PPM segments and ISI table, the extraction root (manifest, user-exports.tsv)
@@ -247,6 +248,22 @@ MODELS = {
         code=(0x50003f9c, 0x51000000),      # ekern start .. ROM end
         sdram=(0x10000000, 0x02000000),     # 32 MB [I]
         ttb=0x10000000),                    # PORT
+    'nokia9000': dict(
+        machine='nokia9000', qemu=QEMU_I386, root=ROOT / 'eka1/rae1',
+        rom=ROOT / 'eka1/rae1/gp1048da', ppm=None, isi=None,
+        arch='x86', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0),
+    'nokia9000i': dict(
+        machine='nokia9000', qemu=QEMU_I386, root=ROOT / 'eka1/rae1',
+        rom=ROOT / 'eka1/rae1/l663spa', ppm=None, isi=None,
+        arch='x86', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0),
+    'nokia9110': dict(
+        machine='nokia9110', qemu=QEMU_I386, root=ROOT / 'eka1/rae2',
+        rom=ROOT / 'eka1/rae2/uk608.bin', ppm=None, isi=None,
+        arch='x86', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0),
+    'nokia9110i': dict(
+        machine='nokia9110', qemu=QEMU_I386, root=ROOT / 'eka1/rae2',
+        rom=ROOT / 'eka1/rae2/uk704.bin', ppm=None, isi=None,
+        arch='x86', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0),
     'p800': dict(
         machine='p800', root=ROOT / 'eka1/p800/core',
         rom=ROOT / 'eka1/p800/core/ROM.bin', ppm=ROOT / 'eka1/p800',
@@ -522,7 +539,7 @@ def main():
         + (',dsp=%s' % dsp_table(a) if a.nos == 'real' and dsp_table(a) else '') \
         + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '') \
         + (',flash=%s' % os.path.abspath(a.flash) if a.flash else '')
-    cmd = [str(QEMU), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none', '-serial', 'file:%s' % ser,
+    cmd = [str(M.get('qemu', QEMU)), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none', '-serial', 'file:%s' % ser,
            '-monitor', 'unix:%s,server,nowait' % mon, '-d', a.debug, '-D', str(log)] + a.extra
     if a.brk or a.watch or a.trace:
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()

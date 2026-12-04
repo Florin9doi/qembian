@@ -53,6 +53,8 @@ def model_config(model, scale):
         return [('screen', {}, (176, 208), scale)], np_.RM1_KEYS
     if model in ('nokia9210', 'nokia9210i'):
         return [('screen', {}, (640, 200), half)], np_.RAE3_HOST
+    if model in ('nokia9000', 'nokia9000i', 'nokia9110', 'nokia9110i'):
+        return [('screen', {}, (640, 200), half)], np_.N9000_HOST
     if model in ('nokian70', 'nokian72'):
         return [('screen', {}, (176, 208), scale)], np_.RM84_KEYS
     if model == 'nokian90':

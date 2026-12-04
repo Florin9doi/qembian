@@ -1,0 +1,26 @@
+--- a/hw/block/pflash_cfi01.c
++++ b/hw/block/pflash_cfi01.c
+@@ -558,6 +558,10 @@
+             trace_pflash_write(pfl->name, "write to buffer");
+             pfl->status |= 0x80; /* Ready! */
+             break;
++        case 0xd0: /* qembian: Resume (after Suspend); nothing is ever suspended here */
++            trace_pflash_write(pfl->name, "resume");
++            pfl->cmd = 0x70;    /* an Intel chip reads its status after Resume */
++            return;
+         case 0xf0: /* Probe for AMD flash */
+             trace_pflash_write(pfl->name, "probe for AMD flash");
+             goto mode_read_array;
+@@ -638,7 +642,11 @@
+         switch (pfl->cmd) {
+         case 0xe8: /* Block write */
+             /* FIXME check @offset, @width */
+-            if (pfl->blk_offset == -1 && pfl->counter) {
++            /*
++             * qembian: the count is N - 1 words, so 0 is one word: start the buffer for it too.
++             * The Nokia 9110's flash disk writes its one-word block headers so; they aborted.
++             */
++            if (pfl->blk_offset == -1) {
+                 pflash_blk_write_start(pfl, offset);
+             }
+             if (!pfl->ro && (pfl->blk_offset != -1)) {

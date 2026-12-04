@@ -26,6 +26,12 @@ the same board, S90 Desk: [devices/nokia-7710-rm12/bring-up.md](devices/nokia-77
 (`-M p900`, the P910i's board, UIQ 2.1 home screen: [devices/se-p900/bring-up.md](devices/se-p900/bring-up.md)) and the **Sony Ericsson
 P910i** (`-M p910i`, a PNX4000 board modelled from the phone's code, UIQ 2.1 home screen:
 [devices/se-p910i/bring-up.md](devices/se-p910i/bring-up.md)). All eight phones (+ the 3230, `-M nokia3230`: [devices/nokia-3230-rm51/bring-up.md](devices/nokia-3230-rm51/bring-up.md), the 7610 and 6670, `-M nokia7610` / `nokia6670`: [devices/nokia-7610-rh51/bring-up.md](devices/nokia-7610-rh51/bring-up.md), the 6260, `-M nokia6260`: [devices/nokia-6260-rm25/bring-up.md](devices/nokia-6260-rm25/bring-up.md), and the 6630, `-M nokia6630`, S60 FP2 on an OMAP1610: [devices/nokia-6630-rm1/bring-up.md](devices/nokia-6630-rm1/bring-up.md), and the N70, `-M nokian70`, S60 FP3 on the 6630's board: [devices/nokia-n70-rm84/bring-up.md](devices/nokia-n70-rm84/bring-up.md) (its relinked sibling the N72, `-M nokian72`: [devices/nokia-n72-rm180/bring-up.md](devices/nokia-n72-rm180/bring-up.md)), and the 9210 Communicator, `-M nokia9210`, Symbian 6.0 on its own board: [devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md)): `docs/device-matrix.md` 2.2b.
+Not Symbian but in the same tree and tools: the **Nokia 9000 / 9000i Communicator** (GEOS 3.0 on an x86 PDA side),
+`-M nokia9000` in `build/qemu-ngage/build-i386/qemu-system-i386` (the same build script), `--model nokia9000` /
+`nokia9000i` in `ngage_phone.py`, `ngage_wall.py` and `ngage_sess.py` (no crash catches):
+[devices/nokia-9000/bring-up.md](devices/nokia-9000/bring-up.md).
+The **Nokia 9110 / 9110i** (GEOS on an AMD Élan SC450) likewise: `-M nokia9110`, `--model nokia9110` / `nokia9110i`
+(boots to the start-up wizard; keys not yet taken by GEOS): [devices/nokia-9110/bring-up.md](devices/nokia-9110/bring-up.md).
 
 Related documents:
 
