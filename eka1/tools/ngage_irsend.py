@@ -6,7 +6,8 @@ remains the default; --protocol irtranp selects the in-file IrCOMM cooked 3-Wire
 --protocol rfsd is the Nokia 9000/9110 PC link (IrCOMM + the phone's DLE frames + its remote shell). No companion
 Python module is required.
 
-  # Nokia 9110: start the script, then on the phone System, Infrared activation, Activate
+  # Nokia 9110: start the script, then on the phone System, Infrared activation, Activate (again for every
+  # run: after a session the phone waits on "Connecting over IR..."; Cancel it first)
   python3 ngage_irsend.py --protocol rfsd --list            # the phone's current folder (B:\\NOKIA)
   python3 ngage_irsend.py --protocol rfsd note.txt          # store files there
   python3 ngage_irsend.py --protocol rfsd --get '*.TXT' --out got/
@@ -28,7 +29,7 @@ until Ctrl-C (--once: stop after one connection).
 """
 from __future__ import annotations
 
-import argparse, mimetypes, os, random, select, socket, struct, sys, time
+import argparse, mimetypes, os, random, select, signal, socket, struct, sys, time
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Tuple, Union
@@ -173,6 +174,7 @@ class SirReader:
 # ---------------------------------------------------------------- IrLAP
 
 XID_CMD, XID_RSP, SNRM, UA, DISC, DM, FRMR, UI, TEST = 0x2F, 0xAF, 0x83, 0x63, 0x43, 0x0F, 0x87, 0x03, 0xE3
+RD = DISC                # the secondary's Request Disconnect response has the DISC command's encoding
 RR, RNR, REJ, SREJ = 0x01, 0x05, 0x09, 0x0D
 PF = 0x10
 
@@ -338,7 +340,10 @@ class IrLap:
             % (self.baud, self.data_size, self.window, self.xbofs, self.min_turn * 1e3), 1)
 
     def disconnect(self):
-        if not self.connected or not self.primary:
+        if not self.connected:
+            return
+        if not self.primary:
+            self._secondary_disconnect()
             return
         self.connected = False
         for _ in range(3):
@@ -351,6 +356,36 @@ class IrLap:
                 if f[0] >> 1 == self.ca and f[1] & ~PF & 0xFF in (UA, DM):
                     return
 
+    def _secondary_disconnect(self, timeout=None):
+        """Secondary: ask the phone to end the link (RD on its next poll), answer its DISC with UA.
+        Bug fixed ("rfsd_exit_leaves_phone_polling"): we left without a word, so the 9110 polled the dead link
+        (RR every 0.5 s) until its link-disconnect threshold, ignored a new script meanwhile, and its
+        Cancel waited on the same timeout. A phone that never sends DISC gets DM on its next poll."""
+        self.connected = False
+        end = time.monotonic() + (timeout if timeout is not None else max(3 * self.ftimer, 5.0))
+        rds = 0
+        while True:
+            f = self.recv(end)
+            if f is None:
+                return
+            if len(f) < 2 or f[0] >> 1 != self.ca or not f[0] & 1:
+                continue                          # not a command on our link
+            c = f[1]
+            if c & 3 == 3 and c & ~PF & 0xFF == DISC:
+                self.send(bytes([self.ca << 1, UA | PF]))
+                log('  link closed (RD, DISC, UA)', 2)
+                return
+            if not c & PF:
+                continue
+            time.sleep(self.min_turn)
+            if rds < 3:
+                self.send(bytes([self.ca << 1, RD | PF]))
+                rds += 1
+            else:
+                self.send(bytes([self.ca << 1, DM | PF]))
+                log('  the phone ignored RD: DM sent', 2)
+                return
+
     # -- the secondary side: answer the phone's discovery, accept its SNRM
     def listen(self, deadline, nickname=b'qembian'):
         """Wait for a phone to discover us and connect. Returns (its address, its nickname) or None."""
@@ -360,6 +395,12 @@ class IrLap:
             f = self.recv(deadline)
             if f is None:
                 return None
+            if len(f) >= 2 and f[0] != 0xFF and f[0] & 1 and f[1] & PF:
+                # a poll on a connection we do not have (a script before us left without closing it): DM, so
+                # the phone drops it now instead of polling until its link-disconnect threshold
+                self.send(bytes([f[0] & 0xFE, DM | PF]))
+                log('  DM to a poll on a stale connection (address %02x)' % (f[0] >> 1), 2)
+                continue
             if len(f) < 2 or f[0] != 0xFF:
                 continue
             if f[1] == XID_CMD | PF and len(f) >= 14 and f[7:11] in (b'\xff' * 4, self.saddr):
@@ -2192,6 +2233,9 @@ def receive_printer_files(a, link):
 #   CD path ! / CD . ! change / print the current directory (the phone starts in B:\NOKIA) [V]
 #   [doubt] The phone never answers our closing EB off (AK off is answered); harmless, the link goes down next.
 #   [doubt] XF 04 on a missing or open file stalls the phone after FF (see N9kSession.get).
+#   Closing: LM-Disconnect on the IrCOMM LSAP, then RD on the phone's poll; it sends DISC, we UA [V: 2026-12-05].
+#   [doubt] Afterwards the phone stays on "Connecting over IR...", silent: the next session needs Cancel (40-60 s)
+#   and Activate on the phone (docs/devices/nokia-9110/bring-up.md "Infrared").
 
 N9K_DLE = 0x95
 N9K_ESC = b'\x1b'
@@ -2613,6 +2657,11 @@ def n9k_session(a, link, work):
         return 1
     finally:
         try:
+            if ttps and not ttps[0].closed and lap.connected:
+                lmp.disconnect(IRCOMM_LSAP, ttps[0].theirs)   # IrCOMM first, as the OBEX paths end, then IrLAP
+        except (LinkLost, OSError):
+            pass
+        try:
             lap.disconnect()
         except (LinkLost, OSError):
             pass
@@ -2756,6 +2805,10 @@ def receive_files(a, link):
     return 0 if total or not a.once else 1
 
 
+def _sigterm(*_):
+    raise KeyboardInterrupt
+
+
 def main():
     global VERBOSE, DISCOVERY_HINTS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2791,6 +2844,8 @@ def main():
                        PRINTER_HINTS if a.printer else
                        (bytes([0x80, 0x24]) if a.protocol in ('irtranp', 'rfsd') else bytes([0x80, 0x20])))
     link = Link(a.link)
+    # SIGTERM (timeout, kill) as Ctrl-C: the finally blocks still close the IR link, so the phone is not left polling
+    signal.signal(signal.SIGTERM, _sigterm)
     try:
         if a.printer:
             return receive_printer_files(a, link)

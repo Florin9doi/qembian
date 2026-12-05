@@ -113,6 +113,17 @@ python3 eka1/tools/ngage_phone.py --model nokia9110 --phone ir-1 --irda a     # 
 python3 eka1/tools/ngage_irsend.py --printer --out prints/                       # or a printer on end b
 ```
 
+PC link (`ngage_irsend.py --protocol rfsd`, System > Infrared activation > Activate; the phone is IrLAP primary):
+- The script ends each session by closing the IrCOMM LSAP and asking the link down (RD on the phone's poll, UA to its
+  DISC) [V: run, 2026-12-05]. Before, it left silently: the phone polled the dead link (RR every 0.5 s) until its
+  40 s link-disconnect threshold, ignored a new script meanwhile, and Cancel hung on the same wait (regression test
+  `RfsdExitLeavesPhonePolling`).
+- [doubt] After a session the phone stays on "Connecting over IR..." and never discovers again; it answers our XID
+  but offers no IrCOMM in its IAS, so the PC cannot connect either. Each session needs Cancel, then Activate
+  [V: runs]. Unknown whether a real 9110 does the same, or whether PC Suite ends the session with a command we
+  do not send.
+- [doubt] Cancel takes 40-60 s even with no link left ("Cancelling operation..."); no CMT frame goes out meanwhile.
+
 An item's Transfer via IR works phone to phone [V: the owner, 2026-12-04]. Printing to `ngage_irsend.py --printer`:
 GEOS's PostScript driver gives a .ps (rendered with Ghostscript), its PCL driver 300 dpi monochrome raster (.pcl,
 rendered to .png).
