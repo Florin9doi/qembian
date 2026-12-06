@@ -297,8 +297,7 @@ class Phone(QtWidgets.QWidget):
         for name, _, (w, h), sc in self.views:
             l = QtWidgets.QLabel()
             l.setFixedSize(w * sc, h * sc)
-            l.setStyleSheet('background: black')
-            l.setToolTip(name)
+            l.setStyleSheet('background: white')
             row.addWidget(l, alignment=Qt.AlignmentFlag.AlignVCenter)
             self.labels.append(l)
         lay.addLayout(row)
