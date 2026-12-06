@@ -34,7 +34,7 @@ scans about half of the time.
 Prepare the image once (git-ignored):
 
     mkdir -p eka1/rae3_rom && (cd eka1/rae3_rom && unzip /path/to/Rae3_mcu_v4.13.zip)
-    python3 -I eka1/tools/rae3_extract.py eka1/rae3_rom/RAE33004.130 eka1/rae3/core/ROM.bin
+    python3 -I eka1/tools/rae3_extract.py eka1/rae3_rom/RAE33004.130 eka1/rae3/core/ROM.bin --lang eka1/rae3_rom/RAE33004.13X
     python3 -I eka1/tools/rom_manifest.py eka1/rae3/core
     python3 -I eka1/tools/port_exports.py eka1/rae3/core/ROM.bin eka1/rae3/core/files.json eka1/rae3/core/analysis/user-exports.tsv
 
@@ -43,7 +43,8 @@ Prepare the image once (git-ignored):
 | What | Where | SHA-256 |
 |---|---|---|
 | owner's archive | `Rae3_mcu_v4.13.zip` (the main file, 21 language files, Phoenix .ini/.pp/.gen/.wug/.trc) | `cc3cbfb06d87e34a51552029878ff8c00f6f9ad4a91a14a038bbaa2d7513d4fe` |
-| core ROM (VA 0x50000000, 0xBD0000 bytes, 684 files) | `eka1/rae3/core/ROM.bin` (+ `files.json`, `output/rom/manifest.json`, `analysis/user-exports.tsv`) | built by `rae3_extract.py` |
+| core ROM (VA 0x50000000, 0xBD0000 bytes, 684 files) + the PPM behind it (0x10200 bytes, "MPPV 04.13") | `eka1/rae3/core/ROM.bin` (0xBE0200 bytes; + `files.json`, `output/rom/manifest.json`, `analysis/user-exports.tsv`) | built by `rae3_extract.py` |
+| factory C: (DataFlash, 8192 x 528 bytes) | `eka1/rae3/core/DataFlash.bin` | `rae3_extract.py --lang` |
 | Ghidra inputs and decompilations | `build/evidence/ghidra-rae3/` (`ekern.c`, `Medata.c`, `epbus.c`, `ecust.c`, `ekeyb.c`, cmt.ext windows) | |
 | screenshots | `build/evidence/rae3/` | |
 
@@ -64,8 +65,30 @@ The EKA1 core ROM is chip A of device 1 (ROM 0..4 MB), chip B of device 1 (4..8 
 0x24DE00 (ROM 0x800000) continued by the 0x14 records at bus 0x02000000 + X (ROM 0x800000 + X from 0x9D0100). Read as
 one stream the data looked like Thumb with its opcode bytes in two lanes; one lane alone had the ROM header (base
 0x50000000, size 0xBD0000, root 0x5089AAAC). Mapping device 8 from its offset 0 left 26 files blank; the right offset
-came from Calicovw.app's image header. The language files add a language area (device 8 below 0x24DE00, both chips)
-not needed for the core.
+came from Calicovw.app's image header. The PPM (product profile "MPPV 04.13": the cellular side's texts and
+character tables) sits right behind the ROM's size at bus 0x023D0000 (ROM 0xBD0000..0xBE0200); until 2026-12-06 the
+extractor cut it off and the board showed erased flash there.
+
+The language file is more than a language: chip A of device 8 below 0x130000 is the language's version of ROM text
+areas (not needed for the English core), and **chip B of device 8 plus its bus records 0x08000000 + X is the factory
+C: drive**: a raw AT45DB321 DataFlash image (0x420000 bytes = 8192 pages x 528; the main file holds chip B
+0x24DE00..0x41DF00, the language file the rest), an EPOC FAT12 volume of 8118 sectors in 512-byte pages whose 16 spare
+bytes carry Medata.pdd's tags (logical sector, ..., free pages tagged with their own number) [V: every sector present,
+the phone mounts it]. It holds the applications the ROM lacks: File manager (Office), Clock/World time, Help, RealPlayer,
+Internet settings, the factory Desk (wallpaper, "Start here!", Nokia.com, Internet startup), contacts and settings.
+The board copies `DataFlash.bin` into a new phone's C: (with only chip B and not the bus records, the media driver
+found sectors missing and erased the chip). Word, Sheet, Calculator, Presentation, Fax, Recorder, Video were
+installed on the factory memory card (their install records say `D:\System\Apps\...` / `!:`; `All_memory_card_data.sis`):
+that card's contents are not in the flash files.
+
+The factory reset (lindastart.dll, both phones, 2026-12-06 [V Ghidra]): during the boot splash, key code 6 / scan 'F'
+with modifiers exactly 0x2005A1 (left Ctrl + left Shift) asks "About to format the device"; OK runs only
+RFormat on C: (0x50647028 on the 9210), nothing is written back. Ctrl+Shift+I deletes the INI files listed in
+Lindastart.rsc; a third combination (code 0x13, 'S', modifiers 0x28A1) is not traced. Neither ROM holds a packed C:
+image: System/Data/ldata.dat is only fill ("VTR-LTM-" / "JPK-LTM-" repeated), and the only compressed files are the
+9210i's Java archives. After a reset the factory applications came back from the sales-package CD
+(`All_Nokia_9210_data.SIS` in the factory C:'s install records). Whether our keyboard path delivers the exact
+modifier mask during the splash is [doubt]: one key event reached the compare in a run; its values were not read.
 
 Modules: EKern, EUser, EpBus (peripheral bus: the memory card), HAL, EFile, ECust (the variant), Medata.pdd
 ("Media.SFlash": C:), medcrm.pdd ("Media.MmcF"), enos.ldd/PHONET/isimsg/phonetsy (the cellular link), **cmt.ext
@@ -123,9 +146,34 @@ The 9210 names itself "EPOC" (in Unicode). Tests: `tests/nokia9210_ir_test.c`, `
    interface, the DSP's per-frame protocol and the CTSI frame interrupts are the next layer (the phone application
    opens, "No contacts").
 2. The cover display and keypad (phone side), sound, a kept PMM and CCONT (so a time set by hand survives a
-   power-off; H-rae3-ccont), the memory card (a card image behind the 0x0500A000 host).
+   power-off; H-rae3-ccont).
+
+## Memory card (2026-12-06)
+
+`-M nokia9210,mmc=CARD.img` (`ngage_phone.py --model nokia9210 --mmc CARD.img`; an image from
+`eka1/tools/ngage_card.py`, 1 MB .. 1 GB): the card is the drive after C: in File manager (its volume label), read and
+written [V run: a folder listed, then deleted on the host image]. `src/qemu-ngage/hw/arm/nokia9210_mmc.h`: the host
+at 0x0500A000 is the N-Gage UPP's (docs/research/ngage-mmc-controller.md) at another address, as EpBus.dll drives it
+[V decompile 0x5005DB7C..0x5005F074]: go +04 (`type|1`; data blocks 0x14/0x20 first, 0x18/0x24 middle, 0x1C/0x28 last
+with CMD12), +08 block length, +1C command, +20 argument / response (the last R2 word is bits 31:1: EpBus stores
+`word * 2 + 1`), +24 FIFO moved by the DMA engine at 0x05009000 (bus address 0x0080A024), +18 status (bit 3 / 2 busy,
+8 response, 6 timeout); sources 29 response, 30 / 28 command / data idle. EpBus's two kernel timers (+0x818 the
+power-up delay, +0x82C) run its session from their callbacks. The card door is a monitored cover: 11 MediaLidOpen /
+12 MediaLidClosed; closed when there is a card (`mmc=` / `--mmc`), else open.
+
+H-rae3-timer-reload: the card's power-up queues its delay from a timer callback, and the kernel's timer queue then
+re-arms timer 1 by loading the count alone (0x50003EF0: remaining + delta, no run write). The board used to clear a
+one-shot's mode when it ran out, so that load was lost and every kernel timer stopped (the UI froze; it looked like
+"the boot stops with the card door closed"). A one-shot now keeps its mode at 0 and a count load restarts it [V run;
+the hardware's own behaviour inferred]. Test: `tests/nokia9210_board_test.py` Rae3TimerReload.
+The 9210i (same host and driver) reads its card too [V run: the card's folders in Control panel, Default folder]; it
+needed H-rae3-dma-ram-high (its buffers sit above 8 MB of RAM, and the DMA's 24-bit bus address read as a
+peripheral). [doubt] the 0x10/0x20 direction bit of a data go (the model takes the direction from the command); card
+removal while running is not modelled.
 4. IrDA phone to phone: 9210 to an emulated 6600 stops at "Connecting…" (docs/research/rae3-irda.md "Phone to phone").
-3. The language area (device 8 below 0x24DE00 in the .13x files) is not loaded; the core ROM's English is used.
+3. The language part of the .13x files (chip A of device 8 below 0x130000) is not loaded; the core ROM's English is
+   used. Its factory C: is (DataFlash.bin, above); the factory memory card's apps (Word, Sheet, Calculator ...) are not
+   in the flash files (their .sis files from the sales CD can go on a card image).
 
 ## Nokia 9210i (RAE-5, firmware 6.00) on `-M nokia9210i`
 
@@ -137,7 +185,14 @@ base the board makes the host's UTC midnight, H-rae3-ccont / H-rae5-rtc-base; be
 1984 date and asked at every boot). Evidence: `build/evidence/rae5/01-home-city.png`,
 `02-desk.png`, `03-second-boot-desk.png`.
 
-    python3 -I eka1/tools/rae3_extract.py RAE53006.000 eka1/rae5/core/ROM.bin --rae5 [RAE53006.00A]
+Its PPM ("MPPV 06.00", bus 0x017D0000 = image 0xFD0000..0xFE0800) is in `ROM.bin` and mapped (bank 1) [V 2026-12-06].
+Its flash files hold no C: image (no device-8 records): the DiskOnChip's factory contents (File manager, Clock, the
+Office apps ...) are not in them, so a new 9210i formats a blank C:. Checked 2026-12-06 [V]: `ROM.bin` (= the image
+with RAE53006.00A) has no FAT volume, no File manager (no "Fileman" in any encoding) and no Clock/World time (Timew);
+the Desk's wallpaper is the same as the 9210's: home.RSC names `C:\Documents\Photo gallery\Nokia.jpg`, a factory-C:
+file (the ROM's only JPEG is System/Data/welcome.jpg).
+
+    python3 -I eka1/tools/rae3_extract.py eka1/rae5_rom/RAE53006.000 eka1/rae5/core/ROM.bin --rae5 eka1/rae5_rom/RAE53006.00A
     python3 eka1/tools/ngage_phone.py --model nokia9210i --phone NAME [--fresh]   # C: in build/ngage/phones/NAME.flash
 
 | # | Stall | Evidence | Fix |
@@ -149,3 +204,47 @@ base the board makes the host's UTC midnight, H-rae3-ccont / H-rae5-rtc-base; be
 Decompilation: `build/evidence/ghidra-rae5/Medata.c` (+ `.lst`). The DataFlash controller of the 9210 is still
 instantiated but unused (the 9210i's Medata.pdd never touches 0x0500B000).
 
+## Apps from the sales CD (2026-12-06)
+
+The apps that are not in the flash files (Word, Sheet, Calculator ... from the 9210's factory card; File manager,
+Clock, the Office apps ... from the 9210i's factory C:) install from the sales CD's .sis files on a card image (`--mmc`, "Memory
+card" above). The ROM comes first: the 9210's from "Prepare the image once" (State), the 9210i's from its
+`rae3_extract.py --rae5` line (9210i section). Card images and their folders go in `build/ngage/cards/` (git-ignored).
+
+**9210** (`All_Nokia_9210_data.SIS`, `All_memory_card_data.SIS`): File manager is in the ROM, so both go on the card.
+
+    mkdir -p build/ngage/cards/9210 && cp All_Nokia_9210_data.SIS All_memory_card_data.SIS build/ngage/cards/9210/
+    python3 eka1/tools/ngage_card.py --mb 32 --label MMC_9210 build/ngage/cards/9210.img build/ngage/cards/9210/
+    python3 eka1/tools/ngage_phone.py --model nokia9210 --phone NAME --mmc build/ngage/cards/9210.img
+
+Office, File manager, MMC_9210: open `All_Nokia_9210_data.SIS` and install it to C:, then `All_memory_card_data.SIS`
+to D: (the card).
+
+**9210i** (`File_Manager.SIS`, `all_nokia_9210i_data_ap.SIS`): File manager is a factory-C: app, so a new 9210i has
+nothing to open the card with; File manager comes first, over infrared (`--irda a`, "IrDA" above).
+
+    mkdir -p build/ngage/cards/9210i && cp all_nokia_9210i_data_ap.SIS build/ngage/cards/9210i/
+    python3 eka1/tools/ngage_card.py --mb 32 --label MMC_9210i build/ngage/cards/9210i.img build/ngage/cards/9210i/
+    python3 eka1/tools/ngage_phone.py --model nokia9210i --phone NAME --mmc build/ngage/cards/9210i.img --irda a
+    # on the phone: Menu (F9), Tools, Receive via infrared;  then on the host:
+    python3 eka1/tools/ngage_irsend.py File_Manager.SIS      # on the phone: Install
+
+Office, File manager, MMC_9210i: open `all_nokia_9210i_data_ap.SIS` and install it to C:.
+
+### 9210i: boots with the CD apps sometimes wait 60 s on the welcome screen (2026-12-06)
+
+After `all_nokia_9210i_data_ap.SIS` and File manager are on C:, about 1 boot in 3 shows the welcome picture for ~73 s
+instead of ~10 s, then shows **Telephone**, not the Desk [V: 5+6+6+6 boots of copies of a user phone's C:, with and
+without a card; the 9210i's C: is a plain FAT image, edited with mtools]. Findings:
+- Bimodal: 10-11 s or 73 s, nothing between; the CPU is idle during the wait (PC in the idle path, as on a fresh phone)
+  [V]. The 60 s is the welcome screen giving up, not slow work.
+- In a stalled boot the Desk (`home.app`) is never started, and neither is `MediaServerStub` (the Desk's client starts
+  it): the process lists of a fast and a stalled boot at 25 s differ only by Desk, MediaServer, welcomescreen [V].
+- A factory 9210i past the Startup wizard: 8/8 fast. The user's C: without the 19 CD app folders in `\System\apps`:
+  8/8 fast; without either half of them: 8/8 fast each. Without the recognizers, the Fax/Sync MTMs, `audiostream.mda`
+  or the two TTF fonts: still stalls [V]. So no single file causes it: the number of apps does.
+- [inferred] A start-up race: the code that starts the Desk (EikInit/lindastart, by UID 0x100007B8 [V: the UID is in
+  `EikInit.dll`'s table]) looks the app up while AppArc is still scanning the apps on C:, and with ~20 more apps the
+  scan is not finished in time; the welcome screen then waits for the Desk's signal until its 60 s timeout.
+- Workaround [V]: the Desk key (F5) on the welcome screen starts the Desk at once.
+- [doubt] whether a real 9210i does the same (its C: is slower, but so is its CPU), and which call fails: not traced.

@@ -12,6 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 BOARD = REPO / 'src/qemu-ngage/hw/arm/nokia9210.c'
 KEYS = REPO / 'src/qemu-ngage/hw/arm/nokia9210_keys.h'
+MMC = REPO / 'src/qemu-ngage/hw/arm/nokia9210_mmc.h'
 ROM = REPO / 'eka1/rae3/core/ROM.bin'
 NEED_ROM = unittest.skipUnless(ROM.exists(), '9210 core ROM not extracted')
 ROM_I = REPO / 'eka1/rae5/core/ROM.bin'          # the 9210i (RAE-5) flash image, rae3_extract.py --rae5
@@ -249,14 +250,38 @@ class Rae3Ctsi(unittest.TestCase):
         self.assertIn('(rae3_ctsi.reg[0x04] & ~rae3_ctsi.reg[0x0c]) != 0', func('static void rae3_ctsi_update('))
 
 
+class Rae3TimerReload(unittest.TestCase):
+    """Stall rae3_card_powerup_froze_timers: the kernel's timer queue re-arms timer 1 from inside its expiry loop by
+    loading the count alone (0x50003EF0: count := remaining + delta, no run write). The board cleared a one-shot's mode
+    when it ran out, so that load was lost and every kernel timer stopped (the memory card's power-up queued its
+    delay from a timer callback and the whole UI froze)."""
+
+    def test_run_out_one_shot_keeps_its_mode(self):
+        f = func('static void rae3_timer_expire(')
+        self.assertNotIn('reg[1] &= ~3u', f)
+
+    def test_next_period_restarts_a_run_out_timer(self):
+        self.assertIn("(!(t->reg[1] & 3) || !timer_pending(t->t)) && v", func('static void rae3_timer_write('))
+
+
 class Rae3LevelsAtBoot(unittest.TestCase):
     """Stalls rae3_file_server_waits (lids and card door) and rae3_format_ready: the levels the board holds."""
 
     def test_sources(self):
         s = BOARD.read_text()
-        for n in (10, 11, 28, 30, 51):
+        for n in (10, 51):
             self.assertIn('rae3_set_source(%d, true);' % n, s)
-        self.assertNotIn('rae3_set_source(12, true);', s)       # the card door closed made the boot wait
+        m = MMC.read_text()
+        for n in (28, 30):
+            self.assertIn('rae3_set_source(%d, true);' % n, m)
+
+    def test_card_door(self):
+        """The door (11 open / 12 closed) is closed only on a card (mmc=); without one the drive is not ready and the
+        boot goes on. (The boot that stopped with the door closed was the timer, H-rae3-timer-reload.)"""
+        m = MMC.read_text()
+        self.assertIn('rae3_set_source(11, open);', m)
+        self.assertIn('rae3_set_source(12, !open);', m)
+        self.assertIn('rae3_card_door(s->fd < 0);', m)
 
 
 class Rae3Dsp(unittest.TestCase):
