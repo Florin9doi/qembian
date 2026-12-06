@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Nokia 9210 Communicator (RAE-3) flash files -> the EKA1 core ROM (untrusted input: run with python3 -I).
 
-  rae3_extract.py MAIN.130 OUT/ROM.bin [--chip8 OUT.bin LANG.13x]
+  rae3_extract.py MAIN.130 OUT/ROM.bin [--lang LANG.13x] [--chip8 OUT.bin LANG.13x]
   rae3_extract.py MAIN.000 OUT/ROM.bin --rae5 [LANG.00A]       Nokia 9210i (RAE-5, firmware 6.00): see rae5_image()
 
 Container (the DCT3-era Phoenix "LINDA ALGORITHM" format, 0xA2 header as eka1_extract.py) [V]:
@@ -16,15 +16,27 @@ header valid]:
   ROM 0x400000..0x7FFFFF = device 1, chip B
   ROM 0x800000..       = device 8, chip A from offset 0x24DE00 (the main file's device-8 records start there),
                           then the 0x14 records at bus 0x02000000 + X = ROM 0x800000 + X (from 0x021D0100)
+  ROM 0xBD0000..0xBE0200 = the PPM ("MPPV 04.13", product profile: the cellular side's texts and character
+                          tables) right behind the ROM's own size, bus 0x023D0000; ROM.bin keeps it (the board maps
+                          ROM.bin as the flash holds it) [V records; the language file carries one too]
 On the phone the upper part is at physical 0x02000000 + X (the kernel maps VA 0x50BCF000 to 0x023CF000).
-The language file (.13x) fills device 8 below 0x24DE00 (both chips) and bus 0x08xxxxxx: a language area
-not needed for the core ROM (--chip8 writes it for study).
+The language file (.13x) fills device 8 below 0x130000 (both chips) and bus 0x08xxxxxx. Chip A is the
+language's version of ROM text areas, not needed for the English core ROM (--chip8 writes it). Chip B of device 8
+(the language file below 0x130000, the main file 0x24DE00..0x41DF00) and the bus records 0x08000000 + X (byte X
+of the same chip: pages and tags line up [V]; the language file 0x130000..0x24DE00 and 0x41DF00..0x420000)
+are the factory C: drive, a raw AT45DB321 DataFlash image (8192 pages x 528 bytes = 0x420000: an EPOC FAT12
+volume in 512-byte pages whose 16 spare bytes carry Medata.pdd's sector tags) with the applications the ROM
+does not hold (Calc, Sheet, File manager, Timew, Rtplayer, InternetSettings, the .sis install records ...)
+[V boot sector, sizes]. --lang writes it as DataFlash.bin next to ROM.bin: the board's new C:.
 """
 import argparse
+import os
 import struct
 import sys
 
 DEV8_ROM_BASE = 0x24DE00            # device-8 chip-A offset of ROM 0x800000 [V Calicovw.app's header]
+DATAFLASH_SIZE = 528 * 8192         # the C: chip, device 8 chip B
+PPM_MAGIC = b'\x00MPPV'
 
 
 def records(data):
@@ -51,6 +63,7 @@ def records(data):
 
 def core_rom(main):
     a, b, up = bytearray(b'\xff' * 0x400000), bytearray(b'\xff' * 0x400000), bytearray(b'\xff' * 0x800000)
+    top = 0                                 # end of the bus data in the upper part
     for kind, addr, payload in records(main):
         if kind == 'dev1':
             if addr + len(payload) // 2 > 0x400000:
@@ -65,13 +78,33 @@ def core_rom(main):
         elif kind == 'bus' and 0x02000000 <= addr < 0x02800000:
             off = addr - 0x02000000
             up[off:off + len(payload)] = payload
+            top = max(top, 0x800000 + off + len(payload))
     rom = bytes(a + b + up)
     if struct.unpack_from('<I', rom, 0x8c)[0] != 0x50000000:
         raise ValueError('no EKA1 ROM header (base 0x50000000) at +0x8C')
     size = struct.unpack_from('<I', rom, 0x90)[0]
     if not 0x800000 < size <= len(rom):
         raise ValueError('ROM size 0x%x out of range' % size)
+    if top > size and rom[size:size + len(PPM_MAGIC)] == PPM_MAGIC:
+        return rom[:top]                    # the ROM and the PPM behind it
     return rom[:size]
+
+
+def dataflash(main, lang):
+    """The factory C: (device 8 chip B of both files): DATAFLASH_SIZE bytes, erased where no record writes."""
+    df = bytearray(b'\xff' * DATAFLASH_SIZE)
+    for data in (main, lang):
+        for kind, addr, payload in records(data):
+            if kind == 'dev8':
+                if addr + len(payload) // 2 > DATAFLASH_SIZE:
+                    raise ValueError('device 8 record past the DataFlash at 0x%x' % addr)
+                df[addr:addr + len(payload) // 2] = payload[1::2]
+            elif kind == 'bus' and 0x08000000 <= addr < 0x08000000 + DATAFLASH_SIZE:
+                off = addr - 0x08000000
+                df[off:off + len(payload)] = payload[:DATAFLASH_SIZE - off]
+    if df[95 * 528 + 0x36:95 * 528 + 0x3b] != b'FAT12':    # page 95: the volume's boot sector [V v4.13]
+        print('rae3_extract: warning: no FAT12 boot sector in page 95 of the DataFlash', file=sys.stderr)
+    return bytes(df)
 
 
 def rae5_image(main, lang=None):
@@ -118,7 +151,8 @@ def rae5_image(main, lang=None):
 
 
 def chip8(lang):
-    """The language file's device-8 data: chip A then chip B (8 MB each), bus 0x08xxxxxx into chip A."""
+    """The language file's device-8 data: chip A then chip B (8 MB each), bus 0x08xxxxxx into chip A (for study: the
+    bus records are in fact the DataFlash, see dataflash())."""
     a, b = bytearray(b'\xff' * 0x800000), bytearray(b'\xff' * 0x800000)
     for kind, addr, payload in records(lang):
         if kind == 'dev8':
@@ -134,6 +168,7 @@ def main():
     ap.add_argument('main')
     ap.add_argument('out')
     ap.add_argument('--chip8', nargs=2, metavar=('OUT', 'LANG'))
+    ap.add_argument('--lang', metavar='LANG', help='the language file (.13x): its factory C: as DataFlash.bin next to OUT')
     ap.add_argument('--rae5', nargs='?', const='', metavar='LANG', help='the 9210i (RAE-5): flash image, optional language file')
     a = ap.parse_args()
     if a.rae5 is not None:
@@ -144,7 +179,12 @@ def main():
         return
     rom = core_rom(open(a.main, 'rb').read())
     open(a.out, 'wb').write(rom)
-    print('%s: core ROM 0x%x bytes, root 0x%08x' % (a.out, len(rom), struct.unpack_from('<I', rom, 0x94)[0]))
+    print('%s: core ROM 0x%x bytes (ROM 0x%x + PPM), root 0x%08x' % (
+        a.out, len(rom), struct.unpack_from('<I', rom, 0x90)[0], struct.unpack_from('<I', rom, 0x94)[0]))
+    if a.lang:
+        out = os.path.join(os.path.dirname(os.path.abspath(a.out)), 'DataFlash.bin')
+        open(out, 'wb').write(dataflash(open(a.main, 'rb').read(), open(a.lang, 'rb').read()))
+        print('%s: factory C: (DataFlash, 0x%x bytes)' % (out, DATAFLASH_SIZE))
     if a.chip8:
         open(a.chip8[0], 'wb').write(chip8(open(a.chip8[1], 'rb').read()))
         print('%s: language area (device 8, chips A and B)' % a.chip8[0])

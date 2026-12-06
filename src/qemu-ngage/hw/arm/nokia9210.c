@@ -13,9 +13,11 @@
  *               0x05011000 (the DSP's API RAM; the bootstrap runs its flash-ID routine there [V])
  *   everything else: a catch-all that logs ("nokia9210: R/W addr size value pc"), keeps written values and
  *   ORs in the "ready" bits of nokia9210_ready[].
- * Options: -M nokia9210,ppm=DIR[,flash=FILE][,irda=udp:HOST:PORT@[LHOST]:LPORT]  DIR = eka1/rae3/core (ROM.bin:
- *          eka1/tools/rae3_extract.py), FILE = the DataFlash (C:, 4 MB), created blank and kept; irda = the IR
- *          link's UDP socket (without it, IrDA is on QEMU's 2nd serial port)
+ * Options: -M nokia9210,ppm=DIR[,flash=FILE][,mmc=CARD][,irda=udp:HOST:PORT@[LHOST]:LPORT]  DIR = eka1/rae3/core (ROM.bin:
+ *          eka1/tools/rae3_extract.py: the ROM + its PPM; DataFlash.bin: the factory C:, rae3_extract.py --lang),
+ *          FILE = the DataFlash (C:, 4 MB), created from DataFlash.bin (else blank) and kept; irda = the IR
+ *          link's UDP socket (without it, IrDA is on QEMU's 2nd serial port); CARD = a memory card image
+ *          (nokia9210_mmc.h; eka1/tools/ngage_card.py)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -55,6 +57,7 @@
 #define RAE3_SRAM_SIZE  0x1000u          /* the DSP API RAM [V cmt.ext], 4 KB [I]; 0x05012000 is registers [V] */
 
 static char *rae3_dir;                  /* -M nokia9210,ppm=DIR */
+static char *rae3_mmc_file;             /* -M nokia9210,mmc=FILE: the memory card image (D:) */
 static char *rae3_flash_file;           /* -M nokia9210,flash=FILE: the DataFlash (C:), kept across boots;
                                          * -M nokia9210i: the DiskOnChip C: image (rae5_blk_*) */
 static bool rae3_is_i;                  /* -M nokia9210i (RAE-5) */
@@ -389,6 +392,8 @@ void rae3_set_source(int n, bool level)
     rae3_intc_update();
 }
 
+#include "nokia9210_mmc.h"
+
 static uint64_t rae3_intc_read(void *opaque, hwaddr a, unsigned size)
 {
     Rae3Intc *c = opaque;
@@ -488,8 +493,14 @@ static void rae3_timer_expire(void *opaque)
         t->reg[5] = 0;
         rae3_timer_arm(t);
     } else {
+        /*
+         * H-rae3-timer-reload: a one-shot that ran out keeps its mode and waits at 0; loading the count starts
+         * it again. The kernel's timer queue re-arms timer 1 that way from inside its expiry loop (0x50003EF0:
+         * count := remaining + delta, no run write) when a callback queues a timer; with the mode cleared here
+         * that load was lost and every kernel timer stopped (the UI froze once the memory card's power-up
+         * queued its delay from a timer callback) [V run; the hardware's own behaviour inferred from the code].
+         */
         t->reg[4] = 0;
-        t->reg[1] &= ~3u;
     }
 }
 
@@ -526,9 +537,9 @@ static void rae3_timer_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
         t->reg[4] = v;
         t->start_ns = now;
         break;
-    case 5:                                         /* the next period: restarts a stopped timer */
+    case 5:                                         /* the next period: restarts a stopped or run-out timer */
         t->reg[5] = v;
-        if (!(t->reg[1] & 3) && v) {
+        if ((!(t->reg[1] & 3) || !timer_pending(t->t)) && v) {
             t->reg[1] |= 1;
             t->reg[4] = v;
             t->reg[5] = 0;
@@ -697,6 +708,30 @@ static const MemoryRegionOps rae3_sf_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/*
+ * A new phone's C: = the factory DataFlash, PPM_DIR/DataFlash.bin (device 8 chip B of the flash files:
+ * rae3_extract.py --lang), with the applications the ROM does not hold (Calc, Sheet, File manager ...).
+ * Without it the chip is blank and the phone formats an empty C:.
+ */
+static void rae3_df_factory(void)
+{
+    g_autofree char *path = g_build_filename(rae3_dir, "DataFlash.bin", NULL);
+    g_autofree gchar *img = NULL;
+    gsize len;
+
+    memset(rae3_df.mem, 0xff, RAE3_DF_SIZE);
+    if (!g_file_get_contents(path, &img, &len, NULL)) {
+        info_report("nokia9210: no %s: blank C:", path);
+        return;
+    }
+    if (len != RAE3_DF_SIZE) {
+        warn_report("nokia9210: %s is %zu bytes, not %u: blank C:", path, (size_t)len, RAE3_DF_SIZE);
+        return;
+    }
+    memcpy(rae3_df.mem, img, RAE3_DF_SIZE);
+    info_report("nokia9210: new phone: factory C: from %s", path);
+}
+
 static void rae3_dataflash_init(MemoryRegion *sys)
 {
     MemoryRegion *m = g_new(MemoryRegion, 1);
@@ -704,6 +739,9 @@ static void rae3_dataflash_init(MemoryRegion *sys)
     rae3_df.mem = g_malloc(RAE3_DF_SIZE);
     memset(rae3_df.mem, 0xff, RAE3_DF_SIZE);
     rae3_df_reset(&rae3_df);
+    if (!rae3_is_i && !rae3_flash_file) {
+        rae3_df_factory();
+    }
     if (rae3_flash_file && !rae3_is_i) {    /* the 9210i's C: is the DiskOnChip (rae5_blk_*) */
         rae3_df_fd = open(rae3_flash_file, O_RDWR | O_CREAT, 0644);
         if (rae3_df_fd < 0) {
@@ -711,7 +749,7 @@ static void rae3_dataflash_init(MemoryRegion *sys)
             exit(1);
         }
         if (pread(rae3_df_fd, rae3_df.mem, RAE3_DF_SIZE, 0) != RAE3_DF_SIZE) {
-            memset(rae3_df.mem, 0xff, RAE3_DF_SIZE);       /* new: a blank chip */
+            rae3_df_factory();                              /* new phone */
             rae3_df_touch(&rae3_df, 0, RAE3_DF_SIZE);
         }
         rae3_df_saver = timer_new_ms(QEMU_CLOCK_REALTIME, rae3_df_save, NULL);
@@ -952,24 +990,32 @@ static void rae5_doc_init(MemoryRegion *sys)
  * 0x50002EA4..0x50003030]: +0x04 enable, +0x08 1 / 2 = start (reads non-zero while running; written 0 and
  * polled to stop), +0x0C write clears the done status, +0x10 done status, +0x14 source, +0x18 source
  * increment (4) or fixed (0), +0x1C source width (8, 0x10, 0x20 bits), +0x20 destination, +0x24 / +0x28 its
- * increment / width, +0x2C the byte count - 1 (16 bytes from a 32-bit source: 0x0F [V run]). Bus addresses are 24-bit: bit 23 = the peripherals
- * (0x05000000 + the rest, e.g. 0x0080B008 = the DataFlash receive register), else RAM (0x03000000 + it).
+ * increment / width, +0x2C the byte count - 1 (16 bytes from a 32-bit source: 0x0F [V run]). Bus addresses are 24-bit: on a
+ * fixed (device) side bit 23 = the peripherals (0x05000000 + the rest, e.g. 0x0080B008 = the DataFlash receive
+ * register), else RAM (0x03000000 + it; H-rae3-dma-ram-high below).
  * A start moves the data at once (bytes in order, device registers read / written per unit) and raises the
  * channel's source until +0x0C [I: completion timing and status bit].
  */
 static uint32_t rae3_dma[4][16];
 
-static hwaddr rae3_dma_pa(uint32_t a)
+/*
+ * H-rae3-dma-ram-high: 24 bits cannot tell RAM above 8 MB (0x800000.., the 9210i's buffers at 0x03FFxxxx: bus
+ * 0xFFC0C4) from the peripherals (0x0080B008 the DataFlash receive register, 0x0080A024 the card FIFO). A device
+ * register is never incremented and a RAM buffer always is: an incrementing side is RAM, a fixed side with bit 23 a
+ * peripheral [V runs: the 9210i's card reads went to 0x057FC0C4 under the bit-23 rule; the hardware's own decode
+ * inferred].
+ */
+static hwaddr rae3_dma_pa(uint32_t a, bool inc)
 {
-    return (a & 0x800000) ? 0x05000000 + (a & 0x7fffff) : 0x03000000 + (a & 0xffffff);
+    return (!inc && (a & 0x800000)) ? 0x05000000 + (a & 0x7fffff) : 0x03000000 + (a & 0xffffff);
 }
 
 static void rae3_dma_run(int ch)
 {
     uint32_t *r = rae3_dma[ch];
     unsigned sw = MAX(1, r[7] / 8), n = (r[11] + 1 + sw - 1) / sw;    /* +0x2C: bytes - 1 [V 0x0F for 16] */
-    hwaddr src = rae3_dma_pa(r[5]), dst = rae3_dma_pa(r[8]);
     bool sinc = r[6] != 0, dinc = r[9] != 0;
+    hwaddr src = rae3_dma_pa(r[5], sinc), dst = rae3_dma_pa(r[8], dinc);
     uint8_t buf[4];
 
     for (unsigned i = 0; i < n; i++) {
@@ -1018,57 +1064,7 @@ static const MemoryRegionOps rae3_dma_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-/*
- * The memory-card (MMC) host at 0x0500A000, as EpBus.dll drives it [V 0x5005DE70, 0x5005EDF8]: a command
- * index written to +0x04 (0x40 | n: CMD0 = 0x40) starts a command; +0x18 status: bit 3 command busy, bit 2
- * data busy, bit 8 response there, bit 6 response timeout (the stack's KMMCErrResponseTimeOut), bits 1 / 9
- * other errors; sources 27-30 (MediaData, MediaDataIdle, MediaResponse, MediaCmdIdle). H-rae3-no-card: no card
- * is modelled: every command ends at once with a response timeout and pulses source 29 (MediaResponse); the
- * host is always idle: MediaDataIdle (28) and MediaCmdIdle (30) are levels, always high (the stack enables
- * them only while it waits, e.g. CmdIdle after its reset write +0x04 = 0x40 [V 0x5005DE74 + 0x5005EF20]).
- * EpBus binds IrqMediaCmdIdle, IrqMediaDataIdle, IrqMediaResponse, IrqMediaLidOpen, IrqMediaLidClosed [V].
- * The other registers keep what is written.
- */
-static uint32_t rae3_mmc[0x40];
-static QEMUTimer *rae3_mmc_pulse;
-
-static void rae3_mmc_pulse_end(void *opaque)
-{
-    rae3_set_source(29, false);
-}
-
-static unsigned rae3_mmc_logged;
-
-static uint64_t rae3_mmc_read(void *opaque, hwaddr a, unsigned size)
-{
-    if (rae3_mmc_logged < 200) {
-        rae3_mmc_logged++;
-        qemu_log_mask(LOG_UNIMP, "nokia9210: mmc R %02x %08x pc=%08x\n", (unsigned)a, rae3_mmc[(a >> 2) & 0x3f],
-                      rae3_pc());
-    }
-    return rae3_mmc[(a >> 2) & 0x3f];
-}
-
-static void rae3_mmc_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
-{
-    if (rae3_mmc_logged < 200) {
-        rae3_mmc_logged++;
-        qemu_log_mask(LOG_UNIMP, "nokia9210: mmc W %02x %08x pc=%08x\n", (unsigned)a, (unsigned)v, rae3_pc());
-    }
-    rae3_mmc[(a >> 2) & 0x3f] = v;
-    if (a == 0x04 && v) {
-        rae3_mmc[0x18 >> 2] = 0x40;                 /* idle, no response: timeout */
-        rae3_set_source(29, true);
-        timer_mod(rae3_mmc_pulse, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000);
-    }
-}
-
-static const MemoryRegionOps rae3_mmc_ops = {
-    .read = rae3_mmc_read,
-    .write = rae3_mmc_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = { .min_access_size = 4, .max_access_size = 4 },
-};
+/* The memory-card (MMC) host at 0x0500A000 and the card: nokia9210_mmc.h (included after rae3_set_source) */
 
 /*
  * The system/LCD block at 0x04000000 (VA 0x59000000) and the inner display (docs/research/rae3-display.md):
@@ -1383,19 +1379,17 @@ static void rae3_soc_init(MemoryRegion *sys, ARMCPU *cpu)
     memory_region_add_subregion_overlap(sys, 0x05013000, m, 10);
     qemu_input_handler_activate(qemu_input_handler_register(NULL, &rae3_key_handler));
     rae3_dataflash_init(sys);
-    rae3_mmc_pulse = timer_new_ns(QEMU_CLOCK_VIRTUAL, rae3_mmc_pulse_end, NULL);
-    rae3_set_source(28, true);
-    rae3_set_source(30, true);
     /*
      * Lids, as levels whose handlers re-enable the opposite line [V EKeyb (docs/research/rae3-keys.md), EpBus
      * binds both media-lid lines]: the Communicator's lid open (source 10 "LidOpen" high, 9 low; GPIO
      * 0x05003000 bit 9 reads 0 = open), the memory-card door open (11 "MediaLidOpen" high, 12 low: no card).
      * With neither door line high the card stack waited for a door state for ever; with the door closed it
      * powered the (absent) card up, timed out, and the file server still waited for the card drive's
-     * reconnect; with the door open the drive is simply not ready and the boot goes on [V runs].
+     * reconnect; with the door open the drive is simply not ready and the boot goes on [V runs]. With a card
+     * (mmc=FILE) the door is closed (12 high) and the card answers (nokia9210_mmc.h).
      */
     rae3_set_source(10, true);
-    rae3_set_source(11, true);
+    rae3_card_init(rae3_mmc_file);              /* the card door (11 / 12), sources 28 / 30 */
     m = g_new(MemoryRegion, 1);
     memory_region_init_io(m, NULL, &rae3_mmc_ops, NULL, "nokia9210.mmc", 0x100);
     memory_region_add_subregion_overlap(sys, 0x0500a000, m, 10);
@@ -1502,6 +1496,17 @@ static void rae3_set_irda(Object *obj, const char *value, Error **errp)
     rae3_irda_spec = *value ? g_strdup(value) : NULL;
 }
 
+static char *rae3_get_mmc(Object *obj, Error **errp)
+{
+    return g_strdup(rae3_mmc_file ? rae3_mmc_file : "");
+}
+
+static void rae3_set_mmc(Object *obj, const char *value, Error **errp)
+{
+    g_free(rae3_mmc_file);
+    rae3_mmc_file = *value ? g_strdup(value) : NULL;
+}
+
 static void nokia9210_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1509,6 +1514,8 @@ static void nokia9210_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "ppm", rae3_get_ppm, rae3_set_ppm);
     object_class_property_add_str(oc, "flash", rae3_get_flash, rae3_set_flash);
     object_class_property_set_description(oc, "flash", "the DataFlash (C:), kept across boots");
+    object_class_property_add_str(oc, "mmc", rae3_get_mmc, rae3_set_mmc);
+    object_class_property_set_description(oc, "mmc", "the memory card image (D:; eka1/tools/ngage_card.py)");
     object_class_property_set_description(oc, "ppm", "eka1/rae3/core (ROM.bin)");
     object_class_property_add_str(oc, "irda", rae3_get_irda, rae3_set_irda);
     object_class_property_set_description(oc, "irda", "the IR link on the board's own UDP socket: "
