@@ -109,7 +109,8 @@ method for a new SoC and an unknown modem protocol: `docs/devices/se-p910i/how-i
 Window: `python3 eka1/tools/ngage_phone.py --model M` (a fresh phone's first boot shows a blank/white screen while
 C: is formatted: up to ~150 s on the 3230, not a hang; docs/eka1-ngage.md "First boot is slow"); debug sessions: `eka1/tools/ngage_sess.py`; to reproduce
 an owner's report, boot their phone directly (`-s phone-NAME --flash build/ngage/phones/NAME.flash`) once no window or
-session uses it (two emulators on one flash file corrupt it). After changing shared code (ngage*.c, patches/qemu-ngage/, the
+session uses it (two emulators on one flash file corrupt it). In the browser (WebAssembly, GitHub Pages; the
+9000/9110 and R380 so far): `docs/web.md`, `scripts/build-qemu-wasm.sh`. After changing shared code (ngage*.c, patches/qemu-ngage/, the
 build script) run `tests/ngage-boot-check.py --model ngageqd / ngage / nokia7650 / nokia6600 --idle`.
 
 ## Hosted EKA2: the kernel as a Linux process
