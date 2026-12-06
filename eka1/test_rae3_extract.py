@@ -72,7 +72,7 @@ class Rae3TwoLanes(unittest.TestCase):
 class RealFirmware(unittest.TestCase):
     def test_core_rom(self):
         rom = x.core_rom(MAIN.read_bytes())
-        self.assertEqual(len(rom), 0xbd0000)
+        self.assertEqual(len(rom), 0xbe0200)            # ROM 0xBD0000 + the PPM
         self.assertEqual(struct.unpack_from('<I', rom, 0x94)[0], 0x5089aaac)     # root directory
         self.assertEqual(struct.unpack_from('<I', rom, 0x5080aa90 - 0x50000000)[0], 0x10000079)  # Calicovw.app
 
