@@ -1,0 +1,231 @@
+# Ericsson R380: what the stand-in GSM side answers on the PDA/GSM link (UART 0, r380_gsm.c).
+# Format: src/qemu-ngage/hw/arm/p910i_gsm_peer.h (reply / unasked / every). Link and signal layout:
+# r380_gsm.c. Evidence: docs/devices/ericsson-r380/bring-up.md. [V] = layout read from the phone's code,
+# [I] = guessed.
+#
+# OSE signals on this link: [dst pid][src pid][signo LE16][data]; a reply goes back to the request's src.
+
+# 0x24C8 {00 10, 16-byte inverted bitmap} from the OSE server (pid 80) to GSM process 31 (eose.dll
+# 0x808BCEF4): the indications the PDA side takes, bit i = signal 0x183A + i (0x808BCD2C compares
+# against table entry - 0x183A) [V]; 0x24C6 (0x808BCD..) adds one later [V]. Send-only [V]
+
+# 0x1803 {xx xx arg} (jreq.dll stub 0x809B3EA4, to pid 4F) waits for 0x1804 {signo}{sig[2]}{sig[3] status}
+# {sig[4] value}: the decoder 0x809B3F08 returns sig[3] and hands back sig[4] [V]; 0 = OK, value 0 [I]
+reply 1803 1804 00 00 00
+
+# 0x17C0 {max length 0x1E} (jreq.dll stub 0x809ACCCC, ordinal 110, to pid 29; caller ereq.dll 0x809BDC6C,
+# ordinal 159, issued by ehwserv's ConstructL with its observer at +0x84) waits for 0x17C1: decoder 0x809ACD3C
+# copies two NUL-terminated strings, sig[2..0x0C] and sig[0x0D..0x1C], and the byte sig[0x1D], always OK;
+# ereq checks each fits in 30 characters and hands the second to the observer (slot 0x14 -> ehwserv
+# 0x809E52C8) [V]. ehwserv compares that string with "R380s" (literal 0x809EE3AC) and, if it differs, stops
+# its start-up and waits forever (no window server) [V]. So the second string is the GSM side's product name
+# [I]; the first is not read by ehwserv, left empty [I]
+reply 17C0 17C1 00 00 00 00 00 00 00 00 00 00 00 52 33 38 30 73 00 00 00 00 00 00 00 00 00 00 00 00
+
+# 0x180F {xx arg} (jreq.dll stub 0x809A9D8C, to pid 2D) waits for 0x180F itself (list 0x809B9478); the
+# decoder 0x809A9DE8 returns sig[2] [V]; 0 = OK [I]
+reply 180F 180F 00
+# 0x02F0 {0/1/2} (stubs 0x809AB0A0 / 0x809AB0D8 / 0x809AB110, to pid 4F): send-only, no reply [V]
+
+# The GSM side's clock: indication 0x18B3 {YY MM DD hour mm ss x} (format r380_gsm.h). ehwserv's start-up
+# (state 1, 0x809E862C) waits for it and panics (class 0x14, line 6342) when its 10 s timer (0x989680 us,
+# callback 0x809E85FC) runs out first [V]. 0x18B3 is in the OSE server's subscription bitmap (0x24C8: bit
+# 121 = 0x183A + 121) [V]. An answer to 0x24C8 itself is lost: ehwserv's indication object does not exist
+# yet then [V run]. Sent 1 s and 3 s after the link comes up, then every minute; the peer fills in the
+# host's local time [I: when the real GSM side reports it]
+unasked 1000 18B3 00 00 00 00 00 00 00
+unasked 3000 18B3 00 00 00 00 00 00 00
+every 60000 18B3 00 00 00 00 00 00 00
+
+# 0x01F5 to pid 0x29 (jreq.dll; ehwserv sends {0F ..} at start-up): a generic request, sub-command in the first
+# data byte; every jreq stub (0x809A8524, 0x809AC4A0, 0x809ADADC ...) blocks in receive for 0x1903 [V] and its
+# decoder reads fixed offsets: sub 0x0F and 0x3E a u16 at sig+3, sub 0x0A two nibbles at sig+4/5, sub 0x22 0x41
+# bytes from sig+3 [V 0x809ADADC, 0x809A8524]. The values' meaning is unknown: zeros [I]
+reply 01F5/0F 1903 0F 00 00
+reply 01F5/3E 1903 3E 00 00
+reply 01F5/0A 1903 0A 00 00 00
+# sub 0x4D (stub 0x809AD0A8, from ereq 0x809BE0EC at start-up): the decoder 0x809AD094 wants 0x4D back at sig+2,
+# else status 9, which erigsm.tsy (0x8097E0F0, request 0x14F) turns into -19 [V]. sig+3 is a value that ereq
+# 0x809CA7D0 accepts as 0, 3, 4 or FF (-> 0, 1, 2, FF) [V]; its meaning is unknown, 0 [I]
+reply 01F5/4D 1903 4D 00
+reply 01F5 1903 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# 0x17FB to pid 0x4C: a family of requests, sub-command in the first data byte (0x3A, 0x3B, 0x1D ...; dozens of
+# jreq stubs) that all block for 0x17FB back; the decoders return sig+3 as the result and some copy sig+5.. out
+# [V 0x809A85C8/0x809A8630, 0x809A8634/0x809A8694]. Result 0 = OK [I]; contents zero [I]
+reply 17FB 17FB 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+# 0x17D5 to pid 0x2C (stub 0x809B35F0) waits for 0x17D6; the decoder returns sig+2 [V]; 0 = OK [I]
+reply 17D5 17D6 00 00
+# 0x17C4 to pid 0x29 (stub 0x809ACDD0) waits for 0x17C5; the decoder copies a C string from sig+2 [V]. It is the
+# IMEI as "nnnnnn-nn-nnnnnn-n": ehwserv (0x809E8C24) takes its characters 0-5, 7-8, 10-15 and 17 into a 15-digit
+# number [V]; an empty string panicked ehwserv's Main thread (USER 9), which the kernel turns into "PLAT" 0x5B and a
+# restart [V run]. A made-up IMEI [I]
+reply 17C4 17C5 33 35 30 30 30 30 2D 31 30 2D 31 32 33 34 35 36 2D 30 00
+# 0x17C9 to pid 0x49 (stub 0x809AA084) waits for 0x17CA; the decoder copies 0x3E bytes of the signal and returns
+# sig+2 [V]; 0 = OK, the rest zero [I]
+reply 17C9 17CA 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+# 0x12CB to pid 0x2B (stub 0x809AA1DC) waits for 0x034D; the decoder copies 7 bytes from sig+2 [V]: the clock in the
+# time indication's format (ereq 0x809BD750 -> 0x809CB180; all zeros = an invalid date -> error 11 -> ehwserv panic
+# "HW Server" 8 -> restart [V run]). r380_gsm.c fills them with the host's time
+reply 12CB 034D 00 00 00 00 00 00 00
+# send-only (no stub waits): 0x1809 to pid 0x4C (0x809B3D44); 0x24C6 / 0x24C8 subscription bitmaps.
+# 0x1809 {mode} is ehwserv's power state (0x809ECF40): {02} at start, {00} when it switches off [V run]; a 0x180A
+# answer changes nothing [V run]. ehwserv switches the PDA off by itself 20 s after start (timer 0x809E5A98, toggle
+# 0x809E5978 -> ehwscli notify 0x1A -> osman sends the window server's switch-off event) unless a client sends its
+# command 11 with (1, 1) (tele 0x80C4266C); tele sends (0, 0) at start [V]. Seen with and without a SIM [V run]: the
+# PDA's inactivity switch-off [I]
+# 0x17DA {param} to pid 0x4C (stub 0x809B3C84) waits for 0x17DB; the decoder returns sig+2 [V]; 0 = OK [I]
+reply 17DA 17DB 00 00
+# after the language is chosen:
+# 0x180D to pid 0x4C (stub 0x809B3DE0) waits for 0x180E; the decoder copies sig+2 and always succeeds [V]; 0 [I]
+reply 180D 180E 00
+# 0x1791 {.., .., .., item} to pid 0x47 (the SIM server: 38 stubs 0x809AB8B8..0x809ACBC4) waits for 0x1765; the
+# decoder fails (7) when sig+3 is 0 and hands back sig+5 [V]. sig+5 is a state 0..4 (ereq 0x809C34C0), the same one
+# indication 0x18B1 carries: erigsm.tsy keeps it at +0xC78 and on 4 starts reading the SIM (0x8098F2B8 -> 0x8098A188)
+# [V]. 4 = SIM ready [I: reading 0x8098A188]; it does not decide tele's "No SIM card" (that is 0x1897 below) [V run]
+reply 1791 1765 00 01 00 04
+# send-only: 0x0456 to pid 0x47 (0x809AB8B8), 0x0F3C to pid 0x25 (0x809A92BC)
+# 0x07F0 to pid 0x36: a family, sub-command in the first data byte (stub builder 0x809AD950); each stub waits for its
+# own answer. Sub 0xA6 (stub 0x809B10C8) waits for 0x1985: OK when sig+3 != 0, then a count at sig+6 and count x 3
+# bytes [V 0x809B1124]; an empty list [I]
+reply 07F0/A6 1985 A6 01 00 00 00
+# 0x07F0 sub 0x18 (stub 0x809AE474) waits for 0x1933: sig+5 handed back, OK when sig+3 != 0, then sig+6, sig+7
+# [V 0x809AE4E0]. sig+5 is the SIM card's state: erigsm.tsy 0x80990204 (jump table 0x80990304) completes its
+# request 0xD7 with it and, for tele's security request (ETel 0x805), hands tele a key [V]: 0 -> key 0 "No SIM
+# card", 1 -> key 3 "PIN blocked", 2 -> key 1 "SIM blocked", 3 -> key 2 "Card locked", 4 -> OK, 5 and up -> -19
+# (tele then shows "Security: May not be possible to continue") [V run]. 4 = a card without a PIN [I]. With 0 here
+# the "No SIM card" dialog flashed at every boot until 0x1897 below closed it [V run]
+reply 07F0/18 1933 18 01 00 04 00 00
+# 0x17C2 to pid 0x29 (stub 0x809ACD64) waits for 0x17C3; the decoder copies a C string from sig+2 [V]; next to the
+# product name (0x17C0) and the IMEI (0x17C4): the GSM software's revision [I: content and format unknown]
+reply 17C2 17C3 52 35 43 30 31 00
+# 0x07EE to pid 0x36: a family like 0x07F0 (builder 0x809AD930, sub-command first). Sub 0x72 (stub 0x809AE680) waits
+# for 0x1904: sig+5 handed back, OK when sig+3 != 0, then 4 bytes from sig+7 [V]. Asked with an index 1 or 2 in
+# sig+6 (ereq 0x809C4450 maps 0 -> 1, 1 -> 2) [V]: a security code's status [I: PIN / PIN2]. sig+5 = a state 0..5
+# (decoder 0x809CA8E4, as 0x1897), the 4 bytes = {has1, count1, has2, count2} (ereq 0x809C65EC) [V]: attempts left
+# [I: PIN 3, PUK 10]; state 4 like 0x1897's "ready" [I]
+reply 07EE/72 1904 72 01 00 04 00 01 03 01 0A
+# 0x02ED {} to pid 0x4F (jreq stub 0x809AA9C0, Thumb; ereq 0x809BEAFC sends it, asynchronously) waits for 0x19E0;
+# decoder jreq 0x809AAA1C hands back sig+2 and sig+3, ereq 0x809BEB70 maps sig+2 through 0x809BFA88 (0..3, anything
+# else fails the client's request with 11) and sig+3 through 0x809BFB5C (!= 0) [V]. Its neighbours: 0x02EC {code[9],
+# code[9]} -> 0x19DF and 0x02EE {code[9]} -> 0x19E1 [V]: change / verify a code, so 0x02ED reads a code's setting
+# [inferred: the phone lock]. erigsm.tsy 0x80990418 (err, mode, flag) [inferred: the 0x19E0 observer, from its
+# arguments; the behaviour matches the "Phone locked" flash]: for the start-up security
+# check (ETel request 0xD7) flag 0 = locked (it asks again while a counter lasts, then hands tele key 6 "Phone
+# locked"), flag != 0 = completes the check OK; for requests 0xD2 / 0xD3 it reports {flag == 0, mode == 1 / 2} [V].
+# 00 00 made "Phone locked" flash at boot, which the real phone never shows [V run, owner]. Mode 0 and flag 1 = no
+# phone lock [inferred: the value of the flag byte beyond != 0, and the meaning of the modes]
+reply 02ED 19E0 00 01
+
+# ---- the SIM card ----
+# tele.app's security dialog picks its text from a table keyed by a code (0x80CC0984: 0 "No SIM card / Please insert
+# a SIM card", 1 SIM blocked, 2 card locked, 3 PIN blocked, 4 PIN2 needed, 5 PIN2 blocked, 6 phone locked) [V]; keys
+# 7, 9, 11 close the dialog, 8 and 10 close it too (tele 0x80C68E74) [V]. The code reaches tele through ETel request
+# 0x805 (Gsmadv 0x8096DD78, erigsmapi vtable +0x34), which erigsm.tsy completes in 0x809906B4 [V]. Its sources:
+#   0x1897 {state 0..5} (ereq group 0x1897/0x1898/0x1899, decoder 0x809D0448; tsy 0x8099074C): 0 and 2 -> 1,
+#     1 -> 3, 3 -> 2, 4 -> 7 when the cached state differs from 4 [V]
+#   0x1899 {5 or 8} -> 0 (No SIM card) [V]; 0x185E {0} -> 6, {other} -> 11 (tsy 0x8099082C) [V]
+# Without any of them tele shows key 0 from its first request [V run]. 0x1897 {04} = SIM present and ready [I: no PIN
+# asked]; sent soon after the link comes up and once more later. The GSM side would send it after 0x0456 (tsy start,
+# send-only to the SIM server) [I]
+unasked 1500 1897 04
+unasked 8000 1897 04
+# The network: 0x1844 {x, PLMN in BCD (3 bytes, GSM order), state 0..4} (ereq 0x809D0A9C / 0x809C0A7C; tsy observer
+# +0x1C = 0x8098CEA8 builds ETel's current network (MCC/MNC, names from its operator table) and the registration
+# status) [V]. 0x1843 {cause} = registration rejected (2/3/6 = GSM MM causes, 0xCD..0xD2) [V]. PLMN 240-01 and
+# state 1 [I: meaning of the state values]
+unasked 2500 1844 00 42 F0 10 01
+unasked 9000 1844 00 42 F0 10 01
+
+
+# ---- after the security check (the chain followed in a live run, 2026-12-06) ----
+# Each request below was the next one start-up sent once the one before was answered [V run]. Layouts are read from
+# the jreq stub (signal sent, receive filter) and its decoder; the values are guesses unless marked.
+# 0x02E3 {} to pid 0x4F (jreq stub 0x809AACB4) waits for 0x19DB: decoder 0x809AAD0C copies sig+2..8, ereq 0x809BF1AC
+# turns the 7 bytes into 7 booleans (0x809BFBBC: != 0) [V]. Meaning unknown [doubt]. All 0 -> start-up goes on with
+# 0x07F0/1E; all 1 -> it asks 0x02EB instead [V run]. All 0 [inferred]
+reply 02E3 19DB 00 00 00 00 00 00 00
+# 0x02EB {} to pid 0x4F (stub 0x809AAB4C) waits for 0x19DC {b}; ereq 0x809BEE90 reports (b == 0) [V]. Only asked when
+# a 0x19DB flag is set [V run]; meaning unknown [doubt]
+reply 02EB 19DC 00
+# 0x07F0 sub 0x1E (stub 0x809AE784) waits for 0x1934 {1E, OK, err, state, 15 bytes}: on OK sig+5 is the state 0..5
+# (as 0x1933) and sig+6.. 15 bytes that ereq 0x809C6448 splits into 2-bit fields [V]. Meaning of the fields unknown
+# [doubt]; state 4 and all fields 0 [inferred]
+reply 07F0/1E 1934 1E 01 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+# 0x07F0 sub 0x50 {.., idx at sig+6} (stub 0x809AFC14) waits for 0x195A {50, OK, err, -, idx, value}; ereq 0x809C5B10
+# reports (value == 0) [V]. Asked with idx 1 [V run]. Value 0 [inferred]
+reply 07F0/50 195A 50 01 00 00 01 00
+# 0x07F0 sub 0x0D (stub 0x809AE8CC) waits for 0x1936 {0D, OK, err, -, -, 9 bytes}; ereq 0x809C4FD8 copies the 9 bytes
+# [V]. 9 bytes = the SIM's EF_IMSI [inferred]: a made-up IMSI 240011234567890 (MCC/MNC as 0x1844's network)
+reply 07F0/0D 1936 0D 01 00 00 00 08 29 04 10 21 43 65 87 09
+# 0x07F0 sub 0x4E {idx} (stub 0x809AFAF8) waits for 0x1958, the same shape as sub 0x50 (ereq 0x809C58E0, value == 0)
+# [V]. Value 0 [inferred]
+reply 07F0/4E 1958 4E 01 00 00 01 00
+# 0x17FA to pid 0x25: a family keyed by sig+2 (stubs 0x809A874C..), each waiting for 0x17FA again; the decoders return
+# sig+3 as the status, 0 = OK [V for subs 0x00, 0x02, 0x47]. Asked at start: subs 0x02 {05}, 0x48, 0x12, 0x45 [V run].
+# One answer for all: the sub echoed, status 0, the rest 0 [inferred for the subs whose decoders were not read]
+reply 17FA/02 17FA 02 00 05
+reply 17FA 17FA 00 00 00 00 00 00
+# 0x07F0 sub 0x5E (stub 0x809B0398) waits for 0x196A {5E, OK, err, -, -, 43 bytes}: {type, length <= 20, characters
+# (21), length2 <= 8, characters} checked and converted by ereq 0x809C690C [V]. A number record [inferred: maybe the
+# own number the standby view shows]; empty [inferred]
+reply 07F0/5E 196A 5E 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+# 0x1777 {0xCF-byte record} to pid 0x47, the SIM server (jreq stub 0x809AB95C, ereq 0x809C21C4) waits for 0x174B:
+# OK when sig+3 != 0, then the 0xCF-byte record from sig+5 (decoder 0x809AB9BC); ereq 0x809C2974 reads it with
+# 0x809C3134: record byte 0 = 0 -> "no entry", the client gets error 8 with the code in byte 1; else name (length at
+# +7, characters at +8), number at +0x21 or +0x3A, type at +0x36 [V]. A SIM record read [inferred: a phonebook-style
+# entry]. Answered "no entry", code 0 [inferred]; the reply is short (the table holds 200 data bytes), the decoder
+# reads only bytes 0-1 on that path [V]. Once answered, the standby view (flip closed: ERICSSON, then operator, date,
+# time) and the main menu (flip open) appear [V run, 2026-12-06]
+reply 1777 174B 00 01 00 00 00 00 00 00 00 00
+# 0x07F0 sub 0x75 (stub 0x809AF6F0) waits for 0x1953 {75, OK, err, -, -, count, count x 2 bytes}; ereq 0x809C547C
+# accepts count <= 40 (0x809C67DC) [V]. A list of 2-byte items [inferred: meaning unknown]; empty [inferred]
+reply 07F0/75 1953 75 01 00 00 00 00
+# 0x07F0 sub 0x76 {count at sig+6, count x 2 bytes: the list 0x75 returned} (stub 0x809AF778) waits for 0x1954; its
+# decoder 0x809AE21C reads sig+3: != 0 = done, 0 = error 8 with the code at sig+4; ereq 0x809C559C reports it [V].
+# Asked right after 0x01F4 on a fresh phone's first start-up after the language choice [V run, 2026-12-06]. Done [inferred]
+reply 07F0/76 1954 76 01 00
+# 0x1267 to 0x26 and 0x1810 {3 bytes} to 0x45 are send-only (stubs 0x809B1A80, 0x809B2554 return after sending, so
+# their "UNANSWERED" log lines block nothing) [V]
+# 0x065E sub 7 {idx at sig+4} (stub 0x809B1820; subs 0-0xB share 0x065E) waits for 0x19D2 {07, OK, -, 50 record
+# bytes}; decoder 0x809B1888: sig+2 must be 7, sig+3 == 0 = error 4. ereq 0x809C77C4 parses the record: byte 0 is an
+# "absent" mask (bit0 = 23-byte field at +1, bit1 = 23-byte field at +0x18, bits 2-4 = bytes +0x2F..+0x31) [V].
+# Asked with idx 1 after 0x07F0/76 on a fresh phone [V run, 2026-12-06]. What the record is [doubt: two numbers and
+# three settings, perhaps a call-divert or mailbox entry]; every field absent (mask 0x1F) [inferred]
+reply 065E/07 19D2 07 01 00 1F 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+# 0x06B8 sub 5 {idx at sig+4} (stub 0x809B1EEC; subs 0-0x10 share 0x06B8) waits for 0x19D0 {05, OK, -, 6 bytes};
+# decoder 0x809B1F54: sig+2 must be 5, sig+3 == 0 = error 4; ereq 0x809C77AC copies bytes 1-5 and always accepts [V].
+# Asked with idx 0 after 0x065E/07 on a fresh phone [V run, 2026-12-06]. Meaning [doubt]; all 0 [inferred]
+reply 06B8/05 19D0 05 01 00 00 00 00 00 00 00
+# 0x06B8 sub 0 {7-byte header at sig+4} (stub 0x809B1CFC) waits for 0x19D0 {00, OK, -, -, the 7-byte header, 0xB2-byte
+# block at sig+0xB}; decoder 0x809B1D6C: sig+3 == 0 = error 8 code 1; sig+8 (header byte 4) == 0 = error 8 code 2;
+# else success, and ereq 0x809C72F4 parses the block when its first byte maps to non-0 (0x809CAAC0) [V]. Asked with
+# header {00 00 02 0D 00 00 00} after 0x06B8/05 on a fresh phone [V run, 2026-12-06]. The header is echoed with OK
+# set, so header byte 4 (0) gives code 2 [inferred: "not active"; what is asked, perhaps a supplementary service, is a [doubt]]
+reply 06B8/00 19D0 00 01 00 00 02 0D 00 00 00
+# Still unanswered at start [V run]: 0x11C2 {41}/{42}/{4F} and 0x11CE {4F} from framer.exe (pid 0x8F, literals
+# 0x809DA994 / 0x809DAB88) to pid 0x48 [doubt: whether framer waits for an answer; the UI does not need one]
+
+# ---- asked by the owner's actions ----
+# *#06#: 0x17BE {max length 0x1E} to pid 0x29 (jreq stub 0x809ACC44, ereq 0x809BDB5C) waits for 0x17BF: decoder
+# 0x809ACCB0 copies a NUL-terminated string from sig+2 (and hands back sig+0xD, unused by ereq 0x809BDBE8, which
+# accepts <= 30 characters) [V]. The IMEI shown by *#06# [inferred]: the same made-up IMEI as 0x17C5 [inferred]
+reply 17BE 17BF 33 35 30 30 30 30 2D 31 30 2D 31 32 33 34 35 36 2D 30 00
+# Phone book store info: 0x179B {11 bytes at sig+5: -, -, store type (1-9, 0x0C, 0x0D, 0x32; ereq 0x809C2EFC), -..}
+# (stub 0x809AC9D4) waits for 0x176F; decoder 0x809ACA34: sig+3 == 0 = error 7, else 11 bytes back from sig+5, and
+# ereq 0x809C3374 reads four little-endian 16-bit values at sig+8, +10, +12, +14 [V]. erigsm.tsy 0x80986788: store
+# type 4 -> used = value 3, total = value 2; other types -> used = value 1, total = value 0 [V]. Asked with type 4
+# [V: owner's run, 2026-12-06]. An empty store of 100 entries for every type [inferred]; the type byte echoed is 4
+# whatever was asked (nothing reads it back) [V]
+reply 179B 176F 00 01 00 00 00 04 64 00 00 00 64 00 00 00
+# Security codes (factory reset asks for one): 0x02EC {old code[9], new code[9]} (ASCII, NUL-padded) -> 0x19DF and
+# 0x02EE {code[9]} -> 0x19E1, both to pid 0x4F; the decoders hand back sig+2, which ereq 0x809BEC94 / 0x809BEA8C pass
+# through 0x809BFAC4 unchanged (0..11; anything else fails with 11) [V]. 0 = accepted [inferred: the usual
+# convention; which code tsy/tele treat as success is not read yet] [doubt: no code check, every code is accepted]
+reply 02EC 19DF 00
+reply 02EE 19E1 00
+# 0x01F4 sub 0x22 {65 bytes} to pid 0x29 (jreq stub 0x809A8578, ereq 0x809BDF0C) always blocks until 0x1902 arrives
+# and discards it (no decoder) [V]. Sent after the switch-off that follows the first-boot language choice and its
+# restart; unanswered, the sender hung and the phone froze after the flip was closed [V run, owner, 2026-12-06]. Its
+# content: settings handed to the GSM side [inferred]
+reply 01F4 1902 22 00

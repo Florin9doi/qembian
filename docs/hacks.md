@@ -646,6 +646,21 @@ catch-all that keeps written values.
 | **H-n9110-cmt:** the CMT (phone MCU) is a stand-in on UART2 (`nokia9110_cmt.c`): it deframes GEOS's FBUS-like frames, logs them ("n9110-cmt", `-d unimp`) and ACKs each; it answers no message yet. Power: a PWRONx low pulse toggles VBB after 5 ms (with 64 ms GEOS's CMT driver gave up and showed "Internal error") | `nokia9110_cmt.c`, `e9_pwron_fire` | the CMT's replies (calls, status), the real VBB delay |
 | **H-n9k-ir:** the 9000's and 9110's infrared is UART1's byte stream on the IR link while the chip's IR-mode bit is set (9110 CSC EAh bit 0, 9000 F3F8h bit 0); no pulse timing, no receive blocking or echo, slow-speed only | `nokia9_irport.c` | high-speed IrDA if anything uses it |
 
+## Ericsson R380 (EPOC Release 5, EKA1) on its own board (-M r380, src/qemu-ngage/hw/arm/r380*.c)
+
+Image: eka1/tools/r380_flp_decrypt.py of the .PDA.flp. The board is modelled from the phone's own code; everything
+not listed is a logging catch-all that keeps written values.
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-r380-gsm:** the GSM side (a separate CPU on UART1) is a stand-in: it answers the link layer's Hello, acks every data frame and answers OSE signals from `src/qemu-ngage/r380-ose-replies.txt` (product name "R380s" in 0x17C1, which ehwserv compares; empty strings made it fail and hang) | `r380_gsm.c` | the GSM side's own firmware, or a fuller reply table |
+| **H-r380-time:** the time indication 0x18B3 is sent unasked at 1 s and 3 s and every 60 s, filled from the host's local time | `r380_gsm.c` `r380_gsm_time` | the network/GSM side's clock |
+| **H-r380-uart:** 16550 registers with 64-byte FIFOs; the RX trigger levels {1, 16, 48, 56} for FCR bits 6-7 are guessed so that select 2 = 48 bytes (the ISR reads exactly 48) [inferred]; the receive timeout is 500 µs | `r380_uart.c` | the ASIC's real UART |
+| **H-r380-lfs:** C:'s flash (0xEA0000, Intel command set) programs and erases at once; status is ready on the next read | `r380_lfs_core.c` | real timings (erase ~1 s) if something depends on them |
+| **H-r380-oneshot:** the OneShot timer (0xC041C, line 4) counts at 203125 Hz [inferred from 500 µs = 0x65] | `r380.c` `r380_oneshot_write` | the measured clock |
+| **H-r380-lcd:** the display reads video memory at 0x100000 directly (360x120, 2 bpp, LSB-first, each row shown right to left); the grey table at 0x11FF00 is ignored (linear ramp) and the colours are the Nokia 9000 board's light green-grey [inferred] | `r380_lcd.h` | the panel's real tint and the grey table |
+| **H-r380-sim:** a SIM card without PIN: SIM state 4 (ready) in 0x1933 (07F0/18; 0 made the "No SIM card" dialog flash at boot), 0x4D echoed in 0x1903 for 01F5/4D (else tele shows "Security: May not be possible to continue"), 0x1897 {04} (SIM ready; tele's security key 7 closes the "No SIM card" dialog) at 1.5 s and 8 s, the SIM server's state 4 in 0x1765, PIN/PIN2 status "ready, 3 / 10 attempts" in 0x07EE/72, network 240-01 registered (0x1844) at 2.5 s and 9 s, and no phone lock: 0x02ED answered 0x19E0 {00 01} (flag 0 made "Phone locked" flash at boot); the start-up chain after it (0x02E3, 0x07F0 subs 0x1E/0x50/0x0D/0x4E/0x5E/0x75, 0x17FA, 0x1777: a made-up IMSI 240011234567890, empty records and lists, "no entry" for the SIM record read; on a fresh phone's first start-up also 0x01F4, 0x07F0/0x76, 0x065E/07 (a record with every field absent) and 0x06B8 subs 5/0 (sub 0 answered "code 2"); without them the splash stayed or the screen went blank); the values are guesses [inferred], the layouts are read from ereq/erigsm.tsy [verified] | `r380-ose-replies.txt` "the SIM card" | the GSM side's own answers to 0x0456 and the SIM server's requests |
+
 ## Hosted EKA2 (src/hosted, tools/hosted/htest.py; docs/hosted-eka2/)
 
 The EPL kernel running as a 32-bit Linux process, the phone's ROM code native (design:

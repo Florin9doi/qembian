@@ -579,7 +579,7 @@ def main():
         va, _, label = spec.partition('=')
         req['va'] = CATCHES.get(va) if va in CATCHES else int(va, 16)
         req['label'] = label or va
-        req['n'] = int(a.args[1]) if len(a.args) > 1 else 16
+        req['n'] = int(a.args[1], 0) if len(a.args) > 1 else 16   # 64 or 0x40
     if a.op == 'dump':
         req['dir'] = os.path.abspath(a.args[0]) if a.args else str(d / 'dump-manual')
     res = call(a.session, req)

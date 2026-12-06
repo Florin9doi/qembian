@@ -40,6 +40,9 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   F9-F12 = the four command buttons beside the inner screen (Cmd 1 = OK), lid open or closed.
   With the lid closed the same keys drive the cover keypad: 0-9, * and # (or \\), F1/F2 = left/right
   softkey, Enter = select, F3 = call, F4/Esc = end, arrows = scroll (not confirmed).
+- Ericsson R380: starts with the flip open (the whole 360x120 screen, the mouse = the pen); Close flip
+  (F9) = the phone view seen through the flip's window, turned upright, and the flip's keys, which press the touch
+  screen. Host keys with the flip closed: 0-9 * #, Backspace = C, Enter = Yes, Esc = No, arrows.
 - Sony Ericsson P910i, P900, P800: one 208x320 screen; the mouse is the pen (pressed = touching); a Flip button
   (qom-set /machine flip-closed; the phone starts with the flip open). Keys go to the flip keypad's
   pads: with the flip closed 0-9, * and # (or \\), F1-F4 the keys above the digits; with it open the
@@ -110,7 +113,8 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
           'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator', 'sx1': 'Siemens SX1',
-          'nokia7710': 'Nokia 7710', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i'}
+          'nokia7710': 'Nokia 7710',
+          'r380': 'Ericsson R380', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i'}
 
 # the clamshell Communicators (cover panel, lid, QWERTY): the 9300 and the 9500
 COMMUNICATORS = ('nokia9300', 'nokia9300i', 'nokia9500')
@@ -212,6 +216,28 @@ N9000_BUTTONS = [[('Cmd 1 (OK)', 'f1'), ('Cmd 2', 'f2'), ('Cmd 3', 'f3'), ('Cmd 
                   ('Esc', 'esc'), ('Enter', 'ret'), ('Tab', 'tab'), ('PgUp', 'pgup'), ('PgDn', 'pgdn')],
                  [('Tel (F5)', 'f5'), ('Fax (F6)', 'f6'), ('SMS (F7)', 'f7'), ('Internet (F8)', 'f8'), ('Contacts (F9)', 'f9'), ('Notes (F10)', 'f10'),
                   ('Calendar (F11)', 'f11'), ('System (F12)', 'f12'), ('Extras', 'kp_equals'), ('Help', 'insert')]]
+# Ericsson R380 (r380_input.c): the keys on the closed flip press the touch screen under them; each entry is the
+# point (screen pixels) a key presses [V run: 1-9, *, 0, #, C, No; Yes, Book and the four arrows 2026-12-06: the arrows
+# are a cross, up (180,60) above down (150,60); (210,60) between Yes and No does nothing in a list]. The keypad is
+# rotated: the phone's top is the screen's right edge.
+R380_FLIP_KEYS = [
+    [('Yes', (210, 30)), None, ('No', (210, 90))],
+    [('\u25c0', (180, 30)), ('\u25b2', (180, 60)), ('\u25b6', (180, 90))],
+    [('Book', (150, 30)), ('\u25bc', (150, 60)), ('C', (150, 90))],
+    [('1', (120, 30)), ('2', (120, 60)), ('3', (120, 90))],
+    [('4', (90, 30)), ('5', (90, 60)), ('6', (90, 90))],
+    [('7', (60, 30)), ('8', (60, 60)), ('9', (60, 90))],
+    [('*', (30, 30)), ('0', (30, 60)), ('#', (30, 90))],
+]
+R380_STRIP = (240, 360)     # the screen columns seen through the flip's window, shown turned upright: tele's closed
+                            # view draws from column 245 (signal bar, battery) [V run]; a 120 x 120 window [inferred]
+R380_HOST = {getattr(Qt.Key, 'Key_%d' % i): str(i) for i in range(10)}
+R380_HOST.update({Qt.Key.Key_Asterisk: '*', Qt.Key.Key_NumberSign: '#', Qt.Key.Key_Backspace: 'C',
+                  Qt.Key.Key_Return: 'Yes', Qt.Key.Key_Enter: 'Yes', Qt.Key.Key_Escape: 'No',
+                  Qt.Key.Key_Up: '\u25b2', Qt.Key.Key_Down: '\u25bc', Qt.Key.Key_Left: '\u25c0',
+                  Qt.Key.Key_Right: '\u25b6'})
+R380_POINT = {k[0]: k[1] for row in R380_FLIP_KEYS for k in row if k}
+
 N9000_HOST = dict(QWERTY)
 N9000_HOST.update({Qt.Key.Key_PageUp: 'pgup', Qt.Key.Key_PageDown: 'pgdn', Qt.Key.Key_Insert: 'insert'})
 
@@ -225,7 +251,10 @@ class Phone(QtWidgets.QWidget):
         self.setWindowTitle('%s (%s, session %s)' % (TITLES.get(model, model), model, session))
         lay = QtWidgets.QVBoxLayout(self)
         # (label, QMP screendump arguments, size in phone pixels, scale)
-        if model in ('p910i', 'p900', 'p800'):
+        if model == 'r380':                          # 360x120 (r380_lcd.c); flip closed: the strip + flip keys
+            self.views = [('screen', {}, (360, 120), scale)]
+            self.host_keys = {}
+        elif model in ('p800', 'p900', 'p910i'):
             self.views = [('screen', {}, (208, 320), scale)]
             self.host_keys = P910_KEYS
         elif model == 'sx1':                            # 176x220; keys: the default set + F6/F7 (siemens_sx1.c SX1_KEYS)
@@ -283,7 +312,9 @@ class Phone(QtWidgets.QWidget):
             lay.addWidget(self.lid)
         if model == 'nokia7710':
             self.labels[0].installEventFilter(self)       # the pen
-        if model in ('p910i', 'p900', 'p800'):
+        if model == 'r380':
+            self.r380_setup(lay)                        # flip button, flip keys, pen
+        if model in ('p800', 'p900', 'p910i'):
             self.flip = QtWidgets.QPushButton('Close flip')
             self.flip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.flip.clicked.connect(self.toggle_flip)
@@ -297,7 +328,7 @@ class Phone(QtWidgets.QWidget):
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
-                'sx1': SX1_BUTTONS,
+                'sx1': SX1_BUTTONS, 'r380': [],
                 }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):
@@ -347,6 +378,68 @@ class Phone(QtWidgets.QWidget):
         self.timer.start(100)
         self.held = set()                           # host keys down now (released when the window loses the focus)
 
+    # ---- Ericsson R380: flip, flip keys, pen -------------------------------------------------------------
+    def r380_setup(self, lay):
+        self.labels[0].installEventFilter(self)       # the pen (flip open)
+        self.flip = QtWidgets.QPushButton('Close flip')
+        self.flip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.flip.clicked.connect(self.r380_toggle_flip)
+        lay.addWidget(self.flip)
+        self.r380_pad = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(self.r380_pad)
+        for r, row in enumerate(R380_FLIP_KEYS):
+            for c, k in enumerate(row):
+                if not k:
+                    continue
+                b = QtWidgets.QPushButton(k[0])
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.pressed.connect(lambda n=k[0]: self.r380_key(n, True))
+                b.released.connect(lambda n=k[0]: self.r380_key(n, False))
+                grid.addWidget(b, r, c)
+        lay.addWidget(self.r380_pad)
+        self.r380_closed = False                    # the board starts open (r380_input.c)
+        try:
+            self.r380_closed = bool(self.qmp.cmd('qom-get', path='/machine', property='flip-closed').get('return'))
+        except OSError:
+            pass
+        self.r380_layout()
+
+    def r380_layout(self):
+        sc = self.views[0][3]
+        if self.r380_closed:
+            self.labels[0].setFixedSize(120 * sc, (R380_STRIP[1] - R380_STRIP[0]) * sc)
+        else:
+            self.labels[0].setFixedSize(360 * sc, 120 * sc)
+        self.r380_pad.setVisible(self.r380_closed)
+        self.flip.setText('Open flip' if self.r380_closed else 'Close flip')
+        self.adjustSize()
+
+    def r380_toggle_flip(self):
+        """The R380's flip: bit 9 of the input port, read by EKeyb (r380_input.c flip-closed)."""
+        try:
+            self.qmp.cmd('qom-set', path='/machine', property='flip-closed', value=not self.r380_closed)
+            self.r380_closed = not self.r380_closed
+            self.r380_layout()
+        except OSError as err:
+            self.status.setText('flip: %s' % err)
+
+    def r380_key(self, name, down):
+        """A key on the closed flip: the pen down / up at the point the key presses (R380_FLIP_KEYS)."""
+        x, y = R380_POINT[name]
+        try:
+            self.qmp.cmd('input-send-event', events=[
+                {'type': 'abs', 'data': {'axis': 'x', 'value': (2 * x + 1) * 32768 // 720}},
+                {'type': 'abs', 'data': {'axis': 'y', 'value': (2 * y + 1) * 32768 // 240}},
+                {'type': 'btn', 'data': {'down': down, 'button': 'left'}}])
+        except OSError as err:
+            self.status.setText('key: %s' % err)
+
+    def r380_image(self, img):
+        """Flip closed: only the strip under the flip's window, turned upright (the phone's top = the screen's right)."""
+        if self.r380_closed:
+            img = img.copy(R380_STRIP[0], 0, R380_STRIP[1] - R380_STRIP[0], 120).transformed(QtGui.QTransform().rotate(-90))
+        return img
+
     def key(self, code, down):
         try:
             self.qmp.cmd('input-send-event', events=[
@@ -358,12 +451,23 @@ class Phone(QtWidgets.QWidget):
         if e.key() == Qt.Key.Key_F7 and self.model == 'nokia7650' and not e.isAutoRepeat():
             self.toggle_slide()                     # 7650: F7 = the slide (keeps the button's label right)
             return
+        if self.model == 'r380':
+            if not e.isAutoRepeat():
+                if e.key() == Qt.Key.Key_F9:
+                    self.r380_toggle_flip()
+                elif e.key() in R380_HOST and self.r380_closed:
+                    self.r380_key(R380_HOST[e.key()], True)
+            return
         code = self.host_keys.get(e.key())
         if code and not e.isAutoRepeat():
             self.held.add(code)
             self.key(code, True)
 
     def keyReleaseEvent(self, e):
+        if self.model == 'r380':
+            if e.key() in R380_HOST and self.r380_closed and not e.isAutoRepeat():
+                self.r380_key(R380_HOST[e.key()], False)
+            return
         code = self.host_keys.get(e.key())
         if code and not e.isAutoRepeat():
             self.held.discard(code)
@@ -394,6 +498,10 @@ class Phone(QtWidgets.QWidget):
 
     def eventFilter(self, obj, e):
         t = e.type()
+        if self.model == 'r380' and self.r380_closed and t in (QtCore.QEvent.Type.MouseButtonPress,
+                                                               QtCore.QEvent.Type.MouseButtonRelease,
+                                                               QtCore.QEvent.Type.MouseMove):
+            return True                                 # the closed flip covers the touch screen: its keys instead
         if t == QtCore.QEvent.Type.MouseButtonPress:
             self.pen(e, True)
             return True
@@ -478,6 +586,9 @@ class Phone(QtWidgets.QWidget):
             if 'error' in r:
                 continue
             img = QtGui.QImage(self.shot)
+            if not img.isNull() and self.model == 'r380':
+                img = self.r380_image(img)
+                w, h = img.width(), img.height()
             if not img.isNull():
                 label.setPixmap(QtGui.QPixmap.fromImage(img).scaled(
                     w * sc, h * sc, Qt.AspectRatioMode.IgnoreAspectRatio,
@@ -495,7 +606,7 @@ def main():
                     help='which phone model (ngageqd = N-Gage QD, ngage = N-Gage (NEM-4), nokia6600 = Nokia 6600, nokia7650 = Nokia 7650, '
                          'nokia9500 = Nokia 9500 Communicator, p910i = Sony Ericsson P910i, nokia7710 = Nokia 7710, p800 = Sony Ericsson P800, p900 = Sony Ericsson P900, '
                          'nokia3230 = Nokia 3230, nokia7610 = Nokia 7610, nokia6670 = Nokia 6670, nokia6260 = Nokia 6260, '
-                         'nokia9000 = Nokia 9000 Communicator, nokia9110 = Nokia 9110 Communicator)')
+                         'nokia9000 = Nokia 9000 Communicator, nokia9110 = Nokia 9110 Communicator, r380 = Ericsson R380)')
     ap.add_argument('--phone', help="which phone (its flash file); default: the model's name")
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')
     ap.add_argument('--irda', default='', help='infrared (6600, 9210, 9500 ...): "a" or "b" = the two ends of a local UDP link (one phone '
