@@ -264,6 +264,28 @@ MODELS = {
         machine='nokia9110', qemu=QEMU_I386, root=ROOT / 'eka1/rae2',
         rom=ROOT / 'eka1/rae2/uk704.bin', ppm=None, isi=None,
         arch='x86', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0),
+    'r380': dict(
+        # Ericsson R380 (EPOC Release 5): docs/devices/ericsson-r380/bring-up.md. Boots to the splash screen and
+        # its servers. Default catches (fatal, pabt, dabt) work: the vectors are at 0 (a catch at the IRQ vector 0x18
+        # fires at once [V run]); no abort or undefined-instruction vector is taken in boot, idle, pen and flip use
+        # [V run, 2026-12-06].
+        machine='r380', root=ROOT / 'eka1/r380',
+        rom=ROOT / 'eka1/r380/ROM.bin',     # eka1/tools/r380_flp_decrypt.py of the .PDA.flp
+        ppm=None, isi=ROOT / 'src/qemu-ngage/r380-ose-replies.txt',
+        fatal=0x810135e8,                   # Kern::Fault's body in the kernel's RAM copy (ROM 0x80816D38 in EKern.exe):
+                                            # 0x810135E0 adds 0x10000 to the reason and falls in; r0 = category, r1 =
+                                            # reason, the reason is stored at [global +0x1C] [V static: the only "add
+                                            # r1,r1,#0x10000" in the ROM; the RAM copy holds the same words; never
+                                            # seen firing]
+        cur_thread=0,
+        containers=0x81184110,              # K:: container table in the kernel's RAM copy, the usual order [V run:
+                                            # found from the thread objects back to their DObjectCon, 2026-12-06]
+        con_count=0x14, con_array=0x18,     # DObjectCon {vtable, id, &max, granularity, max, count, array} [V run]
+        thread_process=0x18,                # DThread +0x18 = its process (+8, the owner, is 0 for most) [V run]
+        name_range=(0x80000000, 0x82000000),   # the kernel heap (object names) is in RAM, 0x8125xxxx.. [V run]
+        code=(0x80800000, 0x81000000),
+        sdram=(0x01000000, 0x00800000),     # 8 MB [V bootstrap]
+        ttb=0),
     'p800': dict(
         machine='p800', root=ROOT / 'eka1/p800/core',
         rom=ROOT / 'eka1/p800/core/ROM.bin', ppm=ROOT / 'eka1/p800',
@@ -338,7 +360,9 @@ def monitor(path, cmds):
     return res
 
 
-# EKA1 kernel object containers (K:: globals, from the Find/FromHandle exports, Q16 era):
+# EKA1 kernel object containers (K:: globals, from the Find/FromHandle exports, Q16 era). A model may give
+# con_count / con_array: the DObjectCon's count and array offsets (default +8 / +16; the R380's ER5 kernel: +0x14 /
+# +0x18), objstride (words per entry), thread_process (the DThread's process field, default +8 = the owner).
 CONTAINER_NAMES = ['processes', 'threads', 'chunks', 'semaphores', 'mutexes', 'ldds', 'pdds',
                    'channels', 'servers', 'sessions', 'timers', 'libraries']
 
@@ -358,7 +382,8 @@ def read_words(mon, addr, n):
 
 def read_name(mon, ptr):
     """An EKA1 object name: HBufC (length word, then UTF-16; descriptor type in the top bits)."""
-    if not 0x80000000 <= ptr < 0x81000000:
+    lo, hi = M.get('name_range', (0x80000000, 0x81000000))   # where the kernel heap's HBufC names can be
+    if not lo <= ptr < hi:
         return '?'
     w = read_words(mon, ptr, 1)
     if not w:
@@ -376,8 +401,7 @@ def print_objects(mon):
     names = {}
     for kind, glob in containers():
         con = read_words(mon, glob, 1)[0]
-        hdr = read_words(mon, con, 6)
-        count, arr = hdr[2], hdr[4]
+        count, arr = con_header(mon, con)
         if not 0 <= count <= 512:
             print('%s: container %08x looks wrong (count %d)' % (kind, con, count)); continue
         st = M.get('objstride', 1)
@@ -386,15 +410,23 @@ def print_objects(mon):
         for o in objs:
             f = read_words(mon, o, 5)
             nm = read_name(mon, f[4]); names[o] = nm
-            owner = names.get(f[2], '%08x' % f[2])
+            own = read_words(mon, o + M['thread_process'], 1)[0] if kind == 'threads' and 'thread_process' in M else f[2]
+            owner = names.get(own, '%08x' % own)
             print('   %08x  %-28s owner %s' % (o, nm, owner if kind != 'processes' else '-'))
+
+
+def con_header(mon, con):
+    """A DObjectCon's (count, array): +8 / +16 on most kernels, the model's con_count / con_array otherwise."""
+    co, ao = M.get('con_count', 8), M.get('con_array', 16)
+    hdr = read_words(mon, con, max(co, ao) // 4 + 1)
+    return hdr[co // 4], hdr[ao // 4]
 
 
 def container(mon, glob):
     con = read_words(mon, glob, 1)[0]
-    hdr = read_words(mon, con, 6)
+    count, arr = con_header(mon, con)
     st = M.get('objstride', 1)          # words per container entry: 2 = {DObject*, key} (the 7710's kernel)
-    return read_words(mon, hdr[4], hdr[2] * st)[::st] if 0 < hdr[2] <= 512 else []
+    return read_words(mon, arr, count * st)[::st] if 0 < count <= 512 else []
 
 
 def rom_namer():

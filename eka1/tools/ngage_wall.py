@@ -43,6 +43,8 @@ for _m in np_.COMMUNICATORS:
 def model_config(model, scale):
     """The displays ((label, screendump args, size, scale) list) and host key map of a model, as ngage_phone.py."""
     half = max(1, scale // 2 + scale % 2)
+    if model in ('r380'):
+        return [('screen', {}, (360, 120), scale)], np_.P910_KEYS
     if model in ('p910i', 'p900', 'p800'):
         return [('screen', {}, (208, 320), scale)], np_.P910_KEYS
     if model == 'nokia7710':
