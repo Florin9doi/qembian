@@ -1,0 +1,37 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -1573,6 +1573,8 @@
+     }
+ }
+ 
++bool omap_clkm_setarm_idle_once;
++
+ static inline void omap_clkm_idlect1_update(struct omap_mpu_state_s *s,
+                 uint16_t diff, uint16_t value)
+ {
+@@ -1727,7 +1729,11 @@
+ 
+     case 0x04:  /* ARM_IDLECT1 */
+         diff = s->clkm.arm_idlect1 ^ value;
+-        s->clkm.arm_idlect1 = value & 0x0fff;
++        /*
++         * qembian: SETARM_IDLE (bit 11) is an action: it idles the MPU once. A board can have it read back 0, so
++         * that the next read-modify-write of the register (a delay loop) does not idle the CPU again.
++         */
++        s->clkm.arm_idlect1 = value & (omap_clkm_setarm_idle_once ? 0x07ff : 0x0fff);
+         omap_clkm_idlect1_update(s, diff, value);
+         return;
+ 
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -454,7 +454,9 @@
+ /* omap1.c */
+ /* qembian: the panel keeps the last frame after LCD_EN drops (set by the board before omap310_mpu_init) */
+ extern bool omap_lcdc_panel_memory;
+-extern bool omap1610_lcdc;          /* qembian: keep the LCD controller on the 1610 path (omap1.c) */
++extern bool omap1610_lcdc;
++/* qembian: ARM_IDLECT1 SETARM_IDLE reads back 0 after it idled the MPU (patch 0047) */
++extern bool omap_clkm_setarm_idle_once;          /* qembian: keep the LCD controller on the 1610 path (omap1.c) */
+ /* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */
+ extern Chardev *omap1_uart_chr[3];
+ struct omap_mpu_state_s *omap310_mpu_init(MemoryRegion *sdram,

@@ -1,0 +1,22 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -4074,8 +4074,8 @@
+ 
+     /*
+      * qembian: a board may connect a UART to its own peer (a modelled modem) instead of a -serial
+-     * chardev: it sets omap1_uart_chr[n] before omap310_mpu_init. Only UART2 so far (the Siemens SX1's
+-     * modem link).
++     * chardev: it sets omap1_uart_chr[n] before omap310_mpu_init. UART2: the Siemens SX1's modem link;
++     * UART1: the Nokia 6708's (patch 0048).
+      */
+     s->uart[0] = omap_uart_init(0xfffb0000,
+                                 qdev_get_gpio_in(s->ih[1], OMAP_INT_UART1),
+@@ -4083,7 +4083,7 @@
+                     omap_findclk(s, "uart1_ck"),
+                     s->drq[OMAP_DMA_UART1_TX], s->drq[OMAP_DMA_UART1_RX],
+                     "uart1",
+-                    serial_hd(0));
++                    omap1_uart_chr[0] ? omap1_uart_chr[0] : serial_hd(0));
+     s->uart[1] = omap_uart_init(0xfffb0800,
+                                 qdev_get_gpio_in(s->ih[1], OMAP_INT_UART2),
+                     omap_findclk(s, "uart2_ck"),

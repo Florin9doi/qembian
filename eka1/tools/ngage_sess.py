@@ -11,6 +11,7 @@ machine, without another boot.
   ngage_sess.py [-s NAME] cpu [SECS]         host CPU used by the session's QEMU (idle check: ~0% when the guest sleeps)
   ngage_sess.py [-s NAME] status | regs | x VA [N] | objects | stack THREAD | shot FILE.png
   ngage_sess.py [-s NAME] break VA[=LABEL][?EXPR] | del VA | cont | pause | mon 'MONITOR COMMAND'
+                                             (EXPR: Python over r0..r12, sp, lr, pc; m(VA) = the word at VA)
   ngage_sess.py [-s NAME] dump [DIR]         SDRAM + registers to files (done by itself on a catch)
   ngage_sess.py [-s NAME] stop
 
@@ -163,7 +164,7 @@ class Daemon:
         self.rsp.cmd('?')
         for c in filter(None, a.catch.split(',')):
             c, _, cond = c.partition('?')           # VA[=LABEL][?EXPR]: stop only if EXPR holds
-            c, _, label = c.partition('=')          # (EXPR: Python over r0..r12, sp, lr, pc)
+            c, _, label = c.partition('=')          # (EXPR: Python over r0..r12, sp, lr, pc, m(VA) = word)
             va = CATCHES.get(c) if c in CATCHES else int(c, 16)
             self.set_bp(va, label or c)
             if cond:
@@ -226,7 +227,8 @@ class Daemon:
         cond = self.conds.get(regs['pc'])
         if cond and self.state == 'running':
             try:
-                hold = eval(cond.replace('$', ''), {}, dict(regs))     # gdb spelling ($r1) accepted too
+                env = dict(regs, m=lambda va: struct.unpack('<I', self.rsp.mem(va, 4))[0])  # m(VA): a word
+                hold = eval(cond.replace('$', ''), {}, env)     # gdb spelling ($r1) accepted too
             except Exception as e:
                 hold = True
                 self.log('condition %r: %s' % (cond, e))

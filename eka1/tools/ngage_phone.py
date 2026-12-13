@@ -114,7 +114,8 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
           'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator', 'sx1': 'Siemens SX1',
           'nokia7710': 'Nokia 7710',
-          'r380': 'Ericsson R380', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i'}
+          'r380': 'Ericsson R380', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i',
+          'nokia6708': 'Nokia 6708'}
 
 # the clamshell Communicators (cover panel, lid, QWERTY): the 9300 and the 9500
 COMMUNICATORS = ('nokia9300', 'nokia9300i', 'nokia9500')
@@ -174,6 +175,21 @@ NGAGE_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Music', 'f7'), ('Radio', 'f6'
 N6260_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7', Qt.Key.Key_F8: 'f8'}
 N6260_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Voice/Cam', 'f6'), ('Vol Up', 'f7'), ('Vol Down', 'f8')]]
 SX1_BUTTONS = [row[:] for row in KEY_ROWS] + [[('Voice (F6)', 'f6'), ('Camera (F7)', 'f7')]]
+
+# Nokia 6708 (nokia6708.c N6708_KEYS): the keypad doubles as UIQ's four-way (2 / 8 / 4 / 6, 5 = confirm: the arrows
+# and Enter); side up / down on PgUp / PgDn; F3 Call, F5 Function side key, F6 End key, F7 Right soft key, F8 Left
+# soft key, # F9 Camera key, F12 power; # = F10 as on the other phones. The mouse on the screen is the pen
+# (pressed = touching; nokia6708.c H-6708-touch).
+N6708_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7', Qt.Key.Key_F8: 'f8', Qt.Key.Key_F9: 'f9',
+              Qt.Key.Key_F10: 'f10', Qt.Key.Key_PageUp: 'pgup', Qt.Key.Key_PageDown: 'pgdn'}
+N6708_BUTTONS = [
+    [('Call', 'f3'), ('Left soft', 'f8'), ('Right soft', 'f7'), ('End', 'f6')],
+    [('Function', 'f5'), ('1', '1'), ('2 ▲', '2'), ('3', '3')],
+    [('Side ▲', 'pgup'), ('4 ◀', '4'), ('5 OK', '5'), ('6 ▶', '6')],
+    [('Side ▼', 'pgdn'), ('7', '7'), ('8 ▼', '8'), ('9', '9')],
+    [('Camera', 'f9'), ('*', 'kp_multiply'), ('0', '0'), ('#', 'f10')],
+    [('Power', 'f12')],
+]
 
 # Common for 6630/N70/N72/N90
 BB5_KEYS = dict(HOST_KEYS)
@@ -258,6 +274,9 @@ class Phone(QtWidgets.QWidget):
         elif model in ('p800', 'p900', 'p910i'):
             self.views = [('screen', {}, (208, 320), scale)]
             self.host_keys = P910_KEYS
+        elif model == 'nokia6708':                      # 208x320 (OMAP LCD controller); keys: nokia6708.c N6708_KEYS
+            self.views = [('screen', {}, (208, 320), scale)]
+            self.host_keys = N6708_KEYS
         elif model == 'sx1':                            # 176x220; keys: the default set + F6/F7 (siemens_sx1.c SX1_KEYS)
             self.views = [('screen', {}, (176, 220), scale)]
             self.host_keys = NGAGE_KEYS
@@ -310,7 +329,7 @@ class Phone(QtWidgets.QWidget):
             self.lid.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.lid.clicked.connect(self.toggle_lid)
             lay.addWidget(self.lid)
-        if model == 'nokia7710':
+        if model in ('nokia7710', 'nokia6708'):
             self.labels[0].installEventFilter(self)       # the pen
         if model == 'r380':
             self.r380_setup(lay)                        # flip button, flip keys, pen
@@ -328,7 +347,7 @@ class Phone(QtWidgets.QWidget):
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
-                'sx1': SX1_BUTTONS, 'r380': [],
+                'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):
@@ -483,7 +502,7 @@ class Phone(QtWidgets.QWidget):
         super().changeEvent(e)
 
     def pen(self, e, down=None):
-        """The P910i's / 7710's touch screen: absolute pointer events on the board's console."""
+        """The P910i's / 7710's / 6708's touch screen: absolute pointer events on the board's console."""
         l, (w, h) = self.labels[0], self.views[0][2]
         x = min(max(int(e.position().x() * w / l.width()), 0), w - 1)
         y = min(max(int(e.position().y() * h / l.height()), 0), h - 1)
