@@ -96,6 +96,9 @@ models/**/*.exe
 # Ericsson R380 (EPOC Release 5)
 /eka1/r380_rom/
 /eka1/r380/
+# Nokia 6708 (BenQ KONB*): flash files and their extraction (docs/devices/nokia-6708/bring-up.md)
+/eka1/n6708_rom/
+/eka1/n6708/
 # Nokia 9210i Communicator (RAE-5)
 /eka1/rae5_rom/
 /eka1/rae5/

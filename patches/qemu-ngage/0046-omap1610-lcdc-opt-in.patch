@@ -1,0 +1,34 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -4041,9 +4041,10 @@
+ 
+     /*
+      * qembian: no LCD controller on the 1610 path: the Nokia 6630 drives a smart panel through SoSSI and
+-     * never touches 0xFFFEC000 [V]; its panel's console (the board's) is then console 0.
++     * never touches 0xFFFEC000 [V]; its panel's console (the board's) is then console 0. A 1610 board whose
++     * firmware drives the LCD controller (the Nokia 6708) sets omap1610_lcdc before omap1610_mpu_init.
+      */
+-    if (!is_1610) {
++    if (!is_1610 || omap1610_lcdc) {
+         s->lcd = omap_lcdc_init(system_memory, 0xfffec000,
+                                 qdev_get_gpio_in(s->ih[0], OMAP_INT_LCD_CTRL),
+                                 omap_dma_get_lcdch(s->dma),
+@@ -4221,6 +4222,8 @@
+  * qembian: an OMAP1610 on the 1510 model: the 4-bank level-2 interrupt handler (lines 32..159 by
+  * the Linux/Nokia numbering) and its FIQ output; the rest is the 1510's until a difference shows up.
+  */
++bool omap1610_lcdc;      /* qembian: the 1610 path keeps the LCD controller (0xFFFEC000) */
++
+ struct omap_mpu_state_s *omap1610_mpu_init(MemoryRegion *dram, const char *cpu_type)
+ {
+     return omap1_mpu_init(dram, cpu_type, true);
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -454,6 +454,7 @@
+ /* omap1.c */
+ /* qembian: the panel keeps the last frame after LCD_EN drops (set by the board before omap310_mpu_init) */
+ extern bool omap_lcdc_panel_memory;
++extern bool omap1610_lcdc;          /* qembian: keep the LCD controller on the 1610 path (omap1.c) */
+ /* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */
+ extern Chardev *omap1_uart_chr[3];
+ struct omap_mpu_state_s *omap310_mpu_init(MemoryRegion *sdram,

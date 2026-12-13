@@ -206,6 +206,7 @@ python3 eka1/tools/ngage_sess.py dumpx build/ngage/sess-dbg/crash-1 VA N   # off
   - Default: `fatal` (the kernel fault routine 0x5031e340), `pabt` and `dabt` (vectors
     0x0C/0x10).
   - `VA=LABEL?r1!=0`: freeze only when the condition holds.
+    `m(VA)` reads a word: `5002ce60=cr?(m(r2)&0xfffffff)==1` stops on a one-byte RComm::Write (6708).
   - `VA=~LABEL`: log time, registers, thread and the descriptor at r1 to `trace.log`, then go
     on. Use it for timelines such as process creation (EUser `RProcess::Create`
     0x503B3514). Each hit costs about 1 s, so keep it off hot paths.

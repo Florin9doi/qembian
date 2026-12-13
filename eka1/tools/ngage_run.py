@@ -310,6 +310,19 @@ MODELS = {
         panic=0x5005ad90,                   # EUser RThread::Panic: the P910i's 32 bytes, unique [V]
         sdram=(0xd0000000, 0x01000000),     # 16 MB (bootstrap table) [V]
         ttb=0xd0028000),                    # page directory: maps 0x80000000 and the vector page [V: RAM search]
+    'nokia6708': dict(
+        # Nokia 6708 (BenQ P30 platform, UIQ 2.1, Symbian 7.0, OMAP1610): docs/devices/nokia-6708/bring-up.md.
+        # ppm = the directory with flash.img (eka1/tools/n6708_flash.py); -bios is ignored by the board.
+        machine='nokia6708', root=ROOT / 'eka1/n6708',
+        rom=ROOT / 'eka1/n6708/ROM.bin', ppm=ROOT / 'eka1/n6708',
+        isi=None,
+        fatal=0x504c9b1c,                   # Kern::Fault: the P910i's body recompiled (push r4-r6; cmp reason, #0x10000000) [V code]
+        cur_thread=0x800034d0,              # literal voting from the P910i (41 agree)
+        containers=0x8000042c,              # literal voting from the P910i (14 agree)
+        code=(0x504b2f9c, 0x51e00000),      # ekern start .. ROM end
+        vectors=0xffff0000,                 # [doubt] high vectors as the P910i; not checked
+        sdram=(0x10000000, 0x02000000),     # 32 MB (bootstrap table) [V]
+        ttb=0),                             # [doubt] the page directory is not located yet
     'p910i': dict(
         machine='p910i', root=ROOT / 'eka1/p910i/core',
         rom=ROOT / 'eka1/p910i/core/ROM.bin', ppm=ROOT / 'eka1/p910i',

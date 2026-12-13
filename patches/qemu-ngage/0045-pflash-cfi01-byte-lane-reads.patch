@@ -1,0 +1,34 @@
+--- a/hw/block/pflash_cfi01.c
++++ b/hw/block/pflash_cfi01.c
+@@ -102,6 +102,7 @@
+     uint8_t write_buffer_log2;
+     bool nor_program;               /* qembian: programming ANDs with the old contents */
+     bool status_keeps_ready;        /* qembian: Clear Status leaves SR.7 (ready) set */
++    bool byte_lane_reads;           /* qembian: narrow ID / CFI reads return their own byte lane */
+     hwaddr cmd_offset;
+ };
+ 
+@@ -402,6 +403,15 @@
+ 
+         break;
+     }
++    /*
++     * qembian: a read narrower than the bank of an ID (0x90) or CFI (0x98) word returns the byte lane it addresses:
++     * a byte read at offset 3 of an x16 chip is the device code's high byte. The Nokia 6708's medlffs.pdd reads the
++     * device code as two bytes (offsets 2, 3) and got 0x0D0D for 0x880D (byte-lane-reads).
++     */
++    if (pfl->byte_lane_reads && pfl->device_width && width < pfl->bank_width &&
++        (pfl->cmd == 0x90 || pfl->cmd == 0x98)) {
++        ret = extract32(ret, 8 * (offset & (pfl->bank_width - 1)), 8 * width);
++    }
+     trace_pflash_io_read(pfl->name, offset, width, ret, pfl->cmd, pfl->wcycle);
+ 
+     return ret;
+@@ -978,6 +988,7 @@
+     DEFINE_PROP_UINT8("write-buffer-log2", PFlashCFI01, write_buffer_log2, 0),
+     DEFINE_PROP_BOOL("nor-program", PFlashCFI01, nor_program, false),
+     DEFINE_PROP_BOOL("status-keeps-ready", PFlashCFI01, status_keeps_ready, false),
++    DEFINE_PROP_BOOL("byte-lane-reads", PFlashCFI01, byte_lane_reads, false),
+     /* width here is the overall width of this QEMU device in bytes.
+      * The QEMU device may be emulating a number of flash devices
+      * wired up in parallel; the width of each individual flash
