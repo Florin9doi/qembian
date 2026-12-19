@@ -24,6 +24,7 @@ and renames (phones, sessions, flash file tags), `--apply` does it.
 | `references/` | no | third-party sources (TriX, EKA2L1, dumprom): naming references only, no code is copied |
 | `nhl10_rom/`, `nhl10/` | no | Nokia 6600 (NHL-10) flash files and their extraction ([docs/devices/nokia-6600-nhl10/bring-up.md](../docs/devices/nokia-6600-nhl10/bring-up.md)) |
 | `n6708_rom/`, `n6708/` | no | Nokia 6708 (BenQ KONB2A133014) flash files; `tools/n6708_flash.py` makes `n6708/ROM.bin` and `n6708/flash.img` ([docs/devices/nokia-6708/bring-up.md](../docs/devices/nokia-6708/bring-up.md)) |
+| `n770_2006/`, `n770_2005/` | no | Nokia 770 (SU-18, Maemo Linux): `nand.img` made by `tools/n770_flash.py` from the flash file ([docs/devices/nokia-770/bring-up.md](../docs/devices/nokia-770/bring-up.md)) |
 
 Firmware bytes, extractions and screenshots are never committed (CLAUDE.md).
 

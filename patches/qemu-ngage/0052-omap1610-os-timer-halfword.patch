@@ -1,0 +1,36 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -427,6 +427,8 @@
+     return 0;
+ }
+ 
++bool omap1610_os_timer_halfword;
++
+ static void omap_os_timer_write(void *opaque, hwaddr addr,
+                                 uint64_t value, unsigned size)
+ {
+@@ -437,6 +439,10 @@
+         unsigned sh = (addr & 2) * 8;
+         uint32_t cur = omap_os_timer_read(opaque, addr & ~3, 4);
+ 
++        if (omap1610_os_timer_halfword && !sh) {
++            cur = 0;            /* the 16xx's bridge writes the whole register, zero-extended */
++        }
++
+         omap_os_timer_write(opaque, addr & ~3,
+                             (cur & ~(0xffffu << sh)) | ((value & 0xffff) << sh), 4);
+         return;
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -460,6 +460,11 @@
+ /* qembian: the panel keeps the last frame after LCD_EN drops (set by the board before omap310_mpu_init) */
+ extern bool omap_lcdc_panel_memory;
+ extern bool omap1610_lcdc;
++/*
++ * qembian: a 16-bit write to the OS timer's TVR replaces all 24 bits: Linux on the 16xx writes its tick period (255)
++ * so; merged with the old upper bits the first tick came after 8 minutes (Nokia 770, patch 0052)
++ */
++extern bool omap1610_os_timer_halfword;
+ /* qembian: ARM_IDLECT1 SETARM_IDLE reads back 0 after it idled the MPU (patch 0047) */
+ extern bool omap_clkm_setarm_idle_once;          /* qembian: keep the LCD controller on the 1610 path (omap1.c) */
+ /* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */

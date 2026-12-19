@@ -32,6 +32,8 @@ Not Symbian but in the same tree and tools: the **Nokia 9000 / 9000i Communicato
 [devices/nokia-9000/bring-up.md](devices/nokia-9000/bring-up.md).
 The **Nokia 9110 / 9110i** (GEOS on an AMD Élan SC450) likewise: `-M nokia9110`, `--model nokia9110` / `nokia9110i`
 (boots to the start-up wizard; keys not yet taken by GEOS): [devices/nokia-9110/bring-up.md](devices/nokia-9110/bring-up.md).
+The **Nokia 770** Internet Tablet (Maemo Linux on the 6630's SoC): `-M nokia770`, `--model nokia770_2006` / `nokia770_2005`
+(home screen, touch, sound): [devices/nokia-770/bring-up.md](devices/nokia-770/bring-up.md).
 
 Related documents:
 

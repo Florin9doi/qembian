@@ -323,6 +323,21 @@ MODELS = {
         vectors=0xffff0000,                 # [doubt] high vectors as the P910i; not checked
         sdram=(0x10000000, 0x02000000),     # 32 MB (bootstrap table) [V]
         ttb=0),                             # [doubt] the page directory is not located yet
+    'nokia770_2005': dict(
+        # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
+        # docs/devices/nokia-770/bring-up.md. Everything is in nand.img (eka1/tools/n770_flash.py); -bios is ignored.
+        # arch: no EKA1 catches (a Linux page fault is an abort), no EKA1 object lists.
+        machine='nokia770', opts='nand=%s' % (ROOT / 'eka1/n770_2005/nand.img'), root=ROOT / 'eka1/n770_2005',
+        rom=ROOT / 'eka1/n770_2005/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=4,                          # the kernel's console is the fourth port
+        sdram=(0x10000000, 0x04000000)),    # 64 MB
+    'nokia770_2006': dict(                  # the same device with the 2006 software
+        machine='nokia770', opts='nand=%s' % (ROOT / 'eka1/n770_2006/nand.img'), root=ROOT / 'eka1/n770_2006',
+        rom=ROOT / 'eka1/n770_2006/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=4,                          # the kernel's console is the fourth port
+        sdram=(0x10000000, 0x04000000)),    # 64 MB
     'p910i': dict(
         machine='p910i', root=ROOT / 'eka1/p910i/core',
         rom=ROOT / 'eka1/p910i/core/ROM.bin', ppm=ROOT / 'eka1/p910i',
@@ -345,6 +360,11 @@ def use_model(name):
     M = MODELS[name]
     os.environ['NGAGE_MODEL'] = name
     return M
+
+
+def machine_arg(m):
+    """-M's value: the machine and the options the model always needs (opts)"""
+    return m['machine'] + (',' + m['opts'] if m.get('opts') else '')
 
 
 def monitor(path, cmds):
@@ -579,7 +599,7 @@ def main():
     log, mon, ser = out / (a.name + '.log'), out / (a.name + '.mon'), out / (a.name + '.serial')
     for p in (log, mon, ser):
         p.unlink(missing_ok=True)
-    mach = m['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
+    mach = machine_arg(m) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
         + (',nos=%s' % a.nos if a.nos else '') \
         + (',dsp=%s' % dsp_table(a) if a.nos == 'real' and dsp_table(a) else '') \
         + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '') \

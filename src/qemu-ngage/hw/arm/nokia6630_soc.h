@@ -9,6 +9,8 @@
 
 /* The 1610's eight 32-bit GP timers (0xFFFB1400 + 0x800 * i), IRQs as the 1610's interrupt map. */
 void rm1_gptimers_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
+/* timer 7 or 8 also at AT (0xFFFB7400, 0xFFFBD400: where the Nokia 770's loader and Linux use them) */
+void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at);
 
 /* display: SoSSI (0xFFFBAC00), the panel (console 0: W x H, 0 = the 6630's 176x208; CTRL = the N90's display
  * controller instead of a DCS panel), the LCD DMA channel (0xFFFEE3C0) */

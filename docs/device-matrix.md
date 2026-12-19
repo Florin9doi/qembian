@@ -177,6 +177,7 @@ sydb): `eka1/tools/ngage_phone.py --model M` is the window, `eka1/tools/ngage_se
 | P900 (R5B02) | `p900` (the P910i's board) | DiskOnChip: the P910i's TrueFFS dispatcher stand-in; C: kept | OSE peer + reply table | video RAM, RGB565 | UIQ home screen |
 | P910i (R5B01) | `p910i` (PNX4000 from the phone's code) | DiskOnChip: TrueFFS dispatcher stand-in; NOR (Z:, ROLF A:) | OSE peer + reply table | video RAM | UIQ home screen |
 | 6708 (BenQ KONB2A133014, UIQ 2.1) | `nokia6708` (the 6630's OMAP1610 path, `nokia6708.c`) | Intel NOR: core at 1 MB, LFFS C: at CS1 under the phone's medlffs.pdd; kept | board peer on UART1: AT + 07.10 advanced-option mux (`nokia6708_modem.c`), modem CPU power modelled | OMAP LCD controller 208x320 (patch 0046) | home screen (Phone application), all keys (dialer, launcher, Calendar, Contacts, Power menu), touch screen (TSC2301), I2C master modelled (2026-12-14, docs/devices/nokia-6708/bring-up.md) |
+| Nokia 770 (SU-18, Maemo Linux: OS 2006 3.2006.49-2, OS 2005 3.2005.51-13) | `nokia770` (the 6630's OMAP16xx path, `nokia770*.c`) | NAND image from the flash file; kept | none; WLAN and Bluetooth not modelled | Epson HWA742 800x480 | home screen on both versions, touch screen, keys, sound (PCM), memory card, reboot and power off (2026-12-20, docs/devices/nokia-770/bring-up.md) |
 
 Method notes for the next one: docs/eka1-ngage.md (tools), docs/devices/se-p910i/how-it-was-done.md (a board
 without a datasheet, the OSE protocol, traps).

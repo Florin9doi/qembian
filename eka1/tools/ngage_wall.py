@@ -17,7 +17,7 @@ No keypads: each tile is the phone's display(s) under its name (hover it for the
 errors and a crash dump's path). Input goes to the phone under the
 mouse (its tile is outlined): the host keyboard sends key down/up events with the same per-model key
 maps as ngage_phone.py (arrows, Enter, F1/F2 softkeys, F3/F4 call/end, 0-9, ...); a key is released
-on the phone that got the press even if the mouse has moved on. On touch phones (P800, P900, P910i, 7710, 6708)
+on the phone that got the press even if the mouse has moved on. On touch phones (P800, P900, P910i, 7710, 6708, 770)
 the mouse on the screen is the pen. Right-click a tile for the phone's switches (7650 slide, P800/P900/P910i
 flip, 9300/9500 lid); F7 still toggles the 7650's slide.
 """
@@ -30,7 +30,7 @@ import ngage_phone as np_  # noqa: E402  (the key maps and titles; nothing runs 
 from PyQt6 import QtCore, QtGui, QtWidgets
 Qt = QtCore.Qt
 
-TOUCH = ('p910i', 'p900', 'p800', 'nokia7710', 'nokia6708')
+TOUCH = ('p910i', 'p900', 'p800', 'nokia7710', 'nokia6708', 'nokia770_2005', 'nokia770_2006')
 # model -> (QMP property, label when it is True, label when False) of its switch
 SWITCHES = {'nokia7650': ('slide-closed', 'Open slide', 'Close slide'),
             'p910i': ('flip-closed', 'Open flip', 'Close flip'),
@@ -51,6 +51,8 @@ def model_config(model, scale):
         return [('screen', {}, (640, 320), half)], np_.RM12_KEYS
     if model == 'nokia6708':
         return [('screen', {}, (208, 320), scale)], np_.N6708_KEYS
+    if model in ('nokia770_2005', 'nokia770_2006'):
+        return [('screen', {}, (800, 480), max(1, scale // 2))], np_.N770_KEYS
     if model in np_.COMMUNICATORS:
         return [('cover', {'device': 'cover'}, (128, 128), scale), ('inner', {}, (640, 200), half)], np_.QWERTY
     if model in ('nokia6630', 'nokia6680'):

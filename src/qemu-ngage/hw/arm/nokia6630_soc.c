@@ -187,6 +187,8 @@ static void gpt_reset_cb(void *opaque)
     gpt_reset(opaque);
 }
 
+static Gpt *rm1_gpt[8];
+
 void rm1_gptimers_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
 {
     for (int i = 0; i < 8; i++) {
@@ -199,8 +201,17 @@ void rm1_gptimers_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
         memory_region_init_io(&g->mr, NULL, &gpt_ops, g, name, 0x80);
         /* above QEMU's 1510 blocks there (McBSP1 at 0xFFFB1000, uWire at 0xFFFB3000) */
         memory_region_add_subregion_overlap(sys, 0xfffb1400 + 0x800 * i, &g->mr, 10);
+        rm1_gpt[i] = g;
         qemu_register_reset(gpt_reset_cb, g);
     }
+}
+
+void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at)
+{
+    MemoryRegion *mr = g_new(MemoryRegion, 1);
+
+    memory_region_init_alias(mr, NULL, "omap1610.gptimer-alias", &rm1_gpt[timer - 1]->mr, 0, 0x100);
+    memory_region_add_subregion_overlap(sys, at, mr, 10);
 }
 
 /*

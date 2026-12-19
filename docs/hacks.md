@@ -639,6 +639,22 @@ Firmware: BenQ's KONB2A133014 set, `eka1/tools/n6708_flash.py` -> `eka1/n6708/fl
 | **H-6708-i2c:** the I2C master at 0xFFFB3800 is the board's own (`nokia6708_i2c.c`, mapped over QEMU's OMAP1510 I2C): ei2c.dll uses byte registers (address, sub-address, TX/RX data, command, count, clock, activity status) that the 16-bit OMAP model ignored. A START completes the transfer at once, every slave acknowledges and reads as 0, IRQ enable raises Lv2_I2C (IH2 line 4) until the status read. Slaves seen: 0x48 (the power IC: reg 07 = 0x1F, then reg 01 read, every ~2 s), 0x32 (7 reads at start-up), 0x50. | `nokia6708_i2c.c`, `nokia6708.c` | the power IC's registers (battery, charger) with real values |
 | **H-6708-touch:** the touch screen is the board's TSC2301 (`nokia6708_tsc.c`) on Microwire chip select 0: 16-bit command words, one data word per write; ADC control with the chip-run X/Y scan converting every 10 ms while the pen is down, host-run conversions (AUX, BAT, TEMP, port scan) once; /DAV on "Gpio_Bit2" of the 1510 GPIO block, low while results wait, up when page 0 is read; the ADC register reads pen << 15, idle << 14 and the rest as written (exyin's pen-up test wants 0x47F6). AUX/BAT/TEMP results are fixed mid-scale values. The host pointer (left button) or machine property `touch` = "X,Y,D" is the pen; screen -> raw inverts the phone's live calibration (super page, physical 0x10400994), so taps land where the window server expects them after a recalibration. The audio page is stored, not modelled | `nokia6708_tsc.c`, `nokia6708.c`, `ngage_phone.py`, `ngage_wall.py` | real AUX/BAT/TEMP readings; the codec (sound) |
 
+## Nokia 770 Internet Tablet (SU-18, Maemo Linux, OMAP1710, not Symbian) on its own board (-M nokia770, src/qemu-ngage/hw/arm/nokia770*.c)
+
+Firmware: OS 2006 (3.2006.49-2) and OS 2005 (3.2005.51-13), `eka1/tools/n770_flash.py` -> `nand.img`. Nothing in it is
+patched. Bring-up record: [devices/nokia-770/bring-up.md](devices/nokia-770/bring-up.md).
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-su18-bootrom:** the OMAP1710's boot ROM is not there: at reset the board loads the X-Loader from the NAND's table of contents to 0x20000400, leaves the reset status words at 0x200003E0 and starts it. X-Loader, NoLo and Linux run as they are. | `nokia770.c` n770_bootrom | the chip's boot ROM |
+| **H-su18-dsp:** no TMS320C55x: the board answers the DSP Gateway's mailbox as `avs_kernel.out` would. `pcm0`..`pcm2` play through QEMU's audio; `audiopp` / `avsync` are acknowledged; every decoder, recorder and video task is refused at TADD. The addresses of the program's structures are constants per firmware (`DSP_IMAGES`): another DSP program gets no answer, and DSME then resets the device in a loop. | `nokia770_dsp.c` | a C55x model running the firmware's DSP program |
+| **H-su18-cal:** the factory's config area is in no flash file: the flash tool writes one generated record, `bme` (a battery calibration block of zeros after its header); without it `bme` crashes and DSME resets the device. | `n770_flash.py` CAL | the records of a real device (serial number, WLAN and Bluetooth addresses, calibration) |
+| **H-su18-pwrkey:** a cold start looks like a press of the power key held for 3 s: otherwise the firmware sees no reason to start. | `nokia770_cbus.c` n770_retu_power_on | the owner's finger |
+| **H-su18-adc:** Retu's battery, temperature and charger readings are fixed values; the battery never drains. | `nokia770_cbus.c`, `nokia770.c` n770_ts_send | a battery model |
+| **H-su18-radio:** Bluetooth (BRF6150 on a UART) and WLAN are not modelled: the drivers time out and the UI says that no connection is available. | not there | models of the two chips |
+| **H-su18-codec:** the TLV320AIC23 takes its register writes and does nothing with them; its volume and mute have no effect. | `nokia770.c` n770_aic23_* | the codec's gain in the audio path |
+| **H-su18-regs:** pin configuration, memory interface and unmodelled pages are storage that logs its first accesses. | `nokia770.c` n770_unknown | the registers themselves |
+
 ## Nokia 9000 / 9000i Communicator (GEOS 3.0 on an x86 E3G, not Symbian) on its own board (-M nokia9000, qemu-system-i386, src/qemu-ngage/hw/i386/nokia9000.c)
 
 Evidence: [devices/nokia-9000/bring-up.md](devices/nokia-9000/bring-up.md). Everything not listed is a logging

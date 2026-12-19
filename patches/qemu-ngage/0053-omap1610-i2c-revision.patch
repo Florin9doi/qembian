@@ -1,0 +1,35 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -428,6 +428,7 @@
+ }
+ 
+ bool omap1610_os_timer_halfword;
++uint8_t omap1610_i2c_revision;
+ 
+ static void omap_os_timer_write(void *opaque, hwaddr addr,
+                                 uint64_t value, unsigned size)
+@@ -4185,8 +4186,12 @@
+                            omap_findclk(s, "armxor_ck"));
+ 
+     s->i2c[0] = qdev_new("omap_i2c");
+-    qdev_prop_set_uint8(s->i2c[0], "revision", 0x11);
++    /* qembian: from 0x34 on, I2C_STAT is write-1-to-clear: how Linux uses the 16xx's (omap1610_i2c_revision) */
++    qdev_prop_set_uint8(s->i2c[0], "revision", omap1610_i2c_revision ? omap1610_i2c_revision : 0x11);
+     omap_i2c_set_fclk(OMAP_I2C(s->i2c[0]), omap_findclk(s, "mpuper_ck"));
++    if (omap1610_i2c_revision) {
++        omap_i2c_set_iclk(OMAP_I2C(s->i2c[0]), omap_findclk(s, "mpuper_ck"));
++    }
+     busdev = SYS_BUS_DEVICE(s->i2c[0]);
+     sysbus_realize_and_unref(busdev, &error_fatal);
+     sysbus_connect_irq(busdev, 0, qdev_get_gpio_in(s->ih[1], OMAP_INT_I2C));
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -465,6 +465,8 @@
+  * so; merged with the old upper bits the first tick came after 8 minutes (Nokia 770, patch 0052)
+  */
+ extern bool omap1610_os_timer_halfword;
++/* qembian: the I2C controller's revision if not 0x11 (Nokia 770, patch 0053) */
++extern uint8_t omap1610_i2c_revision;
+ /* qembian: ARM_IDLECT1 SETARM_IDLE reads back 0 after it idled the MPU (patch 0047) */
+ extern bool omap_clkm_setarm_idle_once;          /* qembian: keep the LCD controller on the 1610 path (omap1.c) */
+ /* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */

@@ -1,0 +1,27 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -2219,6 +2219,14 @@
+     return s->in;
+ }
+ 
++/* qembian: MPUIO output LINE drives HANDLER (the Nokia 770's bit-banged CBUS); QEMU had this API for its n8x0 boards */
++void omap_mpuio_out_set(struct omap_mpuio_s *s, int line, qemu_irq handler)
++{
++    if (line >= 0 && line < 16) {
++        s->handler[line] = handler;
++    }
++}
++
+ /* MicroWire Interface */
+ struct omap_uwire_s {
+     MemoryRegion iomem;
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -285,6 +285,7 @@
+ 
+ struct omap_mpuio_s;
+ qemu_irq *omap_mpuio_in_get(struct omap_mpuio_s *s);
++void omap_mpuio_out_set(struct omap_mpuio_s *s, int line, qemu_irq handler);     /* qembian */
+ /* qembian: press (down != 0) or release a key of the keypad matrix */
+ void omap_mpuio_key(struct omap_mpuio_s *s, int row, int col, int down);
+ 

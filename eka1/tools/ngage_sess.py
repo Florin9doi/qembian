@@ -134,7 +134,7 @@ class Daemon:
     def run(self):
         a, d = self.a, self.d
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
-        mach = nr.M['machine'] + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
+        mach = nr.machine_arg(nr.M) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
             + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.nos == 'real' and a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
@@ -146,10 +146,12 @@ class Daemon:
                '-serial', 'file:%s' % (d / 'serial'),
                '-serial', (a.irda if a.irda and not irda_udp else 'file:%s' % (d / 'serial2')),
                '-serial', 'file:%s' % (d / 'serial3'),
+               *(x for n in range(4, nr.M.get('serials', 3) + 1) for x in ('-serial', 'file:%s' % (d / ('serial%d' % n)))),
                '-monitor', 'unix:%s,server,nowait' % (d / 'mon'),
                '-qmp', 'unix:%s,server,nowait' % (d / 'qmp'),
                '-d', a.debug, '-D', str(d / 'qemu.log'), '-gdb', 'tcp:127.0.0.1:%d' % port, '-S'] \
-            + (['-dfilter', a.dfilter] if a.dfilter else [])
+            + (['-dfilter', a.dfilter] if a.dfilter else []) \
+            + (['-audio', os.environ['NGAGE_AUDIO']] if os.environ.get('NGAGE_AUDIO') else [])   # none, pa, ...
         self.q = subprocess.Popen(cmd, stdout=open(d / 'qemu.out', 'w'), stderr=subprocess.STDOUT)
         (d / 'qemu.pid').write_text(str(self.q.pid))
         for _ in range(100):
@@ -485,8 +487,8 @@ def main():
     CATCHES.update(pabt=vec + 0x0c, dabt=vec + 0x10, undef=vec + 0x04)
     if m.get('panic'):
         CATCHES['panic'] = m['panic']           # EUser RThread::Panic (thread panics, not kernel faults)
-    if m.get('arch') == 'x86':
-        a.catch = ''                            # the catches are ARM vectors / EKA1 kernel addresses
+    if m.get('arch'):                          # x86, linux: the catches are ARM vectors / EKA1 kernel addresses
+        a.catch = ''
     a.rom = str(m['rom']) if a.rom is None else a.rom
     a.ppm = (str(m['ppm']) if m['ppm'] else '') if a.ppm is None else a.ppm
     a.isi = (str(m['isi']) if m['isi'] and m['isi'].exists() else '') if a.isi is None else a.isi

@@ -1,0 +1,254 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -3958,7 +3958,7 @@
+ {
+     int i;
+     struct omap_mpu_state_s *s = g_new0(struct omap_mpu_state_s, 1);
+-    qemu_irq dma_irqs[6];
++    qemu_irq dma_irqs[16];
+     DriveInfo *dinfo;
+     SysBusDevice *busdev;
+     MemoryRegion *system_memory = get_system_memory();
+@@ -4012,6 +4012,11 @@
+         dma_irqs[i] = qdev_get_gpio_in(s->ih[omap1_dma_irq_map[i].ih],
+                                        omap1_dma_irq_map[i].intr);
+     }
++    if (omap1610_dma_native) {          /* qembian: channels 6..15 on level-2 lines 53..62 */
++        for (i = 6; i < 16; i++) {
++            dma_irqs[i] = qdev_get_gpio_in(s->ih[1], 53 + i - 6);
++        }
++    }
+     s->dma = omap_dma_init(0xfffed800, dma_irqs, system_memory,
+                            qdev_get_gpio_in(s->ih[0], OMAP_INT_DMA_LCD),
+                            s, omap_findclk(s, "dma_ck"));
+--- a/hw/dma/omap_dma.c
++++ b/hw/dma/omap_dma.c
+@@ -63,6 +63,7 @@
+     int active;
+     int enable;
+     int sync;
++    int sync_line;          /* qembian: CCR's request field on the 16-channel 1610 (sync = the device it selects) */
+     int src_sync;
+     int pending_request;
+     int waiting_end_prog;
+@@ -117,6 +118,9 @@
+     struct omap_dma_channel_s ch[32];
+     struct omap_dma_lcd_channel_s lcd_ch;
+     uint64_t cpc_last;      /* qembian: request lines whose channels keep CPC per element (omap_dma_cpc_last) */
++    bool native16;          /* qembian: OMAP1610 16-channel mode (omap1610_dma_native) */
++    uint8_t mux[31];        /* qembian: request line n + 1 -> device (FUNC_MUX_ARM_DMA_A..G) */
++    uint16_t gscr;
+     unsigned cpc_logged;    /* qembian: enable log lines for those channels, bounded */
+ };
+ 
+@@ -154,6 +158,15 @@
+ {
+     struct omap_dma_channel_s *ch = s->ch;
+ 
++    if (s->native16) {                  /* qembian: one interrupt line a channel */
++        for (int i = 0; i < s->chans; i++) {
++            if (omap_dma_ch_pending(&ch[i])) {
++                qemu_irq_raise(ch[i].irq);
++            }
++        }
++        return;
++    }
++
+     /* First three interrupts are shared between two channels each. */
+     if (omap_dma_ch_pending(&ch[0]) | omap_dma_ch_pending(&ch[6])) {
+         qemu_irq_raise(ch[0].irq);
+@@ -655,6 +668,10 @@
+     soc_dma_reset(s->dma);
+     s->gcr = 0x0004;
+     s->ocp = 0x00000000;
++    s->gscr = 0;
++    for (i = 0; i < 31; i++) {
++        s->mux[i] = i + 1;
++    }
+     memset(&s->irqstat, 0, sizeof(s->irqstat));
+     memset(&s->irqen, 0, sizeof(s->irqen));
+     s->lcd_ch.src = emiff;
+@@ -689,6 +706,7 @@
+         s->ch[i].active = 0;
+         s->ch[i].enable = 0;
+         s->ch[i].sync = 0;
++        s->ch[i].sync_line = 0;
+         s->ch[i].pending_request = 0;
+         s->ch[i].waiting_end_prog = 0;
+         s->ch[i].cpc = 0x0000;
+@@ -731,7 +749,7 @@
+                 (ch->auto_init << 8) |
+                 (ch->enable << 7) |
+                 (ch->priority << 6) |
+-                (ch->fs << 5) | ch->sync;
++                (ch->fs << 5) | (s->native16 ? ch->sync_line : ch->sync);
+         break;
+ 
+     case 0x04:  /* SYS_DMA_CICR_CH0 */
+@@ -781,7 +799,8 @@
+         break;
+ 
+     case 0x18:  /* SYS_DMA_CPC_CH0 */
+-        *value = ch->cpc;
++        /* qembian: CSAC on the 1610 in its own mode */
++        *value = s->native16 ? ch->active_set.src & 0xffff : ch->cpc;
+         break;
+ 
+     case 0x1a:  /* DMA_CDAC */
+@@ -879,6 +898,10 @@
+         ch->priority = (value & 0x0040) >> 6;
+         ch->fs = (value & 0x0020) >> 5;
+         ch->sync = value & 0x001f;
++        if (s->native16) {
++            ch->sync_line = ch->sync;
++            ch->sync = ch->sync_line ? s->mux[ch->sync_line - 1] : 0;
++        }
+ 
+         if (value & 0x0080)
+             omap_dma_enable_channel(s, ch);
+@@ -1092,6 +1115,43 @@
+     return 0;
+ }
+ 
++/*
++ * qembian: the OMAP1610's registers above the channels in its own (not 3.1-compatible) mode: GSCR 0x404 (bit 3 =
++ * 3.1 mapping off), GRST 0x408 (reads 0: reset done), IDs and capabilities 0x442..0x45A. CAPS_0_U bits 2..3 tell
++ * constant fill and transparent copy, CAPS_2..4 which modes and interrupts exist: all reported.
++ */
++static bool omap_dma_native_read(struct omap_dma_s *s, hwaddr addr, uint16_t *ret)
++{
++    switch (addr) {
++    case 0x404: *ret = s->gscr; return true;
++    case 0x408: *ret = 0; return true;
++    case 0x442: *ret = 0x0001; return true;                     /* HW_ID [inferred] */
++    case 0x444 ... 0x44c: *ret = 0x0001; return true;           /* physical channel versions [inferred] */
++    case 0x44e: *ret = 0x000c; return true;
++    case 0x450 ... 0x454: *ret = 0; return true;
++    case 0x456: *ret = 0x01ff; return true;
++    case 0x458: *ret = 0x00ff; return true;
++    case 0x45a: *ret = 0x007f; return true;
++    case 0x460 ... 0x4c0: *ret = 0; return true;                /* physical channel status */
++    }
++    return false;
++}
++
++void omap_dma_request_mux(struct soc_dma_s *dma, int line, int device)
++{
++    struct omap_dma_s *s = dma->opaque;
++
++    if (line < 1 || line > 31) {
++        return;
++    }
++    s->mux[line - 1] = device;
++    for (int i = 0; i < s->chans; i++) {
++        if (s->native16 && s->ch[i].sync_line == line) {
++            s->ch[i].sync = device;
++        }
++    }
++}
++
+ static uint64_t omap_dma_read(void *opaque, hwaddr addr, unsigned size)
+ {
+     struct omap_dma_s *s = opaque;
+@@ -1104,6 +1164,16 @@
+         return 0;
+     }
+ 
++    if (s->native16) {
++        if (addr < 0x400) {
++            if (!omap_dma_ch_reg_read(s, &s->ch[addr >> 6], addr & 0x3f, &ret)) {
++                return ret;
++            }
++        } else if (omap_dma_native_read(s, addr, &ret)) {
++            return ret;
++        }
++    }
++
+     switch (addr) {
+     case 0x300 ... 0x3fe:
+         if (omap_dma_3_1_lcd_read(&s->lcd_ch, addr, &ret)) {
+@@ -1143,6 +1213,22 @@
+         return;
+     }
+ 
++    if (s->native16) {
++        if (addr < 0x400) {
++            if (!omap_dma_ch_reg_write(s, &s->ch[addr >> 6], addr & 0x3f, value)) {
++                return;
++            }
++        } else if (addr == 0x404) {
++            s->gscr = value;
++            return;
++        } else if (addr == 0x408) {
++            if (value & 1) {
++                omap_dma_reset(s->dma);
++            }
++            return;
++        }
++    }
++
+     switch (addr) {
+     case 0x300 ... 0x3fe:
+         if (omap_dma_3_1_lcd_write(&s->lcd_ch, addr, value)) {
+@@ -1201,6 +1287,8 @@
+             soc_dma_set_request(s->ch[i].dma, on);
+ }
+ 
++bool omap1610_dma_native;
++
+ struct soc_dma_s *omap_dma_init(hwaddr base, qemu_irq *irqs,
+                                 MemoryRegion *sysmem,
+                                 qemu_irq lcd_irq,
+@@ -1209,28 +1297,33 @@
+     int num_irqs, memsize, i;
+     struct omap_dma_s *s = g_new0(struct omap_dma_s, 1);
+ 
+-    num_irqs = 6;
++    /*
++     * qembian: a 1610 board whose software runs the system DMA in its own mode (the Nokia 770's Linux): 16 logical
++     * channels with an interrupt each, 64 request lines behind the request multiplexer.
++     */
++    s->native16 = omap1610_dma_native;
++    num_irqs = s->native16 ? 16 : 6;
+     memsize = 0x800;
+     s->mpu = mpu;
+     s->clk = clk;
+     s->lcd_ch.irq = lcd_irq;
+     s->lcd_ch.mpu = mpu;
+-    s->chans = 9;
++    s->chans = s->native16 ? 16 : 9;
+ 
+-    s->dma = soc_dma_init(9);
++    s->dma = soc_dma_init(s->chans);
+     s->dma->freq = omap_clk_getrate(clk);
+     s->dma->transfer_fn = omap_dma_transfer_generic;
+     s->dma->setup_fn = omap_dma_transfer_setup;
+-    s->dma->drq = qemu_allocate_irqs(omap_dma_request, s, 32);
++    s->dma->drq = qemu_allocate_irqs(omap_dma_request, s, s->native16 ? 64 : 32);
+     s->dma->opaque = s;
+ 
+     while (num_irqs --)
+         s->ch[num_irqs].irq = irqs[num_irqs];
+-    for (i = 0; i < 3; i ++) {
++    for (i = 0; i < 3 && !s->native16; i ++) {
+         s->ch[i].sibling = &s->ch[i + 6];
+         s->ch[i + 6].sibling = &s->ch[i];
+     }
+-    for (i = 8; i >= 0; i--) {
++    for (i = s->chans - 1; i >= 0; i--) {
+         s->ch[i].dma = &s->dma->ch[i];
+         s->dma->ch[i].opaque = &s->ch[i];
+     }
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -191,6 +191,10 @@
+                                 qemu_irq lcd_irq,
+                                 struct omap_mpu_state_s *mpu, omap_clk clk);
+ void omap_dma_reset(struct soc_dma_s *s);
++/* qembian: set before omap1610_mpu_init: 16 channels, 64 requests, the request multiplexer (patch 0049) */
++extern bool omap1610_dma_native;
++/* qembian: the board's pin configuration (FUNC_MUX_ARM_DMA_A..G): request LINE 1..31 comes from DEVICE */
++void omap_dma_request_mux(struct soc_dma_s *s, int line, int device);
+ 
+ struct dma_irq_map {
+     int ih;
