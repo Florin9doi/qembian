@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nokia N800 (RX-34) flash file (FIASCO, RX-34_*_ARM.bin) -> the board's input.
+"""Nokia N800 (RX-34) and N810 (RX-44) flash file (FIASCO, RX-34_* / RX-44_*_ARM.bin) -> the board's input.
 
   n800_flash.py FIASCO.bin OUT_DIR
 
@@ -11,7 +11,8 @@ as NoLo (the Nokia loader) has it [V secondary.bin, xloader.bin]:
   0x0080000  kernel            "NOLO img" page, then the zImage
   then       initfs, rootfs    (JFFS2), sizes from the flash file's partition list (2008) or NoLo's default (2006, 2007)
 
-The flash file holds boot loaders for several hardware revisions: the device is a --hw 1301, which every version has.
+The flash file holds boot loaders for several hardware revisions of one device. --hw is the one we are: an N800 is a
+1301, an N810 a 0802, which every version of their software has.
 FIASCO, CAL record and "NOLO img" formats: n770_flash.py. The OneNAND computes its ECC itself; the image has none.
 
 Untrusted input: run with python3 -I.
@@ -36,11 +37,15 @@ CLEANMARKER = bytes.fromhex('8519032008000000')
 MARKER_AT = [2, 3, 4, 14, 15, 18, 19, 20]
 
 
-def fiasco(d, hw):
-    """name -> data, the boot loaders of hardware revision hw; and the partition sizes the kernel block lists"""
+HW = {'RX-34': '1301', 'RX-44': '0802'}
+
+
+def fiasco(d, hw=None):
+    """name -> data, the boot loaders of hardware revision hw (default: HW); the partition sizes the kernel block lists;
+    the device and its hardware revision"""
     if d[:1] != b'\xb4':
         sys.exit('not a FIASCO file (no 0xB4)')
-    p, out, sizes = 5 + struct.unpack_from('>I', d, 1)[0], {}, dict(SIZES)
+    p, out, sizes, device = 5 + struct.unpack_from('>I', d, 1)[0], {}, dict(SIZES), None
     while p + 29 < len(d) and d[p] == 0x54:
         n, name = d[p + 1], d[p + 9:p + 21].rstrip(b'\0').decode('ascii', 'replace')
         size = struct.unpack_from('>I', d, p + 21)[0]
@@ -49,7 +54,11 @@ def fiasco(d, hw):
             kind, sub = d[q], d[q + 2:q + 2 + d[q + 1]]
             if kind == 50:                      # device[16], hardware revisions[8]
                 revs = [sub[i:i + 8].rstrip(b'\0').decode('ascii', 'replace') for i in range(16, len(sub), 8)]
-                wanted = sub[:16].rstrip(b'\0') == b'RX-34' and hw in revs
+                device = sub[:16].rstrip(b'\0').decode('ascii', 'replace')
+                if device not in HW:
+                    sys.exit(f'a flash file for {device}: this tool knows ' + ', '.join(HW))
+                hw = hw or HW[device]
+                wanted = hw in revs
             elif kind == 47:                    # partitions: a 14-byte header, count, {id, flags, BE32 size}
                 sizes.update((sub[i], struct.unpack_from('>I', sub, i + 2)[0])
                              for i in range(15, 15 + 6 * sub[14], 6))
@@ -60,7 +69,7 @@ def fiasco(d, hw):
         if wanted:
             out[name] = d[q:q + size]
         p = q + size
-    return out, sizes
+    return out, sizes, device, hw
 
 
 def put(nand, at, data, limit, jffs2=False):
@@ -78,14 +87,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('fiasco', type=pathlib.Path)
     ap.add_argument('out', type=pathlib.Path)
-    ap.add_argument('--hw', default='1301', help='hardware revision, for the choice of boot loaders (default 1301)')
+    ap.add_argument('--hw', help='hardware revision, for the choice of boot loaders (default: N800 1301, N810 0802)')
     ap.add_argument('--rd', metavar='FLAGS', help='R&D mode flags as a flasher sets them, for debugging: '
                     'master,serial-console,no-lifeguard-reset,no-omap-wd,no-retu-wd')
     a = ap.parse_args()
-    f, sizes = fiasco(a.fiasco.read_bytes(), a.hw)
+    f, sizes, device, hw = fiasco(a.fiasco.read_bytes(), a.hw)
     missing = [n for n in ('xloader', 'secondary', *NAMES.values()) if n not in f]
     if missing:
-        sys.exit(f'not in the file (for hardware {a.hw}): ' + ', '.join(missing))
+        sys.exit(f'not in the file (for hardware {hw}): ' + ', '.join(missing))
+    print(f'{device} hardware {hw}')
     a.out.mkdir(parents=True, exist_ok=True)
     nand = np.full((BLOCKS * PPB, PAGE + OOB), 0xff, dtype=np.uint8)
     put(nand, 0, f['xloader'], 0x4000)

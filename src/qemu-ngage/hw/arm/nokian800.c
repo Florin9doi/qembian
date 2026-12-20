@@ -21,8 +21,8 @@
  *               X-Loader -> NoLo -> Linux are the device's own (H-rx34-bootrom)
  *   GPMC CS 0   OneNAND; CS 1 and 4 the TUSB6010
  *
- * -M nokian810 is the same board with the N810's touch screen, keyboard and GPIO lines, all from nseries.c. It is kept
- * for a later bring-up and has run no firmware yet [doubt].
+ * -M nokian810 (Nokia N810, RX-44) is the same board with that device's touch screen, keyboard, GPIO lines and I2C chips
+ * (nokian800_n810.c): docs/devices/nokia-n810/bring-up.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -77,7 +77,7 @@
 #define N800_GPIO_BAT_COVER   110
 #define N800_GPIO_TAHVO       111
 #define N800_GPIO_TMP105      125
-/* the N810's, where they differ [nseries.c, not checked] */
+/* the N810's, where they differ [nseries.c; PEN, KEYBOARD, SLIDE, KEY_LOCK V by a run, the others not checked] */
 #define N810_GPIO_MMC2_VIOSD  9
 #define N810_GPIO_HEADSET_AMP 10
 #define N810_GPIO_GPS_RESET   12
@@ -101,6 +101,7 @@ static void *n800_retu;
 static uWireSlave *n800_tsc;         /* N800 */
 static void *n810_tsc;               /* N810 */
 static DeviceState *n810_keyboard;
+static bool n810_slide_open = true;
 
 static qemu_irq n800_gpio(int n)
 {
@@ -315,6 +316,13 @@ static const struct { unsigned key; int code; } N810_KEYS[] = {
     { KEY_LEFT, 0x64 }, { KEY_I, 0x71 }, { KEY_TAB, 0x75 },
 };
 
+/* the host's digits: Fn and a letter of the top row, which carry them in the Latin layouts [V xkb rx-44] */
+#define N810_FN 0x2b
+static const struct { unsigned key; int code; } N810_DIGITS[] = {
+    { KEY_1, 0x01 }, { KEY_2, 0x11 }, { KEY_3, 0x21 }, { KEY_4, 0x31 }, { KEY_5, 0x41 },
+    { KEY_6, 0x51 }, { KEY_7, 0x61 }, { KEY_8, 0x71 }, { KEY_9, 0x03 }, { KEY_0, 0x04 },
+};
+
 static void n800_input_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 {
     switch (evt->type) {
@@ -342,9 +350,32 @@ static void n800_input_event(DeviceState *dev, QemuConsole *src, QemuInputEvent 
         n770_retu_key_event(n800_retu, evt->key.down);
         return;
     }
+    if (n810_keyboard && evt->key.key == KEY_F9) {      /* slides the keyboard in and out */
+        if (evt->key.down) {
+            n810_slide_open = !n810_slide_open;
+            qemu_set_irq(n800_gpio(N810_GPIO_SLIDE), n810_slide_open);
+        }
+        return;
+    }
+    if (n810_keyboard && evt->key.key == KEY_F10) {     /* the key lock switch springs back */
+        qemu_set_irq(n800_gpio(N810_GPIO_KEY_LOCK), !evt->key.down);
+        return;
+    }
     for (unsigned i = 0; n810_keyboard && i < ARRAY_SIZE(N810_KEYS); i++) {
         if (N810_KEYS[i].key == evt->key.key) {
             lm832x_key_event(n810_keyboard, N810_KEYS[i].code, evt->key.down);
+            return;
+        }
+    }
+    for (unsigned i = 0; n810_keyboard && i < ARRAY_SIZE(N810_DIGITS); i++) {
+        if (N810_DIGITS[i].key == evt->key.key) {
+            if (evt->key.down) {
+                lm832x_key_event(n810_keyboard, N810_FN, 1);
+            }
+            lm832x_key_event(n810_keyboard, N810_DIGITS[i].code, evt->key.down);
+            if (!evt->key.down) {
+                lm832x_key_event(n810_keyboard, N810_FN, 0);
+            }
             return;
         }
     }
@@ -405,11 +436,15 @@ static void n800_reset(void *opaque)
     n800_panel.asleep = true;
     n800_panel.selfcheck = 0xb0;                /* register load and glass tests passed */
     n800_pen(n800_pen_x, n800_pen_y, false);
-    /* N800: the battery cover is closed; N810: the keyboard is slid out */
-    qemu_set_irq(n800_gpio(N800_GPIO_BAT_COVER), n810_keyboard != NULL);
     qemu_set_irq(n800_gpio(N800_GPIO_HPHONE), 1);       /* no headphones */
-    qemu_set_irq(n800_gpio(N800_GPIO_CAM_ACT), 0);      /* the camera is in its slot */
-    qemu_set_irq(n800_gpio(N800_GPIO_CAM_TURN), 1);
+    if (n810_keyboard) {
+        qemu_set_irq(n800_gpio(N810_GPIO_SLIDE), n810_slide_open);
+        qemu_set_irq(n800_gpio(N810_GPIO_KEY_LOCK), 1);
+    } else {
+        qemu_set_irq(n800_gpio(N800_GPIO_BAT_COVER), 0);        /* closed */
+        qemu_set_irq(n800_gpio(N800_GPIO_CAM_ACT), 0);          /* the camera is in its slot */
+        qemu_set_irq(n800_gpio(N800_GPIO_CAM_TURN), 1);
+    }
     n800_bootrom();
 }
 
@@ -438,6 +473,11 @@ static void n8x0_board_init(MachineState *machine, bool n810)
         n810_tsc = tsc2005_init(n800_gpio(N810_GPIO_PEN));
         tsc2005_set_transform(n810_tsc, &n810_pointercal);
         omap2_mcspi_attach(mpu->mcspi[0], tsc2005_txrx, n810_tsc, 0);
+        /* the second bus [V NoLo "not found at bus 1", the kernel's probes]; nseries.c had the keyboard on the first */
+        i2c = omap2_i2c_bus(mpu->i2c[1]);
+        i2c_slave_create_simple(i2c, TYPE_N810_AIC33, 0x18);
+        i2c_slave_create_simple(i2c, TYPE_N810_TSL2563, 0x29);
+        i2c_slave_create_simple(i2c, TYPE_N810_LP5521, 0x32);
         n810_keyboard = DEVICE(i2c_slave_create_simple(i2c, TYPE_LM8323, 0x45));
         qdev_connect_gpio_out(n810_keyboard, 0, n800_gpio(N810_GPIO_KEYBOARD));
     } else {
@@ -473,7 +513,7 @@ static void n8x0_board_init(MachineState *machine, bool n810)
     qdev_connect_gpio_out(mpu->gpio, N800_GPIO_USB_ON, qdev_get_gpio_in(dev, 0));
 
     qdev_connect_gpio_out(mpu->gpio, N800_GPIO_MMC_SLOT, qemu_allocate_irq(n800_mmc_slot, NULL, 0));
-    /* N800: slot 0 is the kernel's "internal" (under the cover) [V file manager]; N810: the other way round [I] */
+    /* N800: slot 0 is the kernel's "internal" (under the cover) [V file manager]; N810: the other way round [V file manager] */
     n800_card(n810 ? 0 : 1, n800_mmc);
     n800_card(n810 ? 1 : 0, n800_mmc2);
 
@@ -541,7 +581,7 @@ static void n810_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     n800_class_init(oc, data);
-    mc->desc = "Nokia N810 Internet Tablet (RX-44, OMAP2420; not brought up yet)";
+    mc->desc = "Nokia N810 Internet Tablet (RX-44, OMAP2420)";
     mc->init = n810_board_init;
 }
 

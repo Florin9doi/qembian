@@ -357,8 +357,10 @@ static void omap2_i2c_write(void *opaque, hwaddr addr,
             s->stat |= nack << 1;				/* NACK */
             s->control &= ~(1 << 0);				/* STT */
             s->fifo = 0;
-            if (nack)
+            if (nack) {
+                qemu_log_mask(LOG_UNIMP, "n800: i2c: nothing at %02x\n", s->addr[1]);
                 s->control &= ~(1 << 1);			/* STP */
+            }
             else {
                 s->count_cur = s->count;
                 omap2_i2c_fifo_run(s);

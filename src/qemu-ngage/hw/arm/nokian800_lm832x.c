@@ -196,9 +196,10 @@ static uint8_t lm_kbd_read(LM823KbdState *s, int reg, int byte)
         break;
 
     case LM832x_CMD_READ_FIFO:
-        if (s->kbd.len <= 1)
+        /* each event once: the drivers read up to the first 0 [V 2.6.21 lm8323]; QEMU kept back the last one */
+        if (!s->kbd.len) {
             return 0x00;
-
+        }
         /* Example response from the two commands after a INT_KEYPAD
          * interrupt caused by the key 0x3c being pressed:
          * RPT_READ_FIFO: 55 bc 00 4e ff 0a 50 08 00 29 d9 08 01 c9 01
@@ -217,11 +218,11 @@ static uint8_t lm_kbd_read(LM823KbdState *s, int reg, int byte)
          *     READ_FIFO: bc 3c 00 00 4e ff 0a 50 08 00 29 d9 08 01 c9
          * Does RPT_READ_FIFO now return 0xbc and 0x3c or only 0x3c?
          */
-        s->kbd.start ++;
+        ret = s->kbd.fifo[s->kbd.start ++];
         s->kbd.start &= sizeof(s->kbd.fifo) - 1;
         s->kbd.len --;
 
-        return s->kbd.fifo[s->kbd.start];
+        return ret;
     case LM832x_CMD_RPT_READ_FIFO:
         if (byte >= s->kbd.len)
             return 0x00;
@@ -229,7 +230,9 @@ static uint8_t lm_kbd_read(LM823KbdState *s, int reg, int byte)
         return s->kbd.fifo[(s->kbd.start + byte) & (sizeof(s->kbd.fifo) - 1)];
 
     case LM832x_CMD_READ_ERROR:
-        return s->error;
+        ret = s->error;
+        s->error = 0;
+        return ret;
 
     case LM832x_CMD_READ_ROTATOR:
         return 0;

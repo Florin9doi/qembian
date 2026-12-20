@@ -306,6 +306,7 @@ struct omap2_synctimer_s;
 struct omap2_synctimer_s *omap2_synctimer_init(struct omap2_target_agent_s *ta,
                 struct omap2_mpu_state_s *mpu, omap2_clk fclk, omap2_clk iclk);
 void omap2_synctimer_reset(struct omap2_synctimer_s *s);
+void omap2_synctimer_wait(struct omap2_synctimer_s *s, uint32_t ticks);
 
 struct omap2_uart_s;
 struct omap2_uart_s *omap2_uart_init(MemoryRegion *sysmem,
@@ -462,6 +463,11 @@ void *tsc2005_init(qemu_irq pintdav);
 uint32_t tsc2005_txrx(void *opaque, uint32_t value, int len);
 void tsc2005_set_transform(void *opaque, const MouseTransformInfo *info);
 void tsc2005_pen(void *opaque, int x, int y, bool down);
+
+/* nokian800_n810.c */
+#define TYPE_N810_AIC33   "n810-tlv320aic33"
+#define TYPE_N810_TSL2563 "n810-tsl2563"
+#define TYPE_N810_LP5521  "n810-lp5521"
 
 #define TYPE_LM8323 "lm8323"
 void lm832x_key_event(DeviceState *dev, int key, int state);

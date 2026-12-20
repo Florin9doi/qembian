@@ -26,6 +26,13 @@
 #include "nokian800_omap2.h"
 #include "hw/core/irq.h"
 
+/*
+ * One scan with the kernels' settings (CFR0 0xb302, CFR1 1): 1 ms for the panel to settle before each of X, Y and Z, and
+ * 1 ms between scans [inferred: data sheet fields]. It must be under a kernel tick (7.8 ms, which it was in QEMU): the
+ * driver of 1.2007.42-18 takes "no new data at the next tick" for a lifted pen, and short taps were lost [V trace].
+ */
+#define TSC_SCAN_NS (4 * SCALE_MS)
+
 #define TSC_CUT_RESOLUTION(value, p)  ((value) >> (16 - (p ? 12 : 10)))
 
 typedef struct {
@@ -300,8 +307,7 @@ static void tsc2005_pin_update(TSC2005State *s)
     s->precision = s->nextprecision;
     s->function = s->nextfunction;
     s->pdst = !s->pnd0; /* Synchronised on internal clock */
-    expires = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-        (NANOSECONDS_PER_SECOND >> 7);
+    expires = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TSC_SCAN_NS;
     timer_mod(s->timer, expires);
 }
 

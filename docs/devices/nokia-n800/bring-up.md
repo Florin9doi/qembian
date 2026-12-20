@@ -104,9 +104,6 @@ copies its `.cinit` records; the stand-in does that copy. The kernel maps the DS
 page tables, both followed. The 2007 entry was read from the file alone; in the owner's
 first run the kernel took all five tasks from it [V log]. A wrong one shows as the warning "the DSP program is none of those the stand-in knows".
 
-## N810 (RX-44): later
+## N810 (RX-44)
 
-`-M nokian810` compiles and has run no firmware yet [doubt]. The N810's parts from `nseries.c` are kept for it: touch
-screen TSC2005 (`nokian800_tsc2005.c`), keyboard LM8323 (`nokian800_lm832x.c`), its GPIO lines and key map
-(`nokian800.c`). To do: a flash image (its partitions are bigger), the audio codec (TLV320AIC33), GPS, and the memory
-slots, whose order is the reverse of the N800's [I].
+Runs on the same board code as `-M nokian810`: [../nokia-n810/bring-up.md](../nokia-n810/bring-up.md).

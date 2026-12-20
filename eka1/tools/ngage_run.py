@@ -358,6 +358,20 @@ MODELS = {
         arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
         serials=3,                          # the kernel's console is the third port
         sdram=(0x80000000, 0x08000000)),    # 128 MB
+    'nokian810_2007': dict(
+        # Nokia N810 Internet Tablet (RX-44): the N800's board with a keyboard; docs/devices/nokia-n810/bring-up.md.
+        # One machine for the first (1.2007.42-18) and the last (DIABLO 5.2008.43-7) software.
+        machine='nokian810', opts='nand=%s' % (ROOT / 'eka1/n810_2007/nand.img'), root=ROOT / 'eka1/n810_2007',
+        rom=ROOT / 'eka1/n810_2007/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=3,                          # the kernel's console is the third port
+        sdram=(0x80000000, 0x08000000)),    # 128 MB
+    'nokian810_2008': dict(
+        machine='nokian810', opts='nand=%s' % (ROOT / 'eka1/n810_2008/nand.img'), root=ROOT / 'eka1/n810_2008',
+        rom=ROOT / 'eka1/n810_2008/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=3,                          # the kernel's console is the third port
+        sdram=(0x80000000, 0x08000000)),    # 128 MB
     'p910i': dict(
         machine='p910i', root=ROOT / 'eka1/p910i/core',
         rom=ROOT / 'eka1/p910i/core/ROM.bin', ppm=ROOT / 'eka1/p910i',

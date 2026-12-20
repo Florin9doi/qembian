@@ -117,7 +117,8 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'r380': 'Ericsson R380', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i',
           'nokia6708': 'Nokia 6708',
           'nokia770_2005': 'Nokia 770 (OS 2005)', 'nokia770_2006': 'Nokia 770 (OS 2006)',
-          'nokian800_2006': 'Nokia N800 (OS 2007)', 'nokian800_2007': 'Nokia N800 (OS 2007)', 'nokian800_2008': 'Nokia N800 (OS 2008)'}
+          'nokian800_2006': 'Nokia N800 (OS 2007)', 'nokian800_2007': 'Nokia N800 (OS 2007)', 'nokian800_2008': 'Nokia N800 (OS 2008)',
+          'nokian810_2007': 'Nokia N810 (OS 2008, 1.2007.42)', 'nokian810_2008': 'Nokia N810 (OS 2008, 5.2008.43)'}
 
 # the clamshell Communicators (cover panel, lid, QWERTY): the 9300 and the 9500
 COMMUNICATORS = ('nokia9300', 'nokia9300i', 'nokia9500')
@@ -206,6 +207,12 @@ N770_BUTTONS = [[('Power', 'f12'), ('▲', 'up'), ('Full screen', 'f6'), ('−',
 N800_MODELS = ('nokian800_2006', 'nokian800_2007', 'nokian800_2008')
 N800_KEYS = {k: v for k, v in N770_KEYS.items() if v != 'f9'}
 N800_BUTTONS = N770_BUTTONS[:3]
+# Nokia N810 (nokian800.c N810_KEYS): the N800 with a QWERTY keyboard on a slide. Left Alt = its Fn key, Insert = Chr,
+# F9 = slides the keyboard in and out, F10 = the key lock switch.
+N810_MODELS = ('nokian810_2007', 'nokian810_2008')
+N810_KEYS = {**QWERTY, **N770_KEYS, Qt.Key.Key_F10: 'f10', Qt.Key.Key_Insert: 'insert', Qt.Key.Key_Alt: 'alt',
+             Qt.Key.Key_Minus: 'minus', Qt.Key.Key_Plus: 'equal'}
+N810_BUTTONS = N770_BUTTONS[:2] + [[('Slide', 'f9'), ('▼', 'down'), ('Lock', 'f10')]]
 
 # Common for 6630/N70/N72/N90
 BB5_KEYS = dict(HOST_KEYS)
@@ -299,6 +306,9 @@ class Phone(QtWidgets.QWidget):
         elif model in N800_MODELS:
             self.views = [('screen', {}, (400, 240), scale)]
             self.host_keys = N800_KEYS
+        elif model in N810_MODELS:
+            self.views = [('screen', {}, (400, 240), scale)]
+            self.host_keys = N810_KEYS
         elif model == 'sx1':                            # 176x220; keys: the default set + F6/F7 (siemens_sx1.c SX1_KEYS)
             self.views = [('screen', {}, (176, 220), scale)]
             self.host_keys = NGAGE_KEYS
@@ -351,7 +361,7 @@ class Phone(QtWidgets.QWidget):
             self.lid.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.lid.clicked.connect(self.toggle_lid)
             lay.addWidget(self.lid)
-        if model in ('nokia7710', 'nokia6708', 'nokia770_2005', 'nokia770_2006') + N800_MODELS:
+        if model in ('nokia7710', 'nokia6708', 'nokia770_2005', 'nokia770_2006') + N800_MODELS + N810_MODELS:
             self.labels[0].installEventFilter(self)       # the pen
         if model == 'r380':
             self.r380_setup(lay)                        # flip button, flip keys, pen
@@ -371,7 +381,7 @@ class Phone(QtWidgets.QWidget):
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
-                **dict.fromkeys(N800_MODELS, N800_BUTTONS),
+                **dict.fromkeys(N800_MODELS, N800_BUTTONS), **dict.fromkeys(N810_MODELS, N810_BUTTONS),
                 }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):
@@ -651,7 +661,8 @@ def main():
                          'nokia3230 = Nokia 3230, nokia7610 = Nokia 7610, nokia6670 = Nokia 6670, nokia6260 = Nokia 6260, '
                          'nokia9000 = Nokia 9000 Communicator, nokia9110 = Nokia 9110 Communicator, r380 = Ericsson R380, '
                          'nokia770_2005, nokia770_2006 = Nokia 770 Internet Tablet, OS 2005 / OS 2006, '
-                         'nokian800_2006 / _2007 / _2008 = Nokia N800 Internet Tablet with that year\'s software)')
+                         'nokian800_2006 / _2007 / _2008 = Nokia N800 Internet Tablet with that year\'s software, '
+                         'nokian810_2007 / _2008 = Nokia N810 with its first / last software)')
     ap.add_argument('--phone', help="which phone (its flash file); default: the model's name")
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')
     ap.add_argument('--irda', default='', help='infrared (6600, 9210, 9500 ...): "a" or "b" = the two ends of a local UDP link (one phone '

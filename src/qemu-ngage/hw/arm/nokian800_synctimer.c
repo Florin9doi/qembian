@@ -24,6 +24,9 @@ struct omap2_synctimer_s {
     MemoryRegion iomem;
     uint32_t val;
     uint16_t readh;
+    /* omap2_synctimer_wait */
+    uint32_t first, last, ticks;
+    int64_t until;
 };
 
 /* 32-kHz Sync Timer of the OMAP2 */
@@ -35,6 +38,36 @@ static uint32_t omap2_synctimer_read(struct omap2_synctimer_s *s) {
 void omap2_synctimer_reset(struct omap2_synctimer_s *s)
 {
     s->val = omap2_synctimer_read(s);
+    s->ticks = 0;
+}
+
+/*
+ * H-rx34-volt-wait: after a write to PRCM_VOLTCTRL the 2.6.21 kernels wait in the SRAM for the counter to EQUAL its first
+ * value + 2 + PRCM_VOLTSETUP [V SRAM code]. A host that takes the CPU away for longer than a tick (30 us) makes it miss
+ * that value, and the wait then lasts until the counter wraps, 36 hours later. So the counter skips no value until
+ * that many ticks have been read.
+ */
+void omap2_synctimer_wait(struct omap2_synctimer_s *s, uint32_t ticks)
+{
+    s->ticks = ticks;
+    s->first = s->last = omap2_synctimer_read(s) - s->val;
+    s->until = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND;
+}
+
+static uint32_t omap2_synctimer_count(struct omap2_synctimer_s *s)
+{
+    uint32_t now = omap2_synctimer_read(s) - s->val;
+
+    if (s->ticks) {
+        if (now != s->last && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->until) {
+            now = s->last + 1;
+        }
+        s->last = now;
+        if (now - s->first >= s->ticks) {
+            s->ticks = 0;
+        }
+    }
+    return now;
 }
 
 static uint32_t omap2_synctimer_readw(void *opaque, hwaddr addr)
@@ -46,7 +79,7 @@ static uint32_t omap2_synctimer_readw(void *opaque, hwaddr addr)
         return 0x21;
 
     case 0x10:	/* CR */
-        return omap2_synctimer_read(s) - s->val;
+        return omap2_synctimer_count(s);
     }
 
     OMAP_BAD_REG(addr);

@@ -674,6 +674,15 @@ H-su18-pwrkey applies too.
 | **H-rx34-dma-restart:** a peripheral DMA channel whose end of block is still in CSR is not started by a CCR write: on a busy host that is the second, stale write of `omap_start_dma`. | `nokian800_dma.c` omap2_dma4_write | a CPU and a DMA that share one clock |
 | **H-rx34-panel:** command 0xBD answers "no ESD hit" [I]. | `nokian800.c` n800_panel_txrx | the panel's register |
 | **H-rx34-regs:** unmodelled pages are storage that logs its first accesses. | `nokian800.c` n800_unknown | the registers themselves |
+| **H-rx34-volt-wait:** after a write to PRCM_VOLTCTRL the 32 kHz counter skips no value until the voltage set-up ticks have been read (at most 1 s). The 2.6.21 kernels wait for it to EQUAL a value and, on a busy host, would miss it and hang until it wraps. N810 too. | `nokian800_synctimer.c` omap2_synctimer_wait | a CPU and a counter that share one clock |
+
+The N810 (RX-44, `-M nokian810`) has all of the above (hardware revision 0802 instead of 1301, H-rx34-cal; GPS missing too, H-rx34-radio), and:
+
+| Hack | Where | What would replace it |
+|---|---|---|
+| **H-rx44-i2c:** the sound codec (TLV320AIC33), light sensor (TSL2563) and notification light (LP5521) are register files: volume and routing in the codec do nothing to the sound, the room is always lit, the light is not shown. | `nokian800_n810.c` | models of the chips |
+| **H-rx44-tsc-time:** a touch screen scan always takes 4 ms [inferred], whatever the chip's timing registers say. | `nokian800_tsc2005.c` TSC_SCAN_NS | the time computed from CFR0..2 |
+| **H-rx44-digits:** a host digit presses Fn and a letter; the device has no digit keys. | `nokian800.c` N810_DIGITS | - (convenience) |
 
 ## Nokia 9000 / 9000i Communicator (GEOS 3.0 on an x86 E3G, not Symbian) on its own board (-M nokia9000, qemu-system-i386, src/qemu-ngage/hw/i386/nokia9000.c)
 

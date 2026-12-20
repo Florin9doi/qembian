@@ -1292,6 +1292,7 @@ static void omap2_prcm_write(void *opaque, hwaddr addr,
 
     case 0x050:	/* PRCM_VOLTCTRL */
         s->voltctrl = value & 0xf1c3;
+        omap2_synctimer_wait(s->mpu->synctimer, s->setuptime[0] + 4);
         break;
 
     case 0x060:	/* PRCM_CLKSRC_CTRL */
