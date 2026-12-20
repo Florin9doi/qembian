@@ -19,7 +19,7 @@
  * You should have received a copy of the GNU General Public License along
  * with this program; if not, see <http://www.gnu.org/licenses/>.
  *
- * qembian: QEMU's hw/misc/cbus.c (removed with the n8x0 boards in 9.2), for the Nokia 770. Changes: bad registers and
+ * qembian: QEMU's hw/misc/cbus.c (removed with the n8x0 boards in 9.2), for the Nokia 770 and the N800 (nokian800.c). Changes: bad registers and
  * addresses are logged instead of stopping the machine, interrupts are write-1-to-clear, the Retu clock runs and
  * interrupts, its status has the power key, the 770 powers off through Retu's watchdog register.
  */
@@ -29,7 +29,7 @@
 #include "qemu/log.h"
 #include "hw/core/irq.h"
 #include "system/runstate.h"
-#include "nokia770.h"
+#include "nokia770_cbus.h"
 
 typedef struct {
     void *opaque;
@@ -167,6 +167,7 @@ typedef struct {
     uint16_t result[16];
     uint16_t sample;
     uint16_t status;
+    bool vilma;
 
     struct {
         uint16_t cal;
@@ -313,7 +314,7 @@ static inline uint16_t retu_read(CBusRetu *s, int reg)
 {
     switch (reg) {
     case RETU_REG_ASICR:
-        return 0x0215;
+        return 0x0215 | s->vilma << 7;
 
     case RETU_REG_IDR:	/* TODO: Or is this ffs(s->irqst)?  */
         return s->irqst;
@@ -459,10 +460,11 @@ static void retu_io(void *opaque, int rw, int reg, uint16_t *val)
         retu_write(s, reg, *val);
 }
 
-void *n770_retu_init(qemu_irq irq)
+void *n770_retu_init(qemu_irq irq, bool vilma)
 {
     CBusRetu *s = g_malloc0(sizeof(*s));
 
+    s->vilma = vilma;
     s->irq = irq;
     s->irqen = 0xffff;
     s->irqst = 0x0000;
@@ -499,6 +501,7 @@ void *n770_retu_init(qemu_irq irq)
  * again unless the key stays down for a second [V NoLo FUN_10406ff4, FUN_1040007c].
  */
 #define RETU_STATUS_BY_KEY 0x0800
+#define RETU_STATUS_BATTERY 0x0100              /* Vilma: a battery is in place [V N800 bme FUN_00015a14] */
 
 static QEMUTimer *retu_key_up;
 
@@ -515,6 +518,9 @@ void n770_retu_power_on(void *retu, bool cold)
     CBusRetu *s = (CBusRetu *) slave->opaque;
 
     s->status = cold ? RETU_STATUS_BY_KEY : 1 << 5;
+    if (s->vilma) {
+        s->status |= RETU_STATUS_BATTERY;
+    }
     if (!retu_key_up) {
         retu_key_up = timer_new_ms(QEMU_CLOCK_VIRTUAL, retu_key_up_tick, s);
     }

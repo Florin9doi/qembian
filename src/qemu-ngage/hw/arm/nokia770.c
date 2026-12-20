@@ -651,7 +651,7 @@ static void n770_board_init(MachineState *machine)
     n770_nand_init(sys);
     n770_lcd_init(sys, mpu);
     n770_mmc_init(sys, mpu);
-    n770_dsp_init(sys, qdev_get_gpio_in(mpu->ih[0], N770_IH1_MAILBOX), machine->audiodev);
+    n770_dsp_init(sys, qdev_get_gpio_in(mpu->ih[0], N770_IH1_MAILBOX), machine->audiodev, false);
     n770_io(sys, &n770_id_ops, (void *)0xfffe2000, "nokia770.id", 0xfffe2000, 8);
     n770_io(sys, &n770_id_ops, (void *)0xfffed400, "nokia770.id", 0xfffed400, 8);
     n770_io(sys, &n770_rststat_ops, NULL, "nokia770.rststat", 0xfffe086c, 4);
@@ -667,7 +667,7 @@ static void n770_board_init(MachineState *machine)
     if (n770_flash) {
         n770_retu_rtc_keep(n770_flash);
     }
-    n770_retu = n770_retu_init(qemu_allocate_irq(n770_gpio_irq, NULL, N770_GPIO_RETU));
+    n770_retu = n770_retu_init(qemu_allocate_irq(n770_gpio_irq, NULL, N770_GPIO_RETU), false);
     n770_cbus_attach(cbus, n770_retu);
     n770_cbus_attach(cbus, n770_tahvo_init(qemu_allocate_irq(n770_gpio_irq, NULL,
                                                              N770_GPIO_TAHVO)));

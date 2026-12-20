@@ -34,6 +34,8 @@ The **Nokia 9110 / 9110i** (GEOS on an AMD Élan SC450) likewise: `-M nokia9110`
 (boots to the start-up wizard; keys not yet taken by GEOS): [devices/nokia-9110/bring-up.md](devices/nokia-9110/bring-up.md).
 The **Nokia 770** Internet Tablet (Maemo Linux on the 6630's SoC): `-M nokia770`, `--model nokia770_2006` / `nokia770_2005`
 (home screen, touch, sound): [devices/nokia-770/bring-up.md](devices/nokia-770/bring-up.md).
+The **Nokia N800** (Maemo Linux on an OMAP2420): `-M nokian800`, `--model nokian800_2006` / `nokian800_2007` /
+`nokian800_2008`: [devices/nokia-n800/bring-up.md](devices/nokia-n800/bring-up.md).
 
 Related documents:
 

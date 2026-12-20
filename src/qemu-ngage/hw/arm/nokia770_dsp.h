@@ -1,0 +1,14 @@
+/*
+ * The DSP's side of Nokia's DSP Gateway, with the sound of its PCM tasks: nokia770_dsp.c (Nokia 770 and N800).
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#ifndef HW_ARM_NOKIA770_DSP_H
+#define HW_ARM_NOKIA770_DSP_H
+
+#include "system/memory.h"
+
+/* omap2: the N800's OMAP2420 (mailbox and MMU registers are others); else the 770's OMAP1710 */
+void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool omap2);
+void n770_dsp_reset(void);
+
+#endif

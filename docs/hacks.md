@@ -655,6 +655,26 @@ patched. Bring-up record: [devices/nokia-770/bring-up.md](devices/nokia-770/brin
 | **H-su18-codec:** the TLV320AIC23 takes its register writes and does nothing with them; its volume and mute have no effect. | `nokia770.c` n770_aic23_* | the codec's gain in the audio path |
 | **H-su18-regs:** pin configuration, memory interface and unmodelled pages are storage that logs its first accesses. | `nokia770.c` n770_unknown | the registers themselves |
 
+## Nokia N800 Internet Tablet (RX-34, Maemo Linux, OMAP2420, not Symbian) on its own board (-M nokian800, src/qemu-ngage/hw/arm/nokian800*.c)
+
+Firmware: 2007SE_2.2006.51-6, 2007SE_4.2007.38-2, DIABLO_5.2008.43-7, `eka1/tools/n800_flash.py` -> `nand.img`. Nothing in
+it is patched. Bring-up record: [devices/nokia-n800/bring-up.md](devices/nokia-n800/bring-up.md). The 770's
+H-su18-pwrkey applies too.
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-rx34-bootrom:** the OMAP2420's boot ROM is not there: at reset the board loads the X-Loader from the first flash page to the SRAM and starts it. X-Loader, NoLo and Linux run as they are. | `nokian800.c` | the chip's boot ROM |
+| **H-rx34-dsp:** no TMS320C55x: the 770's DSP Gateway stand-in with this device's mailbox, MMU and programs. PCM tasks play; every decoder, recorder and video task is refused or answered without a result. `.cinit` is copied by the stand-in. Structure addresses are constants per firmware (`DSP_IMAGES`): an unknown program gets no answer. | `nokia770_dsp.c` | a C55x model running the firmware's DSP program |
+| **H-rx34-cal:** the factory's config area is in no flash file: the tool writes `bme` (the 770's zeros) and `part_table` (the partitions, sized for the version). Hardware revision 1301 is our choice. | `n800_flash.py` | the records of a real device |
+| **H-rx34-adc:** the battery is always present and full; voltage, temperature and charger readings are fixed. | `nokia770_cbus.c` | a battery model |
+| **H-rx34-radio:** WLAN, Bluetooth, camera and FM radio are not modelled: the drivers time out. | not there | models of the chips |
+| **H-rx34-codec:** the TSC2301's audio registers are stored and do nothing to the sound. | `nokian800_tsc.c` | the codec's gain in the audio path |
+| **H-rx34-pen:** the stylus always has a contact resistance of 100 ohm. | `nokian800_tsc.c` | a pressure source |
+| **H-rx34-onenand-busy:** load, program and erase take fixed times (80, 220, 500 us) [I data sheet figures]; instant ones lose a race in the 2006 start-up. | `nokian800_onenand.c` | the part's own timing |
+| **H-rx34-dma-restart:** a peripheral DMA channel whose end of block is still in CSR is not started by a CCR write: on a busy host that is the second, stale write of `omap_start_dma`. | `nokian800_dma.c` omap2_dma4_write | a CPU and a DMA that share one clock |
+| **H-rx34-panel:** command 0xBD answers "no ESD hit" [I]. | `nokian800.c` n800_panel_txrx | the panel's register |
+| **H-rx34-regs:** unmodelled pages are storage that logs its first accesses. | `nokian800.c` n800_unknown | the registers themselves |
+
 ## Nokia 9000 / 9000i Communicator (GEOS 3.0 on an x86 E3G, not Symbian) on its own board (-M nokia9000, qemu-system-i386, src/qemu-ngage/hw/i386/nokia9000.c)
 
 Evidence: [devices/nokia-9000/bring-up.md](devices/nokia-9000/bring-up.md). Everything not listed is a logging

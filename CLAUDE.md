@@ -102,7 +102,8 @@ N70's phone description: OMAP1710 IDs, ISC modem replies; `nokian72` the same fo
 from the phone's code, `nokia9210.c`), `p910i`, `p900` and `p800`
 (a PNX4000 board modelled from the phone's code); not Symbian: `nokia9000` (Nokia 9000/9000i, GEOS on x86,
 `hw/i386/nokia9000.c`, `qemu-system-i386` in `build/qemu-ngage/build-i386/`), `nokia9110` (Nokia 9110/9110i, GEOS on an
-AMD Élan SC450, `hw/i386/nokia9110.c`), `nokia770` (Nokia 770, Maemo Linux on the 6630's OMAP16xx, `nokia770*.c`). For a new board or chip load the project skill
+AMD Élan SC450, `hw/i386/nokia9110.c`), `nokia770` (Nokia 770, Maemo Linux on the 6630's OMAP16xx, `nokia770*.c`), `nokian800` (Nokia N800, Maemo Linux
+on an OMAP2420, `nokian800*.c`; `nokian810` is kept for later). For a new board or chip load the project skill
 `new-board-bringup` (`.claude/skills/new-board-bringup/SKILL.md`). Start with `docs/eka1-ngage.md` (tools, running,
 debugging) and the phone's `docs/devices/<id>/bring-up.md`; overview in `docs/device-matrix.md` 2.2b; the
 method for a new SoC and an unknown modem protocol: `docs/devices/se-p910i/how-it-was-done.md`.

@@ -1,15 +1,18 @@
 /*
- * Nokia 770 (SU-18): the DSP side of Nokia's DSP Gateway (H-su18-dsp).
+ * Nokia 770 (SU-18) and N800 (RX-34): the DSP side of Nokia's DSP Gateway (H-su18-dsp, H-rx34-dsp).
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * QEMU has no TMS320C55x. The ARM side is complete and unmodified: dsp_dld loads avs_kernel.out (DSP_IMAGES) into the
  * DSP's memory, programs its MMU and starts it. This file then answers on the mailbox as that program would: the
  * gateway protocol (configuration, task descriptions, buffers), and the tasks with sound (pcm0, pcm1, pcm2) and
- * without a visible result (audiopp, avsync). The task descriptions are the firmware's own, read from the memory the
+ * without a visible result (audiopp, avsync, pcm_rec1). The task descriptions are the firmware's own, read from the memory the
  * loader filled. Tasks that decode (mp3dec, aacdec, mpeg4dec, ...) are refused, as a DSP out of memory does.
  *
  * Evidence: [V kernel] = vmlinux's omapdsp driver, [V image] = avs_kernel.out's sections and symbols, [V esd], [V gst]
  * = libesd.so.0.2.35, libgstdspaudio.so.0.0.0.
+ *
+ * The N800 has the same gateway on an OMAP2420: one 32-bit word a message in the mailbox, 32-bit MMU entries, the DSP's
+ * memory elsewhere, newer builds of the same DSP program.
  */
 #include "qemu/osdep.h"
 #include "qemu/audio.h"
@@ -19,45 +22,87 @@
 #include "qapi/error.h"
 #include "system/address-spaces.h"
 #include "hw/core/irq.h"
-#include "nokia770.h"
+#include "nokia770_dsp.h"
 
 /* ---- the DSP's memory: byte addresses in its 16 MB space ------------------------------------------- */
 
-#define DSP_ARM_BASE    0xe0000000              /* its internal memory as the ARM sees it */
 #define DSP_INTERNAL    0x28000                 /* DARAM 64 KB, SARAM 96 KB */
 #define DSP_TLB         32
 
+static hwaddr dsp_arm_base;                     /* its internal memory as the ARM sees it */
+
 static struct {
-    uint16_t lock, cam_h, cam_l, ram_h, ram_l, rd_cam_h, rd_cam_l, rd_ram_h, rd_ram_l, cntl;
+    uint32_t lock, cam, ram, rd_cam, rd_ram, cntl;  /* the 770 has the entries as two 16-bit halves */
+    uint32_t ttb;                               /* OMAP2420: the page tables, used when cntl bit 2 is set */
     struct {
-        uint16_t cam_h, cam_l, ram_h, ram_l;
+        uint32_t cam, ram;
     } tlb[DSP_TLB];
+    bool omap2;
 } dsp_mmu;
 
 #define DSP_CAM_VALID   4
 #define DSP_CAM_KEEP    8
 
-static const uint32_t DSP_PAGE[4] = { 0x100000, 0x10000, 0x1000, 0x400 };
-
-static uint32_t dsp_cam_va(uint16_t h, uint16_t l)
+static uint32_t dsp_cam_va(uint32_t cam)
 {
-    return (uint32_t)(h & 3) << 22 | (uint32_t)(l & 0xfff0) << 6;
+    return dsp_mmu.omap2 ? cam & 0xfffff000 : (cam >> 16 & 3) << 22 | (cam & 0xfff0) << 6;
 }
+
+static uint32_t dsp_page(uint32_t cam)
+{
+    static const uint32_t PAGE[2][4] = {
+        { 0x100000, 0x10000, 0x1000, 0x400 }, { 0x100000, 0x10000, 0x1000, 0x1000000 },
+    };
+
+    return PAGE[dsp_mmu.omap2][cam & 3];
+}
+
+/* the OMAP2420's table walker: ARM page tables [V kernel: TTB, sections and 4 or 64 KB pages] */
+static hwaddr dsp_walk(uint32_t a)
+{
+    uint32_t e = address_space_ldl_le(&address_space_memory, dsp_mmu.ttb + (a >> 20) * 4, MEMTXATTRS_UNSPECIFIED,
+                                      NULL);
+
+    if ((e & 3) == 2) {
+        return e & 1 << 18 ? (e & 0xff000000) + (a & 0xffffff) : (e & 0xfff00000) + (a & 0xfffff);
+    }
+    if ((e & 3) == 1) {
+        e = address_space_ldl_le(&address_space_memory, (e & 0xfffffc00) + (a >> 12 & 0xff) * 4,
+                                 MEMTXATTRS_UNSPECIFIED, NULL);
+        if ((e & 3) == 1) {
+            return (e & 0xffff0000) + (a & 0xffff);
+        }
+        if (e & 2) {
+            return (e & 0xfffff000) + (a & 0xfff);
+        }
+    }
+    return HWADDR_MAX;
+}
+
+static bool dsp_probing;         /* looking for the program: another one's addresses are no error */
 
 static hwaddr dsp_phys(uint32_t a)
 {
     if (a < DSP_INTERNAL) {
-        return DSP_ARM_BASE + a;
+        return dsp_arm_base + a;
     }
     for (int i = 0; i < DSP_TLB; i++) {
-        uint16_t l = dsp_mmu.tlb[i].cam_l;
-        uint32_t size = DSP_PAGE[l & 3];
+        uint32_t cam = dsp_mmu.tlb[i].cam, size = dsp_page(cam);
 
-        if ((l & DSP_CAM_VALID) && (a & ~(size - 1)) == dsp_cam_va(dsp_mmu.tlb[i].cam_h, l)) {
-            return ((hwaddr)dsp_mmu.tlb[i].ram_h << 16 | (dsp_mmu.tlb[i].ram_l & 0xfc00)) + (a & (size - 1));
+        if ((cam & DSP_CAM_VALID) && (a & ~(size - 1)) == dsp_cam_va(cam)) {
+            return (dsp_mmu.tlb[i].ram & ~(size - 1)) + (a & (size - 1));
         }
     }
-    qemu_log_mask(LOG_GUEST_ERROR, "n770-dsp: nothing mapped at %06x\n", a);
+    if (dsp_mmu.omap2 && (dsp_mmu.cntl & 4)) {
+        hwaddr p = dsp_walk(a);
+
+        if (p != HWADDR_MAX) {
+            return p;
+        }
+    }
+    if (!dsp_probing) {
+        qemu_log_mask(LOG_GUEST_ERROR, "n770-dsp: nothing mapped at %06x\n", a);
+    }
     return HWADDR_MAX;
 }
 
@@ -83,65 +128,107 @@ static uint32_t dsp_ptr(uint32_t a)
     return (((uint32_t)dsp_rd(a) << 16 | dsp_rd(a + 2)) * 2) & 0xffffff;
 }
 
+static void dsp_mmu_load(uint32_t val)          /* LD_TLB: bit 0 loads the victim, bit 1 reads it back [V kernel] */
+{
+    int victim = (dsp_mmu.lock >> 4) & (DSP_TLB - 1);
+
+    if (val & 1) {
+        dsp_mmu.tlb[victim].cam = dsp_mmu.cam | DSP_CAM_VALID;
+        dsp_mmu.tlb[victim].ram = dsp_mmu.ram;
+    }
+    if (val & 2) {
+        dsp_mmu.rd_cam = dsp_mmu.tlb[victim].cam;
+        dsp_mmu.rd_ram = dsp_mmu.tlb[victim].ram;
+    }
+}
+
+static void dsp_mmu_flush(bool one)             /* the entry CAM names, or all but the preserved */
+{
+    for (int i = 0; i < DSP_TLB; i++) {
+        if (one ? dsp_cam_va(dsp_mmu.tlb[i].cam) == dsp_cam_va(dsp_mmu.cam) : !(dsp_mmu.tlb[i].cam & DSP_CAM_KEEP)) {
+            dsp_mmu.tlb[i].cam = 0;
+        }
+    }
+}
+
 static uint64_t dsp_mmu_read(void *opaque, hwaddr addr, unsigned size)
 {
     switch (addr) {
     case 0x08: return dsp_mmu.cntl;
     case 0x24: return dsp_mmu.lock;
-    case 0x2c: return dsp_mmu.cam_h;
-    case 0x30: return dsp_mmu.cam_l;
-    case 0x34: return dsp_mmu.ram_h;
-    case 0x38: return dsp_mmu.ram_l;
-    case 0x44: return dsp_mmu.rd_cam_h;
-    case 0x48: return dsp_mmu.rd_cam_l;
-    case 0x4c: return dsp_mmu.rd_ram_h;
-    case 0x50: return dsp_mmu.rd_ram_l;
+    case 0x2c: return dsp_mmu.cam >> 16;
+    case 0x30: return dsp_mmu.cam & 0xffff;
+    case 0x34: return dsp_mmu.ram >> 16;
+    case 0x38: return dsp_mmu.ram & 0xffff;
+    case 0x44: return dsp_mmu.rd_cam >> 16;
+    case 0x48: return dsp_mmu.rd_cam & 0xffff;
+    case 0x4c: return dsp_mmu.rd_ram >> 16;
+    case 0x50: return dsp_mmu.rd_ram & 0xffff;
     default:   return 0;                        /* no fault, the walker is idle */
     }
 }
 
 static void dsp_mmu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
-    int victim = (dsp_mmu.lock >> 4) & (DSP_TLB - 1);
-
     switch (addr) {
     case 0x08: dsp_mmu.cntl = val; break;
     case 0x24: dsp_mmu.lock = val; break;
-    case 0x2c: dsp_mmu.cam_h = val; break;
-    case 0x30: dsp_mmu.cam_l = val; break;
-    case 0x34: dsp_mmu.ram_h = val; break;
-    case 0x38: dsp_mmu.ram_l = val; break;
-    case 0x28:                                  /* LD_TLB: bit 0 loads the victim, bit 1 reads it back [V kernel] */
-        if (val & 1) {
-            dsp_mmu.tlb[victim].cam_h = dsp_mmu.cam_h;
-            dsp_mmu.tlb[victim].cam_l = dsp_mmu.cam_l | DSP_CAM_VALID;
-            dsp_mmu.tlb[victim].ram_h = dsp_mmu.ram_h;
-            dsp_mmu.tlb[victim].ram_l = dsp_mmu.ram_l;
-        }
-        if (val & 2) {
-            dsp_mmu.rd_cam_h = dsp_mmu.tlb[victim].cam_h;
-            dsp_mmu.rd_cam_l = dsp_mmu.tlb[victim].cam_l;
-            dsp_mmu.rd_ram_h = dsp_mmu.tlb[victim].ram_h;
-            dsp_mmu.rd_ram_l = dsp_mmu.tlb[victim].ram_l;
-        }
-        break;
-    case 0x3c:                                  /* GFLUSH: all but the preserved */
-        for (int i = 0; i < DSP_TLB; i++) {
-            if (!(dsp_mmu.tlb[i].cam_l & DSP_CAM_KEEP)) {
-                dsp_mmu.tlb[i].cam_l = 0;
-            }
-        }
-        break;
-    case 0x40:                                  /* FLUSH_ENTRY: the one CAM_H and CAM_L name */
-        for (int i = 0; i < DSP_TLB; i++) {
-            if (dsp_cam_va(dsp_mmu.tlb[i].cam_h, dsp_mmu.tlb[i].cam_l) ==
-                dsp_cam_va(dsp_mmu.cam_h, dsp_mmu.cam_l)) {
-                dsp_mmu.tlb[i].cam_l = 0;
-            }
-        }
-        break;
+    case 0x2c: dsp_mmu.cam = deposit32(dsp_mmu.cam, 16, 16, val); break;
+    case 0x30: dsp_mmu.cam = deposit32(dsp_mmu.cam, 0, 16, val); break;
+    case 0x34: dsp_mmu.ram = deposit32(dsp_mmu.ram, 16, 16, val); break;
+    case 0x38: dsp_mmu.ram = deposit32(dsp_mmu.ram, 0, 16, val); break;
+    case 0x28: dsp_mmu_load(val); break;
+    case 0x3c: dsp_mmu_flush(false); break;
+    case 0x40: dsp_mmu_flush(true); break;
     }
 }
+
+/* the OMAP2420's, at 0x5A000000 */
+static uint64_t dsp_mmu2_read(void *opaque, hwaddr addr, unsigned size)
+{
+    int victim = (dsp_mmu.lock >> 4) & (DSP_TLB - 1);
+
+    switch (addr) {
+    case 0x00: return 0x10;                     /* revision [inferred] */
+    case 0x14: return 1;                        /* reset done */
+    case 0x44: return dsp_mmu.cntl;
+    case 0x4c: return dsp_mmu.ttb;
+    case 0x50: return dsp_mmu.lock;
+    case 0x58: return dsp_mmu.cam;
+    case 0x5c: return dsp_mmu.ram;
+    case 0x68: return dsp_mmu.tlb[victim].cam;  /* the entry LOCK names, without a command [V kernel] */
+    case 0x6c: return dsp_mmu.tlb[victim].ram;
+    default:   return 0;
+    }
+}
+
+static void dsp_mmu2_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    switch (addr) {
+    case 0x10:
+        if (val & 2) {
+            memset(dsp_mmu.tlb, 0, sizeof(dsp_mmu.tlb));
+            dsp_mmu.cntl = dsp_mmu.lock = 0;
+        }
+        break;
+    case 0x44: dsp_mmu.cntl = val; break;
+    case 0x4c: dsp_mmu.ttb = val & ~0x7f; break;
+    case 0x50: dsp_mmu.lock = val; break;
+    case 0x54: dsp_mmu_load(val); break;
+    case 0x58: dsp_mmu.cam = val; break;
+    case 0x5c: dsp_mmu.ram = val; break;
+    case 0x60: dsp_mmu_flush(false); break;
+    case 0x64: dsp_mmu_flush(true); break;
+    }
+}
+
+static const MemoryRegionOps dsp_mmu2_ops = {
+    .read = dsp_mmu2_read,
+    .write = dsp_mmu2_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
 
 static const MemoryRegionOps dsp_mmu_ops = {
     .read = dsp_mmu_read,
@@ -165,29 +252,39 @@ enum {
 #define DSP_ANON        0xfe
 #define DSP_PROTREV     0x19                    /* the gateway protocol the kernel expects [V kernel] */
 
-/* the shared structures of avs_kernel.out, byte addresses, the same in both programs below [V image: symbols] */
+/* the shared structures of avs_kernel.out, byte addresses, the same in all the programs below [V image: symbols] */
 #define IMG_IPBUF       0x200000                /* __ipbuf_body: IPB_N buffers of a 6-word header and IPB_WORDS */
-#define IMG_IPBUF_SYS_DA 0xfffd10               /* _ipbuf_sys_da: DSP to ARM */
-#define IMG_IPBUF_SYS_AD 0xfffd50               /* _ipbuf_sys_ad: ARM to DSP */
-#define IMG_MBSEQ       0xfffd08                /* _mbseq: {ARM to DSP, DSP to ARM} command counts */
-#define IMG_DBGBUF      0x2040c0
 #define IMG_DBGBUF_WORDS 0x800
+#define IMG_IPBUF_SYS_DA (dsp_image->sys + 0x10)    /* _ipbuf_sys_da: DSP to ARM */
+#define IMG_IPBUF_SYS_AD (dsp_image->sys + 0x50)    /* _ipbuf_sys_ad: ARM to DSP */
+#define IMG_MBSEQ       (dsp_image->sys + 8)    /* _mbseq: {ARM to DSP, DSP to ARM} command counts */
 #define IPB_N           16
 #define IPB_WORDS       512
 #define IPB_KEEP        8                       /* buffers the DSP side holds [inferred] */
+#define DSP_BUILTIN     5
 
 /* what differs between the DSP programs of the firmware versions [V images: symbols] */
 typedef struct {
     const char *what;
-    uint32_t mem_sync[3];                       /* DARAM_seq, SARAM_seq, SDRAM_seq */
-    uint32_t task[4];                           /* struct dsptask of the built-in tasks, in their order; 0 = none */
+    uint32_t sys;                               /* SDRAM_seq, and the system data behind it */
+    uint32_t dbgbuf;
+    uint32_t mem_sync[2];                       /* DARAM_seq, SARAM_seq */
+    uint32_t task[DSP_BUILTIN];                 /* struct dsptask of the built-in tasks; 0 = none */
+    uint32_t cinit;                             /* .cinit, when the C start-up fills the tasks from it */
 } DspImage;
 
 static const DspImage DSP_IMAGES[] = {
-    { "3.2006.49-2", { 0xf8f2, 0x1df64, 0xfffd00 },
+    { "SU-18 3.2006.49-2", 0xfffd00, 0x2040c0, { 0xf8f2, 0x1df64 },
       { 0x115904, 0x115928, 0x115970 } },                   /* _pcm0_, _pcm1_, _audiopp_dsptask */
-    { "3.2005.51-13", { 0xfaaa, 0x1e8e4, 0xfffd00 },
+    { "SU-18 3.2005.51-13", 0xfffd00, 0x2040c0, { 0xfaaa, 0x1e8e4 },
       { 0x103324, 0x103348, 0x10336c, 0x103390 } },         /* _pcm0_, _pcm1_, _avsync_task_, _audiopp_socket_node */
+    /* _pcm0_, _pcm1_, _pcm3_, _pcm_rec1_, _audiopp_dsptask */
+    { "RX-34 2.2006.51-6", 0xfffd00, 0x204140, { 0x32c, 0x1fde0 },
+      { 0x12d844, 0x12d7fc, 0x12d7b4, 0x12d7d8, 0x12d820 }, 0x129df4 },
+    { "RX-34 4.2007.38-2", 0xfffd00, 0x204140, { 0x32c, 0x1f5a4 },
+      { 0x138700, 0x1386b8, 0x138670, 0x138694, 0x1386dc }, 0x133394 },
+    { "RX-34 5.2008.43-7", 0x540000, 0x204b5c, { 0x32c, 0x1f398 },
+      { 0x13fb34, 0x13faec, 0x13faa4, 0x13fac8, 0x13fb10 }, 0x13a22c },
 };
 static const DspImage *dsp_image;
 static int dsp_builtin;                         /* its number of built-in tasks */
@@ -602,7 +699,8 @@ static bool task_load(int tid, uint32_t desc)
     }
     t->desc = desc;
     t->state = PCM_UNINITIALISED;
-    t->pcm = g_str_equal(t->name, "pcm0") || g_str_equal(t->name, "pcm1") || g_str_equal(t->name, "pcm2");
+    t->pcm = g_str_equal(t->name, "pcm0") || g_str_equal(t->name, "pcm1") || g_str_equal(t->name, "pcm2") ||
+             g_str_equal(t->name, "pcm3");
     if (t->pcm) {
         t->fifo = g_malloc0(PCM_FIFO);
         pcm_params(t, 2, 4, 2);
@@ -620,9 +718,35 @@ static void dsp_hi_lo(uint16_t *w, uint32_t byte_addr)
     w[1] = byte_addr >> 1;
 }
 
+/*
+ * The C start-up's initialised data: records of {words, word address (24 bits), 0, the words}, a zero ends them
+ * [V images]. Says whether one of them fills the program's first task, which is how the program is recognised.
+ */
+static bool dsp_cinit(const DspImage *img, bool apply)
+{
+    uint32_t p = img->cinit;
+    bool found = false;
+
+    for (int n, left = 0x8000; (n = dsp_rd(p)) && (left -= n) > 0; p += 6 + 2 * n) {
+        uint32_t to = ((uint32_t)dsp_rd(p + 2) << 8 | dsp_rd(p + 4) >> 8) * 2;
+
+        if (dsp_rd(p + 4) & 0xff) {
+            return false;
+        }
+        found |= to == img->task[0];
+        for (int i = 0; apply && i < n; i++) {
+            dsp_wr(to + 2 * i, dsp_rd(p + 6 + 2 * i));
+        }
+    }
+    return found;
+}
+
 /* the first two built-in tasks are pcm0 and pcm1 in every program */
 static bool dsp_is_image(const DspImage *img)
 {
+    if (img->cinit && (!dsp_cinit(img, false) || !dsp_cinit(img, true))) {
+        return false;
+    }
     for (int i = 0; i < 2; i++) {
         uint32_t name = dsp_ptr(img->task[i] + 4);
 
@@ -656,19 +780,21 @@ static void dsp_configure(void)
         dsp_wr(ipb_at(i) + 6, DSP_FREE);
         dsp_wr(ipb_at(i) + 8, DSP_ANON);
     }
-    dsp_wr(IMG_MBSEQ, 0);
-    dsp_wr(IMG_MBSEQ + 2, 0);
     dsp_image = NULL;
+    dsp_probing = true;
     for (unsigned k = 0; k < ARRAY_SIZE(DSP_IMAGES) && !dsp_image; k++) {
         if (dsp_is_image(&DSP_IMAGES[k])) {
             dsp_image = &DSP_IMAGES[k];
         }
     }
+    dsp_probing = false;
     if (!dsp_image) {
-        warn_report_once("nokia770: the DSP program is none of those the stand-in knows (DSP_IMAGES)");
+        warn_report_once("nokia770/n800: the DSP program is none of those the stand-in knows (DSP_IMAGES)");
         return;                                 /* no answer: the loader reports a configuration error */
     }
-    for (dsp_builtin = 0; dsp_builtin < 4 && dsp_image->task[dsp_builtin]; dsp_builtin++) {
+    dsp_wr(IMG_MBSEQ, 0);
+    dsp_wr(IMG_MBSEQ + 2, 0);
+    for (dsp_builtin = 0; dsp_builtin < DSP_BUILTIN && dsp_image->task[dsp_builtin]; dsp_builtin++) {
         task_load(dsp_builtin, dsp_image->task[dsp_builtin]);
     }
     c[1] = dsp_builtin;
@@ -676,11 +802,11 @@ static void dsp_configure(void)
     dsp_hi_lo(&c[4], IMG_IPBUF);
     dsp_hi_lo(&c[8], IMG_IPBUF_SYS_AD);
     dsp_hi_lo(&c[10], IMG_MBSEQ);
-    dsp_hi_lo(&c[12], IMG_DBGBUF);
+    dsp_hi_lo(&c[12], dsp_image->dbgbuf);
     c[14] = IMG_DBGBUF_WORDS;
     c[15] = 128;                                /* words a line [inferred: any up to the size] */
     for (int i = 0; i < 3; i++) {
-        dsp_hi_lo(&c[16 + 2 * i], dsp_image->mem_sync[i]);
+        dsp_hi_lo(&c[16 + 2 * i], i < 2 ? dsp_image->mem_sync[i] : dsp_image->sys);
     }
     dsp_wr(IMG_IPBUF_SYS_AD, DSP_FREE);
     for (unsigned i = 0; i < ARRAY_SIZE(c); i++) {
@@ -728,6 +854,9 @@ static void dsp_command(uint16_t w, uint16_t data)
 
     if (cmd == MB_DSPCFG && sub == 0) {
         dsp_configure();
+        return;
+    }
+    if (!dsp_image) {
         return;
     }
     dsp_wr(IMG_MBSEQ, dsp_rd(IMG_MBSEQ) + 1);
@@ -835,6 +964,60 @@ static const MemoryRegionOps dsp_mbox_ops = {
     .impl = { .min_access_size = 2, .max_access_size = 2 },
 };
 
+/*
+ * The OMAP2420's at 0x48094000: six mailboxes of 32-bit messages, command << 16 | data; 0 = ARM to DSP, 1 = DSP to ARM.
+ * Messages at 0x40, full flags at 0x80, counts at 0xC0; the ARM's interrupt status and enable at 0x100, 0x104: bit 2n =
+ * mailbox n has a message, 2n + 1 = it has room [V kernel mailbox driver].
+ */
+static struct {
+    uint32_t enable, status;
+} mb2;
+
+static void dsp_mbox2_irq(void *opaque, int n, int level)
+{
+    mb2.status = deposit32(mb2.status, 2, 1, level);
+    qemu_set_irq(opaque, !!((mb2.status | 2) & mb2.enable));
+}
+
+static uint64_t dsp_mbox2_read(void *opaque, hwaddr addr, unsigned size)
+{
+    switch (addr) {
+    case 0x00: return 0x10;                     /* revision [inferred] */
+    case 0x14: return 1;                        /* reset done */
+    case 0x44: {
+        uint32_t v = mb.d2a_data;
+
+        return v | (uint32_t)dsp_mbox_read(NULL, 0x0c, 2) << 16;
+    }
+    case 0xc4: return mb.full;
+    case 0x100: return mb2.status | 2;          /* the ARM's commands are taken at once: always room */
+    case 0x104: return mb2.enable;
+    default: return 0;
+    }
+}
+
+static void dsp_mbox2_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    switch (addr) {
+    case 0x40:
+        dsp_command(val >> 16, val);
+        break;
+    case 0x100:                                 /* the new-message bit stays while there is one */
+        break;
+    case 0x104:
+        mb2.enable = val;
+        dsp_mbox2_irq(opaque, 0, mb.full);
+        break;
+    }
+}
+
+static const MemoryRegionOps dsp_mbox2_ops = {
+    .read = dsp_mbox2_read,
+    .write = dsp_mbox2_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 void n770_dsp_reset(void)
 {
     g_queue_clear_full(&mb.out, g_free);
@@ -843,10 +1026,12 @@ void n770_dsp_reset(void)
     for (int i = 0; i < DSP_TASKS; i++) {
         task_drop(i);
     }
-    memset(&dsp_mmu, 0, sizeof(dsp_mmu));
+    memset(dsp_mmu.tlb, 0, sizeof(dsp_mmu.tlb));
+    dsp_mmu.lock = dsp_mmu.cntl = 0;
+    mb2.enable = mb2.status = 0;
 }
 
-void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev)
+void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool omap2)
 {
     static MemoryRegion ram, mbox, mmu;
     Error *err = NULL;
@@ -855,11 +1040,20 @@ void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev)
     if (!dsp_audio) {
         warn_report_err(err);                   /* no sound; the samples are dropped as fast as they come */
     }
-    mb.irq = irq;
+    dsp_mmu.omap2 = omap2;
+    dsp_arm_base = omap2 ? 0x58000000 : 0xe0000000;
+    mb.irq = omap2 ? qemu_allocate_irq(dsp_mbox2_irq, irq, 0) : irq;
     mb.timer = timer_new_us(QEMU_CLOCK_VIRTUAL, dsp_deliver, NULL);
     g_queue_init(&mb.out);
     memory_region_init_ram(&ram, NULL, "nokia770.dspram", DSP_INTERNAL, &error_fatal);
-    memory_region_add_subregion_overlap(sys, DSP_ARM_BASE, &ram, 15);
+    memory_region_add_subregion_overlap(sys, dsp_arm_base, &ram, 15);
+    if (omap2) {
+        memory_region_init_io(&mbox, NULL, &dsp_mbox2_ops, irq, "nokian800.mailbox", 0x200);
+        memory_region_add_subregion_overlap(sys, 0x48094000, &mbox, 20);
+        memory_region_init_io(&mmu, NULL, &dsp_mmu2_ops, NULL, "nokian800.dspmmu", 0x100);
+        memory_region_add_subregion_overlap(sys, 0x5a000000, &mmu, 20);
+        return;
+    }
     memory_region_init_io(&mbox, NULL, &dsp_mbox_ops, NULL, "nokia770.mailbox", 0x24);
     memory_region_add_subregion_overlap(sys, 0xfffcf000, &mbox, 20);
     memory_region_init_io(&mmu, NULL, &dsp_mmu_ops, NULL, "nokia770.dspmmu", 0x54);

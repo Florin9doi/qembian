@@ -338,6 +338,26 @@ MODELS = {
         arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
         serials=4,                          # the kernel's console is the fourth port
         sdram=(0x10000000, 0x04000000)),    # 64 MB
+    'nokian800_2006': dict(
+        # Nokia N800 Internet Tablet (RX-34, Maemo Linux on an OMAP2420): docs/devices/nokia-n800/bring-up.md.
+        # nand.img is made by eka1/tools/n800_flash.py; one machine for the three software versions.
+        machine='nokian800', opts='nand=%s' % (ROOT / 'eka1/n800_2006/nand.img'), root=ROOT / 'eka1/n800_2006',
+        rom=ROOT / 'eka1/n800_2006/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=3,                          # the kernel's console is the third port
+        sdram=(0x80000000, 0x08000000)),    # 128 MB
+    'nokian800_2007': dict(
+        machine='nokian800', opts='nand=%s' % (ROOT / 'eka1/n800_2007/nand.img'), root=ROOT / 'eka1/n800_2007',
+        rom=ROOT / 'eka1/n800_2007/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=3,                          # the kernel's console is the third port
+        sdram=(0x80000000, 0x08000000)),    # 128 MB
+    'nokian800_2008': dict(
+        machine='nokian800', opts='nand=%s' % (ROOT / 'eka1/n800_2008/nand.img'), root=ROOT / 'eka1/n800_2008',
+        rom=ROOT / 'eka1/n800_2008/nand.img', ppm=None, isi=None,
+        arch='linux', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        serials=3,                          # the kernel's console is the third port
+        sdram=(0x80000000, 0x08000000)),    # 128 MB
     'p910i': dict(
         machine='p910i', root=ROOT / 'eka1/p910i/core',
         rom=ROOT / 'eka1/p910i/core/ROM.bin', ppm=ROOT / 'eka1/p910i',
