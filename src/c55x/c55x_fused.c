@@ -1,7 +1,7 @@
 /*
  * c55x_fused.c: the fused parallel pairs, first bytes 88h-8Fh.
  *
- * TI's assembler encodes some common parallel pairs ("MOV T3,*AR1 || AADD #2,AR1") as one opcode of 4-6 bytes that
+ * TI's assembler encodes some common parallel pairs ("MOV T3,*AR1 || AADD #2,AR1") as one opcode of 4-7 bytes that
  * no TI opcode table lists (SPRU374G, SWPU067E Table 6-1). The fields of the two instructions are packed and partly
  * re-coded (pointer modes as 3-bit Xmem-like codes). c55x_fused_tab.h maps every bit of the two ordinary encodings
  * to a fused bit, a constant or a small lookup [verified: masm55/dis55 4.4.1, tools/c55x/fused_gen.py]. The core
@@ -11,7 +11,7 @@
 #include "c55x_fused.h"
 
 typedef struct { uint8_t n, bits[4]; uint16_t tab, known; } Lut;
-typedef struct { uint8_t len, mask[6], val[6], l1, l2; int16_t src[96]; } Form;
+typedef struct { uint8_t len, mask[7], val[7], l1, l2; int16_t src[96]; } Form;
 
 static const Lut luts[] = {
 #define C55X_FUSED_LUTS

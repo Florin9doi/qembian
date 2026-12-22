@@ -10,6 +10,8 @@
 /* omap2: the N800's OMAP2420 (mailbox and MMU registers are others); else the 770's OMAP1710 */
 void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool omap2);
 void n770_dsp_reset(void);
-void n770_dsp_select(const char *mode);    /* "c55x": the C55x core runs the DSP program (770 only) */
+void n770_dsp_select(const char *mode);    /* "c55x": the C55x core runs the DSP program */
+void n770_dsp_rom(const char *path);        /* the OMAP2420 DSP's mask ROM, 64 KB; NULL: none */
+void n770_dsp_rstctrl(uint32_t val);       /* the N800: RM_RSTCTRL_DSP has been written */
 
 #endif

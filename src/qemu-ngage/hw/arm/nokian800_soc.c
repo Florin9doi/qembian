@@ -39,6 +39,9 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/boards.h"
 #include "target/arm/cpu.h"
+#include "nokia770_dsp.h"
+
+static uint32_t n800_rstctrl_dsp = 3;   /* RM_RSTCTRL_DSP: the DSP and its MMU held in reset */
 
 /* Accesses of a width the register does not take: logged, read as 0, written nowhere. */
 uint32_t omap2_badwidth_read8(void *opaque, hwaddr addr)
@@ -1149,7 +1152,7 @@ static uint64_t omap2_prcm_read(void *opaque, hwaddr addr,
     case 0x848:	/* CM_CLKSTCTRL_DSP */
         return s->clkctrl[3];
     case 0x850:	/* RM_RSTCTRL_DSP */
-        return 0;
+        return n800_rstctrl_dsp;
     case 0x858:	/* RM_RSTST_DSP */
         return s->rst[3];
     case 0x8c8:	/* PM_WKDEP_DSP */
@@ -1572,7 +1575,8 @@ static void omap2_prcm_write(void *opaque, hwaddr addr,
         s->clkctrl[3] = value & 0x101;
         break;
     case 0x850:	/* RM_RSTCTRL_DSP */
-        /* TODO: reset */
+        n800_rstctrl_dsp = value & 0x103;
+        n770_dsp_rstctrl(value);
         break;
     case 0x858:	/* RM_RSTST_DSP */
         s->rst[3] &= ~value;
@@ -1633,6 +1637,7 @@ static const MemoryRegionOps omap2_prcm_b_ops = {
 
 static void omap2_prcm_reset(struct omap2_prcm_s *s)
 {
+    n800_rstctrl_dsp = 3;
     s->sysconfig = 0;
     s->irqst[0] = 0;
     s->irqst[1] = 0;

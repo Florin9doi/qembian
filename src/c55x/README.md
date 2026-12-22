@@ -59,6 +59,8 @@ Markers in the code: `[V spru374/spru371 ...]` read in TI's text; `[X debauer]` 
   (dual, and the 32-bit stack where SP and SSP move together); fast return through RETA/CFCT is a rough draft.
 - **Address phase.** AADD/ASUB/AMOV/AMAR in a pair run before the partner reads its operands, but the partner's own
   addresses use the pointers from before the pair [verified: DSP/BIOS queue and semaphore code].
+- **Post-modified pointers.** A second half that reads as data a pointer its partner post-modifies gets the new value
+  [verified: the N800's sound mixer list, AMR; `reads_moved`]. The other way round occurs in no program [doubt].
 - **ARMS** changes only single-operand pointers. The dual (Xmem/Ymem) modes ignore it, also inside a fused pair.
 - **Decoded units** are cached by PC. An entry is compared with memory again at each `c55x_run` and after a DSP write
   into a line that holds decoded code.
@@ -153,6 +155,8 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 | Noise instead of sound | the 98h suffix of a dual MAC selects LO/HI(Cmem); ARMS applied to dual pointers of fused pairs |
 | Music in wrong pieces | the third byte of a fused pair (9Ah) taken for the port-write qualifier: a load read an I/O port |
 | 200 Hz modulation of everything | the DMA model kept ENDPROG set and played the half-buffer that the DSP was refilling |
+| N800: stack overwritten by `_EAP_submix` | `MOV *AR3+ .. \|\| MOV XAR3,..` stored the old pointer, see "Post-modified pointers" |
+| N800 OS 2008: MP3 runs but is silent | not the core: the tables are in the OMAP2420 DSP's mask ROM (`tools/c55x/dsp_rom.py`) |
 | Video: trap at 11E69Fh, the 770 resets | fused pairs, COPR and MOV Smem,MDP05/MDP67 not decoded |
 | Video: the decoder's TADD fails | MOV TAx,HI(ACx) left the low half of ACx |
 | Video: jump to 080000h, a task's TCB overwritten | AADD/ASUB on a circular ARn did not wrap (the MP3 synthesis filter) |
@@ -165,7 +169,7 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 ### 88h–8Fh: fused parallel pairs [verified: dis55/masm55 4.4.1]
 
 They are in no TI opcode table (SPRU374G, SWPU067E Table 6-1), but they are real. TI's assembler encodes some
-common parallel pairs as one opcode of 4–6 bytes, with the fields of the two instructions packed and partly
+common parallel pairs as one opcode of 4–7 bytes, with the fields of the two instructions packed and partly
 re-coded. For example, `8E 21 8B 10 C5 60` = `MOV XAR4,dbl(*AR1) || AADD T2,AR0` (the old stop at 101700h in
 `_DEV_match`), and `8C 21 97 14 02` = `MOV T3,*AR1 || AADD #2,AR1`.
 
@@ -175,7 +179,7 @@ How the table was derived:
   bit of the two ordinary encodings to a fused bit, a constant or a lookup over up to 4 fused bits.
 - Pairs that masm55 refuses (`Illegal Parallel Pair`, and `AMOV XARx,XARy` syntax) come from dis55 on bit-flip
   variants of the image's own instructions.
-- The output is `c55x_fused_tab.h`: 112 forms, 139 lookups (48 more from the MPEG-4 and MP3 modules).
+- The output is `c55x_fused_tab.h`: 188 forms, from the listings of the 770, N800 and N810 (all modules); pairs are 4-7 bytes.
 - `c55x_fused.c` rebuilds the two instructions; the core runs them as an ordinary pair. A bit pattern outside the
   derived forms still traps.
 
@@ -198,7 +202,8 @@ How the table was derived:
 2. Recording: McBSP1 receive gives silence.
 3. I/O still only stored and logged: 0E00h-0E02h (DMA, global), 1400h/1403h, 2803h, 2C00h, 3000h, 3400h-3404h
    (watchdog), 4000h-4004h.
-4. The N800 and N810 run other DSP programs on an OMAP2420 and still use the stand-in.
+4. The N800 and N810 (OMAP2420) run their programs too, MP3 at about 0.33 of real time. `lmsf` (87251461h, 87251261h; in the
+   echo canceller, needs the microphone) is undocumented and traps.
 
 ## Open doubts
 
@@ -223,7 +228,6 @@ How the table was derived:
   OMAP5910's table; 2-5 are verified, 0 is not. Memory-to-memory DMA takes no time.
 - `[inferred]` One instruction or pair a cycle: memory stalls are not counted, so the DSP is faster than the real one.
 - `[inferred]` COPR: the rounding of the half-pel forms and the IDCT's inner widths; COPR with an extended address.
-- `[doubt]` A few fused forms in modules nobody has run still trap: aac 2, amrwb 5, aep 2.
 - `[inferred]` The right channel is the exact inverse of the left (mono over the codec's two outputs as a bridge?).
 - `[inferred]` The interrupt priority is "lowest vector first"; the real order is per device.
 - `[inferred]` The sign extension for `MOV K8, Smem` and the 17-bit high operand of an accumulator in

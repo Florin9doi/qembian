@@ -25,7 +25,7 @@ Works [V]: touch screen, keys, power menu and power off (2006 and 2008); the sta
 and both memory cards (2008); the flash kept between boots (2006). The wizard comes up in about 70 s; the machine then
 idles at 1 to 2% of a host core.
 
-Does not work: WLAN and Bluetooth (not modelled: drivers time out), compressed audio and video (DSP programs), camera,
+Does not work: WLAN and Bluetooth (not modelled: drivers time out), compressed audio with the default DSP stand-in (`--dsp c55x` plays it, "DSP"), camera,
 microphone, FM radio. USB: both kernels find the controller; nothing is connected to it. Not tried: video through the display controller's YUV path.
 
 ```sh
@@ -97,6 +97,21 @@ A hung R&D-mode boot tells what it waits for: on the console's chardev, the moni
 on the console = SysRq, every task's kernel stack.
 
 ## DSP
+
+`--dsp c55x` (`-M nokian800,dsp=c55x,dsp-rom=FILE`) runs the firmware's own DSP program on `src/c55x` instead of the stand-in
+described below. State: all three versions start it once and play the start-up tune without a trap; on OS 2008 the Media
+player's bundled MP3 plays in order and without gaps at about 0.33 of real time, and the decoder's output equals ffmpeg's
+(0.08 LSB rms) [V runs]. Not tried: AAC, AMR, G.711/729, iLBC, recording. What the program needs of the chip [V runs, listings]:
+
+| What | How |
+|---|---|
+| Reset | RM_RSTCTRL_DSP (PRCM 48008850h) bit 0; the start address is the vector at DSP FFFF00h |
+| Device pages in DSP space | FE0000h EAC, FE2000h mailbox, FDC000h GPT5, FCE000h PRCM, through the DSP's MMU; FC9000h, the second interrupt controller, is inside the DSP |
+| Interrupts | 5 mailbox, 9 / 18 sDMA lines 1 / 0 and 22 the BIOS tick (OS 2006), 2 / 3 the second controller (2007 on: its line 2 / 3 = sDMA, 14 = wake-up) |
+| Mailbox | four messages deep each way; a depth of 1 locks the kernel and the DSP against each other |
+| Mask ROM | 64 KB at FF0000h while ST3_MPNMC is 0; the MP3 and AMR tables of OS 2008 are there and in no flash file: `tools/c55x/dsp_rom.py`, H-rx34-dsp-rom |
+
+The stand-in (default):
 
 The programs differ per version, so `DSP_IMAGES` in `nokia770_dsp.c` has each one's structure addresses: the built-in
 tasks `pcm0`, `pcm1`, `pcm3`, `pcm_rec1`, `audiopp`. Unlike the 770's, their descriptors are zero until the program's start-up code

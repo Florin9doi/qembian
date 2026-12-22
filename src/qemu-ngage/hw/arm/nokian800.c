@@ -96,6 +96,8 @@ static char *n800_nand;             /* -M nokian800,nand=FILE: the pristine flas
 static char *n800_flash;            /* -M nokian800,flash=FILE: the device's own flash */
 static char *n800_mmc;              /* -M nokian800,mmc=FILE: the memory card in the outer slot */
 static char *n800_mmc2;             /* -M nokian800,mmc2=FILE: the card under the battery cover */
+static char *n800_dsp;              /* -M nokian800,dsp=c55x: run the DSP program on the C55x core */
+static char *n800_dsp_rom;          /* -M nokian800,dsp-rom=FILE: the DSP's mask ROM (tools/c55x/dsp_rom.py) */
 static struct omap2_mpu_state_s *n800_mpu;
 static void *n800_retu;
 static uWireSlave *n800_tsc;         /* N800 */
@@ -517,6 +519,8 @@ static void n8x0_board_init(MachineState *machine, bool n810)
     n800_card(n810 ? 0 : 1, n800_mmc);
     n800_card(n810 ? 1 : 0, n800_mmc2);
 
+    n770_dsp_select(n800_dsp);
+    n770_dsp_rom(n800_dsp_rom);
     n770_dsp_init(sys, qdev_get_gpio_in(mpu->ih[0], OMAP_INT_24XX_MAIL_U0_MPU), machine->audiodev, true);
 
     n800_unknown(0x48000000, 0x01000000, "n800.l4");
@@ -554,6 +558,8 @@ N800_PATH_PROPERTY(nand)
 N800_PATH_PROPERTY(flash)
 N800_PATH_PROPERTY(mmc)
 N800_PATH_PROPERTY(mmc2)
+N800_PATH_PROPERTY(dsp)
+N800_PATH_PROPERTY(dsp_rom)
 
 static void n800_class_init(ObjectClass *oc, const void *data)
 {
@@ -574,6 +580,11 @@ static void n800_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "mmc", "the memory card in the outer slot");
     object_class_property_add_str(oc, "mmc2", n800_get_mmc2, n800_set_mmc2);
     object_class_property_set_description(oc, "mmc2", "the memory card under the battery cover");
+    object_class_property_add_str(oc, "dsp", n800_get_dsp, n800_set_dsp);
+    object_class_property_set_description(oc, "dsp", "c55x: run the DSP program on the C55x core (draft); "
+                                          "default: the gateway stand-in");
+    object_class_property_add_str(oc, "dsp-rom", n800_get_dsp_rom, n800_set_dsp_rom);
+    object_class_property_set_description(oc, "dsp-rom", "dsp=c55x: the DSP's mask ROM (tools/c55x/dsp_rom.py)");
 }
 
 static void n810_class_init(ObjectClass *oc, const void *data)

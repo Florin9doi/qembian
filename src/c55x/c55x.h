@@ -93,6 +93,7 @@ typedef struct C55xRegs {
 /* ST3_55 */
 #define ST3_CACLR   (1u << 13)                /* cache clear: set by software, cleared when done */
 #define ST3_CAEN    (1u << 14)                /* instruction cache enable */
+#define ST3_MPNMC   (1u << 6)                /* 0: the on-chip ROM is in the memory map (the board's part) */
 #define ST3_SATA    (1u << 5)
 #define ST3_SMUL    (1u << 1)
 

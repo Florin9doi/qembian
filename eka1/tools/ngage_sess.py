@@ -131,12 +131,23 @@ class Daemon:
         with open(self.d / 'daemon.log', 'a') as f:
             print(time.strftime('%H:%M:%S'), *m, file=f)
 
+    def dsp_rom(self):
+        """The mask ROM the N800 / N810's DSP programs take their MP3 and AMR tables from (tools/c55x/dsp_rom.py)."""
+        if self.a.dsp != 'c55x' or nr.M.get('machine') not in ('nokian800', 'nokian810'):
+            return ''
+        sys.path.insert(0, str(ROOT / 'tools/c55x'))
+        import dsp_rom
+        p = dsp_rom.ensure()
+        if not p:
+            self.log('no DSP ROM (needs eka1/n800_2006 or n800_2007): MP3 and AMR will be silent in OS 2008')
+        return ',dsp-rom=%s' % p if p else ''
+
     def run(self):
         a, d = self.a, self.d
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
         mach = nr.machine_arg(nr.M) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
-            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
+            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + self.dsp_rom() + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
         irda_udp = a.irda.startswith('udp:')
         if irda_udp:

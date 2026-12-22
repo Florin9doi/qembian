@@ -692,8 +692,8 @@ def main():
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')
     ap.add_argument('--irda', default='', help='infrared (6600, 9210, 9500 ...): "a" or "b" = the two ends of a local UDP link (one phone '
                     'each), or udp:HOST:PORT@[LHOST]:LPORT (docs/eka1-ngage.md "Infrared")')
-    ap.add_argument('--dsp', default='', choices=['', 'c55x'], help='Nokia 770: c55x = run the phone\'s own DSP program instead of '
-                    'the stand-in (src/c55x; sound is correct but slower than real time)')
+    ap.add_argument('--dsp', default='', choices=['', 'c55x'], help='Nokia 770, N800, N810: c55x = run the phone\'s own DSP program instead '
+                    'of the stand-in (src/c55x; plays compressed audio, but slower than real time)')
     ap.add_argument('--fresh', action='store_true', help='factory-fresh: forget the saved flash')
     ap.add_argument('--keep', action='store_true', help='leave the session running when the window closes')
     a = ap.parse_args()

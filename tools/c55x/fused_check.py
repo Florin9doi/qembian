@@ -11,6 +11,7 @@ from fused_gen import amov_xar, assemble  # noqa: E402
 
 listing, oracle = sys.argv[1], sys.argv[2]
 rows = [l.split("\t") for l in subprocess.run([oracle, listing, "-u"], capture_output=True, text=True).stdout.splitlines()]
+rows = [r for r in rows if len(r) == 3 and "||" in r[1]]
 halves = sorted({h.strip() for r in rows for h in r[1].split("||")})
 enc = {h: amov_xar(h) for h in halves}
 rest = [h for h in halves if enc[h] is None]

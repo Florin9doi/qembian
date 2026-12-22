@@ -24,7 +24,7 @@ from collections import defaultdict
 from pathlib import Path
 
 CGT = Path(os.environ.get("C55X_CGT", str(Path.home() / "ti/c5500_4.4.1/c5500_4.4.1/bin")))
-LINE = re.compile(r"^([0-9a-f]{6}):\s+(8[89a-f][0-9a-f]{6,10})\s+(.*\|\|.*)$")
+LINE = re.compile(r"^([0-9a-f]{6}):\s+(8[89a-f][0-9a-f]{6,12})\s+(.*\|\|.*)$")
 
 
 def templates(listing):
@@ -96,17 +96,18 @@ def dis55_variants(blobs):
                              errors="replace").stdout
     out = {}
     for line in txt.splitlines():
-        m = re.match(r"^([0-9a-f]{6}):\s+(8[89a-f][0-9a-f]{6,10})\s+(.*\|\|.*)$", line.strip())
+        m = re.match(r"^([0-9a-f]{6}):\s+(8[89a-f][0-9a-f]{6,12})\s+(.*\|\|.*)$", line.strip())
         if m and (int(m[1], 16) - 0x10000) % 16 == 0:
             out[(int(m[1], 16) - 0x10000) // 16] = (m[2], m[3].strip())
     return out
 
 
 def amov_xar(text):
-    """AMOV XARa,XARb (masm55 refuses the syntax): 0001010E 1aaa0001 1bbb0001 [Table 6-1 AMOV XACsrc,XACdst; dis55]"""
-    m = re.match(r"^AMOV XAR([0-7]),XAR([0-7])$", text)
+    """AMOV / AADD XARa,XARb (masm55 refuses the syntax): 0001010E 1aaa0001 1bbb000k, k = 1 AMOV, 0 AADD [Table 6-1
+    AMOV XACsrc,XACdst; dis55]"""
+    m = re.match(r"^(AMOV|AADD) XAR([0-7]),XAR([0-7])$", text)
     if m:
-        return bytes([0x14, 0x81 | int(m[1]) << 4, 0x81 | int(m[2]) << 4])
+        return bytes([0x14, 0x81 | int(m[2]) << 4, 0x80 | (m[1] == "AMOV") | int(m[3]) << 4])
     return None
 
 
@@ -157,7 +158,9 @@ def main():
     halves = None
     enc_p = assemble(pairs)
     # pairs masm55 refuses (illegal pair, AMOV XAR syntax): variants of the listing's bytes through dis55
-    refused = [(h, t) for h, t in tps if t not in {pairs[i] for i in enc_p}]
+    # or encodes in another way than the program has it (AMR-WB's MACMR with a MOV: 86h, a dual-operand opcode)
+    enc_t = {pairs[i]: b.hex() for i, b in enc_p.items()}
+    refused = [(h, t) for h, t in tps if enc_t.get(t) != h]
     blobs = []
     orig_hex = set()
     for h, t in refused:

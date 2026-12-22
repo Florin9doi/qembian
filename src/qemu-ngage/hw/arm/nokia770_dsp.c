@@ -21,6 +21,7 @@
 #include "qemu/timer.h"
 #include "nokia770_dsp_timer.h"
 #include "nokia770_dsp_dma.h"
+#include "nokian800_dsp_io.h"
 #include "qapi/error.h"
 #include "qemu/main-loop.h"
 #include "qemu/rcu.h"
@@ -215,6 +216,7 @@ static uint64_t dsp_mmu2_read(void *opaque, hwaddr addr, unsigned size)
 
 static void dsp_mmu2_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
+    c55_lock();
     switch (addr) {
     case 0x10:
         if (val & 2) {
@@ -231,6 +233,7 @@ static void dsp_mmu2_write(void *opaque, hwaddr addr, uint64_t val, unsigned siz
     case 0x60: dsp_mmu_flush(false); break;
     case 0x64: dsp_mmu_flush(true); break;
     }
+    c55_unlock();
 }
 
 static const MemoryRegionOps dsp_mmu2_ops = {
@@ -963,6 +966,9 @@ static void dsp_command(uint16_t w, uint16_t data)
  * MPEG-4 decoder never met the audio clock and _VPDN_SyncClockTimer dropped every frame: a black video player. */
 #define C55_SLICE_INSNS 19200
 #define C55_TIMER_VEC   23
+#define N8_INTC         0xfc9000                /* the OMAP2420's level 2 interrupt controller, inside the DSP: its byte
+                                                 * address, not translated [V image: data words 7E4800h] */
+#define C55_PREBUF      1440                    /* 30 ms before the voice starts, against late slices */
 #define MCBSP1          0x8c00                  /* DRR2, DRR1, DXR2, DXR1, SPCR2, SPCR1, ... in I/O space */
 #define C55_BOOT_ADR    0x7f00                  /* DSP byte address of the direct-boot vector [inferred] */
 
@@ -1039,16 +1045,17 @@ static void c55_unlock(void)
 /* The core's memory: host pointers to the DSP's 4 KB pages, looked up again for every slice (the ARM may change the MMU
  * or remap memory in between).  Only RAM: a device access would need QEMU's lock.  The first write of a slice marks the
  * whole page dirty; translated ARM code is not looked for, the DSP writes only data [inferred]. */
-static struct { uint32_t gen; bool dirty; uint8_t *p; MemoryRegion *mr; hwaddr off; } c55_page[0x1000];
+static struct { uint32_t gen; bool dirty; uint8_t *p; MemoryRegion *mr; hwaddr off, dev; } c55_page[0x1000];
 static uint32_t c55_gen = 1;
 
 static uint8_t *c55_ram(uint32_t a)
 {
     uint32_t n = a >> 12;
     if (c55_page[n].gen != c55_gen) {
-        hwaddr pa = dsp_phys(a & ~0xfffu), off, len = 0x1000;
+        hwaddr pa = dsp_mmu.omap2 && n == N8_INTC >> 12 ? HWADDR_MAX : dsp_phys(a & ~0xfffu), off, len = 0x1000;
         c55_page[n].gen = c55_gen;
         c55_page[n].p = NULL;
+        c55_page[n].dev = pa;
         c55_page[n].dirty = false;
         if (pa != HWADDR_MAX) {
             RCU_READ_LOCK_GUARD();
@@ -1058,7 +1065,7 @@ static uint8_t *c55_ram(uint32_t a)
                 c55_page[n].p = (uint8_t *)memory_region_get_ram_ptr(mr) + off;
                 c55_page[n].mr = mr;
                 c55_page[n].off = off;
-            } else if (!dsp_probing) {
+            } else if (!dsp_probing && !dsp_mmu.omap2) {
                 qemu_log_mask(LOG_UNIMP, "n770-c55x: no RAM at DSP %06x (%" HWADDR_PRIx ")\n", a, pa);
             }
         }
@@ -1066,10 +1073,37 @@ static uint8_t *c55_ram(uint32_t a)
     return c55_page[n].p ? c55_page[n].p + (a & 0xffe) : NULL;
 }
 
+/* the OMAP2420's devices in the DSP's data space, below */
+static uint16_t n8_dev_read(uint32_t a, hwaddr page);
+static void n8_dev_write(uint32_t a, hwaddr page, uint16_t v);
+
+/* The OMAP2420 DSP's own mask ROM (64 KB [inferred: the lowest table used is at FF4AE4h]), in front of the MMU's pages
+ * while ST3_MPNMC is 0 [V the OS 2008 program clears it in main and before the MP3 decoder; spru371 ST3].  The image is
+ * rebuilt from an older program's tables, tools/c55x/dsp_rom.py (H-rx34-dsp-rom). */
+#define N8_ROM 0xff0000
+static uint8_t *n8_rom;
+
+void n770_dsp_rom(const char *path)
+{
+    gsize len;
+    GError *err = NULL;
+
+    if (!path) {
+        return;
+    }
+    if (!g_file_get_contents(path, (char **)&n8_rom, &len, &err) || len != 0x10000) {
+        error_report("dsp-rom: %s", err ? err->message : "not a 64 KB image");
+        exit(1);
+    }
+}
+
 static uint16_t c55_rd(uint32_t a)
 {
+    if (a >= N8_ROM && n8_rom && !(c55.r.st3 & ST3_MPNMC)) {
+        return lduw_le_p(n8_rom + (a - N8_ROM));
+    }
     const uint8_t *p = c55_ram(a);
-    return p ? lduw_le_p(p) : 0;
+    return p ? lduw_le_p(p) : dsp_mmu.omap2 && !dsp_probing ? n8_dev_read(a, c55_page[a >> 12].dev) : 0;
 }
 
 static void c55_wr(uint32_t a, uint16_t v)
@@ -1081,6 +1115,8 @@ static void c55_wr(uint32_t a, uint16_t v)
             c55_page[a >> 12].dirty = true;
             memory_region_set_dirty(c55_page[a >> 12].mr, c55_page[a >> 12].off, 0x1000);
         }
+    } else if (dsp_mmu.omap2) {
+        n8_dev_write(a, c55_page[a >> 12].dev, v);
     }
 }
 
@@ -1102,13 +1138,383 @@ static void c55_log_io(uint16_t a, const char *what, uint16_t v)
     }
 }
 
+/* ---- the OMAP2420's surroundings of the DSP (N800, N810), nokian800_dsp_io.h ----
+ *
+ * The program reaches the ARM's L4 devices through the DSP's MMU.  The DSP's thread cannot touch QEMU's devices, so it
+ * has registers of its own there: the mailbox and the load counter work, the others keep what is written (H-rx34-dsp). */
+#define N8_AUDIO_HZ     48000                   /* [inferred: the codec's rate in both devices] */
+#define N8_TICK_HZ      32768                   /* GPTIMER 7000h [V TLDR FFFFFEC0h, 320 counts: a 10 ms tick] */
+#define N8_HTIMER_HZ    12000000                /* GPTIMER 7800h, free running [doubt: the rate; only CLK_gethtime reads it] */
+#define N8_FIFO         4                       /* messages a mailbox holds.  With one, _sleep_dsp's message to the ARM found it
+                                                 * full and waited with the mailbox interrupt masked: no more sound */
+#define N8_L2_WAKE      14                      /* level 2 lines */
+#define N8_L2_DMA_L0    2
+#define N8_L2_DMA_L1    3
+#define N8_MIPS         (C55_SLICE_INSNS / C55_SLICE_US)
+
+static struct {
+    struct { uint32_t m[N8_FIFO]; unsigned n; } fifo[2];        /* the mailboxes: 0 ARM to DSP, 1 DSP to ARM */
+    N8Intc intc;
+    N8Timer timer[2];                           /* 7000h DSP/BIOS's tick, 7800h its free running clock */
+    N8Dma dma;
+    uint32_t mbox_en;                           /* the DSP's mailbox interrupts: bit 0 a message, bit 3 room */
+    struct { bool level, wait; uint32_t taken; } line[32];      /* per vector */
+    struct { hwaddr base; uint16_t r[0x800]; } page[16];
+    uint64_t slice_insns;                       /* c55.insns at the slice's start */
+    int64_t acc;                                /* samples due, in 1/1000000 */
+} n8;
+static bool n8_held = true;                     /* RM_RSTCTRL_DSP bit 0 */
+
+static void n8_intc_lines(void)
+{
+    unsigned out = n8_intc_eval(&n8.intc);
+
+    c55x_set_irq(&c55, N8_VEC_IRQ2, out & 1);
+    c55x_set_irq(&c55, N8_VEC_FIQ2, out & 2);
+}
+
+/* a level: the core gets it when it rises, and again when it is still there after the program's acknowledge.  Until the
+ * vector is taken it is raised again at every turn: DSP/BIOS clears IFR while it starts. */
+static void n8_line(int vec, bool level, bool ack)
+{
+    if (level && (ack || !n8.line[vec].level)) {
+        n8.line[vec].wait = true;
+        n8.line[vec].taken = c55.irq_taken[vec];
+        c55x_set_irq(&c55, vec, 1);
+        /* Asleep, the program masks all but the level 2 controller's line 14, whose handler is empty: the wake-up
+         * [V image: _sleep_dsp enables interrupt 46 around IDLE, _void_l2_interrupt].  An event, latched until it is
+         * acknowledged: as a level it interrupts without end [inferred, also what drives it] */
+        if (vec != N8_VEC_TICK) {               /* the 2006 program's 10 ms tick would tell the ARM about sleep and
+                                                 * waking 100 times a second; the later ones have no tick [inferred] */
+            n8.intc.in |= 1u << N8_L2_WAKE;
+        }
+    }
+    n8.line[vec].level = level;
+    n8.line[vec].wait &= level;
+    /* the 2006 program takes the DMA's lines at vectors 18 and 9, the later ones here [V images: _C55_enableInt of 34
+     * and 35 = lines 2 and 3 for _DAD_L2_input_isr and _DAD_L2_output_isr] */
+    n8.intc.in = deposit32(n8.intc.in, N8_L2_DMA_L0, 1, n8.line[N8_VEC_DMA_L0].level);
+    n8.intc.in = deposit32(n8.intc.in, N8_L2_DMA_L1, 1, n8.line[N8_VEC_DMA_L1].level);
+    n8_intc_lines();
+}
+
+static void n8_lines_again(void)
+{
+    static const uint8_t VEC[] = { N8_VEC_MBOX, N8_VEC_DMA_L0, N8_VEC_DMA_L1, N8_VEC_TICK };
+
+    for (int i = 0; i < ARRAY_SIZE(VEC); i++) {
+        int v = VEC[i];
+
+        if (n8.line[v].wait && c55.irq_taken[v] == n8.line[v].taken) {
+            c55x_set_irq(&c55, v, 1);
+        } else {
+            n8.line[v].wait = false;
+        }
+    }
+}
+
+static uint32_t n8_mbox_status(void)
+{
+    return (n8.fifo[0].n ? 1 : 0) | (n8.fifo[1].n < N8_FIFO ? 8 : 0);
+}
+
+static void n8_push(int box, uint32_t m)
+{
+    if (n8.fifo[box].n < N8_FIFO) {
+        n8.fifo[box].m[n8.fifo[box].n++] = m;
+    }
+}
+
+static uint32_t n8_pop(int box)
+{
+    uint32_t m = n8.fifo[box].m[0];
+
+    if (n8.fifo[box].n) {
+        memmove(n8.fifo[box].m, n8.fifo[box].m + 1, sizeof(n8.fifo[box].m) - 4);
+        n8.fifo[box].n--;
+    }
+    return m;
+}
+
+static void n8_mbox_eval(bool ack)
+{
+    n8_line(N8_VEC_MBOX, n8_mbox_status() & n8.mbox_en, ack);
+}
+
+static void n8_dma_lines(bool ack)
+{
+    n8_line(N8_VEC_DMA_L0, n8.dma.status[0] & n8.dma.enable[0], ack);
+    n8_line(N8_VEC_DMA_L1, n8.dma.status[1] & n8.dma.enable[1], ack);
+}
+
+static uint32_t n8_slice_us(void)               /* DSP time since the slice began */
+{
+    return MIN((c55.insns - n8.slice_insns) / N8_MIPS, C55_SLICE_US);
+}
+
+static uint16_t *n8_page_reg(hwaddr page, uint32_t a)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(n8.page) && n8.page[i].base && n8.page[i].base != page; i++) {
+    }
+    if (i == ARRAY_SIZE(n8.page)) {
+        return NULL;
+    }
+    if (!n8.page[i].base) {
+        n8.page[i].base = page;
+        qemu_log_mask(LOG_UNIMP, "n800-c55x: the DSP uses the device page %" HWADDR_PRIx " at %06x, pc %06x\n", page,
+                      a, c55.r.pc);
+    }
+    return &n8.page[i].r[(a & 0xfff) >> 1];
+}
+
+#define N8_MAILBOX      0x48094000
+#define N8_IS_GPT(p)    ((p) == 0x4802a000 || ((p) >= 0x48078000 && (p) < 0x48088000))
+
+static uint16_t n8_dev_read(uint32_t a, hwaddr page)
+{
+    unsigned off = a & 0xffc, odd = a >> 1 & 1;
+    uint16_t *r;
+
+    if (a >= N8_INTC && a < N8_INTC + 0x200) {
+        return n8_intc_read(&n8.intc, (a - N8_INTC) >> 1);
+    }
+    if (page == HWADDR_MAX || !(r = n8_page_reg(page, a))) {
+        return 0;
+    }
+    if (page == N8_MAILBOX) {
+        switch (off) {
+        case 0x14: return odd;                  /* reset done */
+        case 0x40:                              /* the ARM's message: the low half, read last, takes it */
+            if (!odd) {
+                return n8.fifo[0].m[0] >> 16;
+            } else {
+                uint16_t v = n8_pop(0);
+
+                qemu_bh_schedule(c55t.bh);      /* the ARM may wait for room */
+                n8_mbox_eval(false);
+                return v;
+            }
+        case 0x80: return odd && n8.fifo[0].n == N8_FIFO;
+        case 0x84:
+            if (n8.fifo[1].n == N8_FIFO) {      /* polled until the ARM has taken a message */
+                c55s.polled = true;
+                c55.yield = 1;
+            }
+            return odd && n8.fifo[1].n == N8_FIFO;
+        case 0xc0: return odd ? n8.fifo[0].n : 0;
+        case 0xc4: return odd ? n8.fifo[1].n : 0;
+        case 0x108: return odd ? n8_mbox_status() : 0;
+        case 0x10c: return n8_half(n8.mbox_en, odd);
+        }
+    }
+    if (N8_IS_GPT(page) && off == N8T_TCRR) {   /* the program's load measurement, 32768 Hz [V its reload value] */
+        uint16_t *ld = n8_page_reg(page, (a & ~0xfffu) | N8T_TLDR);
+        uint32_t tldr = (uint32_t)ld[0] << 16 | ld[1];
+        uint64_t n = (uint64_t)(c55s.dsp_us + n8_slice_us()) * 32768 / 1000000;
+        return n8_half(tldr + (uint32_t)(n % (0x100000000ull - tldr)), odd);
+    }
+    return *r;
+}
+
+/* the log: what a gateway buffer (BKSND) carries, and the DSP's time */
+static void n8_log_message(const char *way, uint16_t cmd, uint16_t data)
+{
+    char w[80] = "";
+
+    if (!qemu_loglevel_mask(LOG_UNIMP)) {
+        return;
+    }
+    if ((cmd >> 8 & 0x7f) == MB_BKSND && data < IPB_N) {
+        uint32_t b = ipb_at(data);
+        int o = snprintf(w, sizeof(w), " [%u:", c55_rd(b));
+
+        for (int i = 0; i < 8; i++) {
+            o += snprintf(w + o, sizeof(w) - o, " %04x", c55_rd(b + 12 + 2 * i));
+        }
+        snprintf(w + o, sizeof(w) - o, "]");
+    }
+    qemu_log("n800-c55x: %s %04x %04x%s at %" PRId64 " us, pc %06x\n", way, cmd, data, w, c55s.dsp_us, c55.r.pc);
+}
+
+static void n8_dev_write(uint32_t a, hwaddr page, uint16_t v)
+{
+    unsigned off = a & 0xffc, odd = a >> 1 & 1;
+    uint16_t *r;
+
+    if (a >= N8_INTC && a < N8_INTC + 0x200) {
+        if (a == N8_INTC + 0x4a) {              /* CONTROL's low half: the acknowledge */
+            for (int k = 0; k < 2; k++) {
+                if ((v >> k & 1) && n8.intc.busy[k] && n8.intc.cur[k] == N8_L2_WAKE) {
+                    n8.intc.in &= ~(1u << N8_L2_WAKE);
+                }
+            }
+        }
+        n8_intc_write(&n8.intc, (a - N8_INTC) >> 1, v);
+        n8_intc_lines();
+        return;
+    }
+    if (page == HWADDR_MAX || !(r = n8_page_reg(page, a))) {
+        return;
+    }
+    *r = v;
+    if (page == N8_MAILBOX) {
+        switch (off) {
+        case 0x44:                              /* the high half first; the low one posts it */
+            if (!odd) {
+                c55s.d2a_cmd = v;
+                break;
+            }
+            n8_push(1, (uint32_t)c55s.d2a_cmd << 16 | v);
+            c55s.msgs_to_arm++;
+            n8_log_message("DSP to ARM", c55s.d2a_cmd, v);
+            qemu_bh_schedule(c55t.bh);
+            n8_mbox_eval(false);
+            break;
+        case 0x108: n8_mbox_eval(odd); break;
+        case 0x10c:
+            n8.mbox_en = n8_set_half(n8.mbox_en, odd, v);
+            n8_mbox_eval(false);
+            break;
+        }
+    }
+}
+
+/* the DMA's view: a transfer to a device is sound to the codec, one from a device the (silent) microphone */
+static uint16_t n8_dma_rd(void *o, uint32_t a)
+{
+    const uint8_t *p = c55_ram(a & 0xffffff);
+    return p ? lduw_le_p(p) : 0;
+}
+
+static void n8_play(int16_t v);
+
+static void n8_dma_wr(void *o, uint32_t a, uint16_t v)
+{
+    a &= 0xffffff;
+    if (c55_ram(a)) {
+        c55_wr(a, v);
+        c55x_mem_written(a >> 1);
+    } else {
+        n8_play(v);
+    }
+}
+
+static const N8DmaBus n8_dma_bus = { NULL, n8_dma_rd, n8_dma_wr };
+
+static bool n8_dma_ready(int ch)
+{
+    return (n8.dma.r[ch][N8D_CCR] & N8_CCR_EN) && n8.dma.r[ch][N8D_CEN] && n8.dma.r[ch][N8D_CFN];
+}
+
+static bool n8_io(uint16_t a)
+{
+    return (a >= N8_DMA_IO && a < N8_DMA_IO + N8_DMA_WORDS) || (a & 0xf7c0) == 0x7000;
+}
+
+static uint16_t n8_ioread(uint16_t a)
+{
+    return a < 0x7000 ? n8_dma_read(&n8.dma, a - N8_DMA_IO)
+                      : n8_timer_read(&n8.timer[a >> 11 & 1], a & 0x3f, a >> 11 & 1 ? n8_slice_us() * (N8_HTIMER_HZ / 1000000) : 0);
+}
+
+static void n8_iowrite(uint16_t a, uint16_t v)
+{
+    if (a >= 0x7000) {
+        N8Timer *t = &n8.timer[a >> 11 & 1];
+
+        n8_timer_write(t, a & 0x3f, v);
+        if (a < 0x7800) {
+            if ((a & 0x3f) == N8T_TCLR / 2 + 1) {
+                qemu_log_mask(LOG_UNIMP, "n800-c55x: tick timer TCLR %x TLDR %08x TIER %x\n", t->tclr, t->tldr,
+                              t->tier);
+            }
+            n8_line(N8_VEC_TICK, t->tisr & t->tier, (a & 0x3f) == N8T_TISR / 2 + 1);
+        }
+        return;
+    }
+    int ch = n8_dma_write(&n8.dma, a - N8_DMA_IO, v);
+
+    if (ch >= 0) {
+        const uint32_t *r = n8.dma.r[ch];
+
+        if (!n8_dma_sync(&n8.dma, ch) && n8_dma_ready(ch)) {    /* no request line: memory to memory, at once */
+            while (!n8_dma_element(&n8.dma, ch, &n8_dma_bus)) {
+            }
+        } else if (!(c55s.logged[a >> 3] & (1 << (a & 7)))) {
+            c55s.logged[a >> 3] |= 1 << (a & 7);
+            qemu_log_mask(LOG_UNIMP, "n800-c55x: DMA channel %d CCR %08x CSDP %08x CEN %x CFN %x %06x -> %06x CLNK %x\n",
+                          ch, r[N8D_CCR], r[N8D_CSDP], r[N8D_CEN], r[N8D_CFN], r[N8D_CSSA], r[N8D_CDSA], r[N8D_CLNK]);
+        }
+    }
+    /* the acknowledge is complete with its second half: after the first the line may only seem to be still up */
+    n8_dma_lines((a & 1) && (a - N8_DMA_IO) / 2 >= 2 && (a - N8_DMA_IO) / 2 < 6);
+}
+
+/* the timers and the sound of one slice */
+static void n8_slice(void)
+{
+    static uint8_t active[N8_DMA_CH];
+
+    n8.slice_insns = c55.insns;
+    n8_timer_run(&n8.timer[0], N8_TICK_HZ, C55_SLICE_US);
+    n8_timer_run(&n8.timer[1], N8_HTIMER_HZ, C55_SLICE_US);
+    n8_line(N8_VEC_TICK, n8.timer[0].tisr & n8.timer[0].tier, false);
+
+    n8.acc += (int64_t)C55_SLICE_US * N8_AUDIO_HZ * 2;          /* 16-bit samples, two a frame */
+    int due = n8.acc / 1000000;
+    bool any = false, irq = false;
+
+    for (int ch = 0; ch < N8_DMA_CH; ch++) {
+        active[ch] = n8_dma_ready(ch) && n8_dma_sync(&n8.dma, ch);
+        any |= active[ch];
+    }
+    if (!any) {
+        n8.acc = 0;
+        return;
+    }
+    n8.acc -= due * 1000000ll;
+    for (int ch = 0; ch < N8_DMA_CH; ch++) {
+        int c = ch, n = active[ch] ? due : 0;
+
+        while (n > 0) {
+            int words = MAX(1 << (n8.dma.r[c][N8D_CSDP] & 3), 2) / 2;
+
+            if (n8_dma_element(&n8.dma, c, &n8_dma_bus)) {
+                irq = true;
+                c = (n8.dma.r[c][N8D_CLNK] & 0x8000) ? n8.dma.r[c][N8D_CLNK] & 0x1f : N8_DMA_CH;
+                if (c >= N8_DMA_CH || !n8_dma_ready(c)) {
+                    break;
+                }
+            }
+            n -= words;
+        }
+    }
+    if (irq) {
+        n8_dma_lines(false);
+    }
+    if (c55s.ring_n >= C55_PREBUF && !qatomic_read(&c55s.playing)) {
+        qemu_bh_schedule(c55t.bh);
+    }
+}
+
+static uint32_t dsp_mbox2_level(void);
+
 static void c55_arm_irq(void)
 {
-    qemu_set_irq(mb.irq, c55s.d2a_full);
+    qemu_set_irq(mb.irq, dsp_mmu.omap2 ? dsp_mbox2_level() : c55s.d2a_full);
 }
 
 static uint16_t c55_ioread(void *o, uint16_t a)
 {
+    if (dsp_mmu.omap2) {
+        if (n8_io(a)) {
+            return n8_ioread(a);
+        }
+        c55_log_io(a, "read", c55s.io[a]);
+        return a == 0x1404 && (c55.r.st3 & ST3_CAEN) ? 4 : c55s.io[a];
+    }
     if (a >= C55_DMA_BASE && a < C55_DMA_BASE + 0x20 * C55_DMA_CH) {
         return c55_dma_read(&c55s.dma, a);
     }
@@ -1142,6 +1548,15 @@ static const C55DmaBus c55_dma_bus;
 
 static void c55_iowrite(void *o, uint16_t a, uint16_t v)
 {
+    if (dsp_mmu.omap2) {
+        if (n8_io(a)) {
+            n8_iowrite(a, v);
+        } else {
+            c55_log_io(a, "write", v);
+            c55s.io[a] = v;
+        }
+        return;
+    }
     if (a >= C55_DMA_BASE && a < C55_DMA_BASE + 0x20 * C55_DMA_CH) {
         c55_dma_write(&c55s.dma, a, v);
         unsigned irq = c55_dma_start(&c55s.dma, a, &c55_dma_bus);
@@ -1279,7 +1694,8 @@ static void c55_snapshot(const char *name, bool state)
     }
     dsp_probing = true;
     for (uint32_t b = 0; b < 0x1000000; b += 2) {
-        uint16_t w = dsp_rd(b);
+        const uint8_t *p = c55_ram(b);          /* RAM only: a device read would wait for QEMU's lock */
+        uint16_t w = p ? lduw_le_p(p) : 0;
         putc(w >> 8, f);
         putc(w & 0xff, f);
     }
@@ -1302,7 +1718,12 @@ static void c55_snapshot(const char *name, bool state)
 static void c55_boot(void)
 {
     c55x_init(&c55, &c55_bus);
+    /* the OMAP2420's DSP starts with its ROM hidden: the reset vector is the ARM's [inferred: the program clears MPNMC] */
+    uint8_t *rom = n8_rom;
+    n8_rom = NULL;
     c55x_reset_vec(&c55, 0xffff00);
+    n8_rom = rom;
+    c55.r.st3 |= dsp_mmu.omap2 ? ST3_MPNMC : 0;
     const char *tr = getenv("N770_C55X_TRACE");
     c55.trace = tr != NULL;
     c55_ring_mode = tr && !strcmp(tr, "ring");
@@ -1336,6 +1757,9 @@ static void c55_boot(void)
     c55s.a2d_full = c55s.d2a_full = false;
     c55s.msgs_to_arm = 0;
     memset(&c55s.dma, 0, sizeof(c55s.dma));
+    memset(&n8, 0, sizeof(n8));
+    n8.intc.mir = 0xffffffff;
+    c55x_code_changed();
     c55s.io[MCBSP1 + 4] = c55s.io[MCBSP1 + 5] = 0;
     c55s.dsp_us = 0;
     c55s.last_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
@@ -1353,7 +1777,6 @@ static void c55_boot(void)
 /* ---- McBSP1 and the DMA channels that feed it: 48 kHz stereo to the codec ---- */
 
 #define C55_RING        ARRAY_SIZE(c55s.ring)
-#define C55_PREBUF      1440                    /* 30 ms before the voice starts, against late slices */
 
 static uint16_t c55_dma_rd(void *o, int port, uint32_t a)
 {
@@ -1398,7 +1821,8 @@ static void c55_audio(bool on)
         return;
     }
     if (on && !c55s.voice) {
-        struct audsettings as = { .freq = c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]), .nchannels = 2,
+        struct audsettings as = { .freq = dsp_mmu.omap2 ? N8_AUDIO_HZ :
+                                          c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]), .nchannels = 2,
                                   .fmt = AUDIO_FORMAT_S16, .big_endian = HOST_BIG_ENDIAN };
         c55s.voice = audio_be_open_out(dsp_audio, NULL, "nokia770.mcbsp1", NULL, c55_voice_cb, &as);
     }
@@ -1406,6 +1830,27 @@ static void c55_audio(bool on)
     if (c55s.voice) {
         audio_be_set_active_out(dsp_audio, c55s.voice, on);
     }
+}
+
+static void n8_play(int16_t v)                  /* the codec's samples, left and right in turn */
+{
+    static int16_t left;
+
+    if (!(c55s.tx_frames & 1)) {                /* counts samples here */
+        left = v;
+    } else if (c55s.ring_n < C55_RING) {
+        unsigned p = (c55s.ring_rd + c55s.ring_n++) % C55_RING;
+        c55s.ring[p][0] = left;
+        c55s.ring[p][1] = v;
+        if (c55_pcm && (left || v || c55s.tx_nonzero)) {
+            fwrite(c55s.ring[p], 2, 2, c55_pcm);
+            fflush(c55_pcm);
+        }
+    } else {
+        c55s.ring_drops++;
+    }
+    c55s.tx_frames++;
+    c55s.tx_nonzero += v != 0;
 }
 
 /* the frames of one slice of DSP time */
@@ -1475,7 +1920,9 @@ static int c55_part(int n)
 {
     /* The mailbox line is a level: DSP/BIOS clears IFR while it starts, with the ARM's first message already
      * waiting, and still gets the interrupt [inferred: the ARM sends DSPCFG right after releasing the DSP] */
-    if (c55s.mbox_line) {
+    if (dsp_mmu.omap2) {
+        n8_lines_again();
+    } else if (c55s.mbox_line) {
         if (c55.irq_taken[c55_mbox_vec] != c55s.mbox_taken) {
             c55s.mbox_line = false;
         } else {
@@ -1511,11 +1958,15 @@ static void c55_slice(void)
     uint64_t end = c55s.insns + C55_SLICE_INSNS;
 
     c55_gen++;
-    if ((c55s.io[0x2800] & 1) && c55s.dsp_us >= c55s.next_timer_us) {
+    if (dsp_mmu.omap2) {
+        n8_slice();
+    } else if ((c55s.io[0x2800] & 1) && c55s.dsp_us >= c55s.next_timer_us) {
         c55x_set_irq(&c55, C55_TIMER_VEC, 1);
         c55s.next_timer_us += C55_TIMER_PERIOD_US;
     }
-    c55_mcbsp_slice();
+    if (!dsp_mmu.omap2) {
+        c55_mcbsp_slice();
+    }
     /* The ARM's loader writes code behind the core's back, and every message has the decoded code checked against memory
      * again.  Once in a while for the rest: at each slice it cost as much as the instructions. */
     if (!(c55s.slices % 100)) {
@@ -1537,9 +1988,34 @@ static void c55_slice(void)
     c55s.slices++;
 }
 
+static void n8_report(void)
+{
+    char d[200] = "";
+    int o = 0;
+
+    for (int ch = 0; ch < 4; ch++) {
+        o += snprintf(d + o, sizeof(d) - o, " %d:%08x/%x/%x", ch, n8.dma.r[ch][N8D_CCR], n8.dma.r[ch][N8D_CSR],
+                      n8.dma.w[ch].fr);
+    }
+    qemu_log("n800-c55x: %" PRIu64 " instructions, pc %06x%s, IER %04x %04x IFR %04x %04x ST1 %04x, taken: mailbox %u "
+             "DMA %u %u tick %u wake %u; DMA L0 %x/%x L1 %x/%x, CCR/CSR/frame%s; L2 in %x mask %x busy %d%d; samples %"
+             PRIu64 ", not zero %" PRIu64 ", dropped %" PRIu64 ", ring %u; DSP %" PRId64 " us, busy %" PRId64 " us\n",
+             c55s.insns, c55.r.pc, c55.idle ? " (idle)" : "", c55.r.ier0, c55.r.ier1, c55.r.ifr0, c55.r.ifr1, c55.r.st1,
+             c55.irq_taken[N8_VEC_MBOX], c55.irq_taken[N8_VEC_DMA_L0], c55.irq_taken[N8_VEC_DMA_L1],
+             c55.irq_taken[N8_VEC_TICK], c55.irq_taken[N8_VEC_FIQ2] + c55.irq_taken[N8_VEC_IRQ2],
+             n8.dma.status[0], n8.dma.enable[0], n8.dma.status[1], n8.dma.enable[1], d, n8.intc.in, n8.intc.mir,
+             n8.intc.busy[0], n8.intc.busy[1], c55s.tx_frames, c55s.tx_nonzero, c55s.ring_drops, c55s.ring_n,
+             c55s.dsp_us, c55s.busy_us);
+}
+
 static void c55_report(int64_t now)
 {
-    if (now >= c55s.next_report) {
+    if (dsp_mmu.omap2 && now >= c55s.next_report) {
+        c55s.next_report = now + 2000000;
+        if (qemu_loglevel_mask(LOG_UNIMP)) {
+            n8_report();
+        }
+    } else if (now >= c55s.next_report) {
         c55s.next_report = now + 2000000;
         qemu_log_mask(LOG_UNIMP, "n770-c55x: %" PRIu64 " instructions, pc %06x%s, %" PRIu64 " messages to the ARM, "
                       "%" PRIu64 " from it (line %d); vectors taken: timer %u, mailbox %u; IER %04x %04x IFR %04x "
@@ -1712,6 +2188,29 @@ static void c55_mbox_write(hwaddr addr, uint64_t val)
     c55_unlock();
 }
 
+/* RM_RSTCTRL_DSP, under QEMU's lock: bit 0 holds the DSP's core.  The kernel has loaded the program and written the
+ * vector at FFFF00h when it releases it [V run]. */
+void n770_dsp_rstctrl(uint32_t val)
+{
+    bool held = val & 1;
+
+    if (!c55_mode) {
+        return;
+    }
+    c55_lock();
+    qemu_log_mask(LOG_UNIMP, "n800-c55x: RM_RSTCTRL_DSP %x\n", val);
+    if (held) {
+        c55s.running = false;
+        n8.fifo[0].n = n8.fifo[1].n = 0;
+        c55_arm_irq();
+    } else if (n8_held) {
+        c55_gen++;
+        c55_boot();
+    }
+    n8_held = held;
+    c55_unlock();
+}
+
 static void c55_init(void)
 {
     qemu_mutex_init(&c55t.lock);
@@ -1719,9 +2218,11 @@ static void c55_init(void)
     c55t.exit.notify = c55_exit;
     qemu_add_exit_notifier(&c55t.exit);
     qemu_thread_create(&c55t.thread, "n770-c55x", c55_thread, NULL, QEMU_THREAD_JOINABLE);
-    c55s.tick = timer_new_us(QEMU_CLOCK_VIRTUAL, c55_tick, NULL);
-    timer_mod(c55s.tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
-    warn_report("nokia770: dsp=c55x: the DSP program runs on the draft C55x core (no gateway stand-in)");
+    if (!dsp_mmu.omap2) {                       /* the N800's reset line has its own call, n770_dsp_rstctrl */
+        c55s.tick = timer_new_us(QEMU_CLOCK_VIRTUAL, c55_tick, NULL);
+        timer_mod(c55s.tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+    }
+    warn_report("dsp=c55x: the DSP program runs on the draft C55x core (no gateway stand-in)");
 }
 
 /* 0xFFFCF000: ARM2DSP1 data, command; DSP2ARM1 the same; DSP2ARM2 the same; then the three "full" flags */
@@ -1779,10 +2280,55 @@ static struct {
     uint32_t enable, status;
 } mb2;
 
+static uint32_t dsp_mbox2_level(void)           /* dsp=c55x: "has a message"; dsp_mbox2_irq adds the room bit */
+{
+    return n8.fifo[1].n != 0;
+}
+
+static uint32_t dsp_mbox2_room(void)
+{
+    return c55_mode && n8.fifo[0].n == N8_FIFO ? 0 : 2;
+}
+
+static uint32_t n8_arm_take(void)
+{
+    c55_lock();
+    uint32_t v = n8_pop(1);
+    n8_mbox_eval(false);
+    c55_arm_irq();
+    c55_unlock();
+    return v;
+}
+
+static void n8_arm_send(uint32_t v)
+{
+    c55_lock();
+    c55_gen++;
+    c55x_code_changed();                        /* a module was loaded: the ARM tells the DSP with a message */
+    n8_push(0, v);
+    c55s.irqs_to_dsp++;
+    n8_log_message(c55s.running ? "ARM to DSP" : "ARM to DSP (not running)", v >> 16, v);
+    n8_mbox_eval(false);
+    c55_arm_irq();
+    c55_unlock();
+}
+
+static uint32_t n8_arm_full(void)
+{
+    c55_lock();
+    if (n8.fifo[0].n == N8_FIFO && c55s.running && !c55s.halted) {      /* as c55_mbox_rd's 0x18 */
+        c55_gen++;
+        c55_part(2000);
+    }
+    uint32_t full = n8.fifo[0].n == N8_FIFO;
+    c55_unlock();
+    return full;
+}
+
 static void dsp_mbox2_irq(void *opaque, int n, int level)
 {
     mb2.status = deposit32(mb2.status, 2, 1, level);
-    qemu_set_irq(opaque, !!((mb2.status | 2) & mb2.enable));
+    qemu_set_irq(opaque, !!((mb2.status | dsp_mbox2_room()) & mb2.enable));
 }
 
 static uint64_t dsp_mbox2_read(void *opaque, hwaddr addr, unsigned size)
@@ -1791,12 +2337,17 @@ static uint64_t dsp_mbox2_read(void *opaque, hwaddr addr, unsigned size)
     case 0x00: return 0x10;                     /* revision [inferred] */
     case 0x14: return 1;                        /* reset done */
     case 0x44: {
+        if (c55_mode) {
+            return n8_arm_take();
+        }
         uint32_t v = mb.d2a_data;
 
         return v | (uint32_t)dsp_mbox_read(NULL, 0x0c, 2) << 16;
     }
-    case 0xc4: return mb.full;
-    case 0x100: return mb2.status | 2;          /* the ARM's commands are taken at once: always room */
+    case 0x80: return c55_mode ? n8_arm_full() : 0;
+    case 0xc0: return c55_mode ? n8.fifo[0].n : 0;
+    case 0xc4: return c55_mode ? n8.fifo[1].n : mb.full;
+    case 0x100: return mb2.status | dsp_mbox2_room();   /* the stand-in takes a command at once: always room */
     case 0x104: return mb2.enable;
     default: return 0;
     }
@@ -1806,13 +2357,17 @@ static void dsp_mbox2_write(void *opaque, hwaddr addr, uint64_t val, unsigned si
 {
     switch (addr) {
     case 0x40:
-        dsp_command(val >> 16, val);
+        if (c55_mode) {
+            n8_arm_send(val);
+        } else {
+            dsp_command(val >> 16, val);
+        }
         break;
     case 0x100:                                 /* the new-message bit stays while there is one */
         break;
     case 0x104:
         mb2.enable = val;
-        dsp_mbox2_irq(opaque, 0, mb.full);
+        dsp_mbox2_irq(opaque, 0, c55_mode ? dsp_mbox2_level() : mb.full);
         break;
     }
 }
@@ -1835,6 +2390,11 @@ void n770_dsp_reset(void)
     c55_lock();
     memset(dsp_mmu.tlb, 0, sizeof(dsp_mmu.tlb));
     dsp_mmu.lock = dsp_mmu.cntl = 0;
+    if (dsp_mmu.omap2) {
+        c55s.running = false;
+        n8.fifo[0].n = n8.fifo[1].n = 0;
+        n8_held = true;
+    }
     c55_unlock();
     mb2.enable = mb2.status = 0;
 }
@@ -1860,6 +2420,9 @@ void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool o
         memory_region_add_subregion_overlap(sys, 0x48094000, &mbox, 20);
         memory_region_init_io(&mmu, NULL, &dsp_mmu2_ops, NULL, "nokian800.dspmmu", 0x100);
         memory_region_add_subregion_overlap(sys, 0x5a000000, &mmu, 20);
+        if (c55_mode) {
+            c55_init();
+        }
         return;
     }
     if (c55_mode) {

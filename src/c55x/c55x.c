@@ -2787,8 +2787,7 @@ static void merge_regs(C55xRegs *out, const C55xRegs *base, const C55xRegs *a, c
  * addresses are still generated from the old pointers (same phase).  [verified on the 770's DSP/BIOS: 10126Eh
  * "MOV XAR3,dbl(*(AR5+6)) || AADD #4,AR3" makes a queue head point to itself, 100774h frees up to the moved AR5,
  * 112C2Ah "AMAR *AR0,XAR3 || ADD #3,AR3" adds to the address just loaded; 1038DAh "MOV T3,*AR1 || AADD #2,AR1"
- * stores at the old AR1].  [doubt] a partner that reads a pointer the other one post-modifies in *ARn+ would see the
- * new value by the same reasoning; it still sees the old one here. */
+ * stores at the old AR1].  The same for a pointer that the first half post-modifies: reads_moved, below. */
 static int is_addr_phase(int id)
 {
     switch (id) {
@@ -2924,6 +2923,16 @@ static __attribute__((noinline)) void exec_addr_pair(C55x *s, const Unit *u, uin
     s->ea_base = NULL;
 }
 
+/* Second halves that find the pointer their partner has post-modified: its new value, for the address phase is over when
+ * they read it [verified on the N800's program: 12CA54h "MOV *AR3+ << #16,AC0 || MOV XAR3,dbl(*AR5)" steps through the
+ * sound mixer's list, two words an entry; 20CCDEh (AMR) "MASM .. *(AR3+AR0) .. || MOV AR3,AR0" with a step of 5 is
+ * followed by a write at offset -5].  These two instructions are all that the programs of the 770, N800 and N810 have
+ * there; a FIRST half that reads such a pointer occurs in none and sees the old value [doubt]. */
+static int reads_moved(int id)
+{
+    return id == OP_MOV_XA_LMEM || id == OP_MOV_RR;
+}
+
 /* any other pair: both halves start from the same registers and memory */
 static __attribute__((noinline)) void exec_pair(C55x *s, const Unit *u, uint32_t pc, uint32_t next)
 {
@@ -2932,6 +2941,7 @@ static __attribute__((noinline)) void exec_pair(C55x *s, const Unit *u, uint32_t
     s->in_pair = 1;
     s->npend = 0;
     use_qualifiers(s, u->q1);
+    s->ea_mod = 0;
     exec(s, &u->i1, pc, next);
     r1 = R;
     uint32_t npc1 = s->npc;
@@ -2940,7 +2950,16 @@ static __attribute__((noinline)) void exec_pair(C55x *s, const Unit *u, uint32_t
     s->npc = next;
     s->branched = 0;
     use_qualifiers(s, u->q2);
+    if (s->ea_mod && reads_moved(u->i2.id)) {
+        for (int n = 0; n < 8; n++) {
+            if (s->ea_mod & (1u << n)) {
+                R.ar[n] = r1.ar[n];
+            }
+        }
+        s->ea_base = &base;
+    }
     exec(s, &u->i2, u->p2, next);
+    s->ea_base = NULL;
     if (br1 && !s->branched) {
         s->npc = npc1;
         s->branched = br1;
