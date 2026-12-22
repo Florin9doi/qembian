@@ -1,15 +1,16 @@
 # Host tests of the C55x core and the image scanner: make -C tests/c55x [check]
 CC ?= gcc
 CFLAGS ?= -std=c11 -Wall -Wextra -O2
-CORE = ../../src/c55x/c55x.c ../../src/c55x/c55x_ops.c ../../src/c55x/c55x_fused.c
+CORE = ../../src/c55x/c55x.c ../../src/c55x/c55x_ops.c ../../src/c55x/c55x_fused.c ../../src/c55x/c55x_hwe.c
+HDR = $(wildcard ../../src/c55x/*.h ../../src/qemu-ngage/hw/arm/nokia770_dsp_*.h)
 OUT ?= .
 
 all: $(OUT)/test_c55x $(OUT)/c55x_scan
 
-$(OUT)/test_c55x: test_c55x.c $(CORE) ../../src/c55x/c55x.h ../../src/c55x/c55x_ops.h ../../src/c55x/c55x_fused_tab.h
+$(OUT)/test_c55x: test_c55x.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -I../../src/c55x -o $@ test_c55x.c $(CORE)
 
-$(OUT)/c55x_scan: ../../tools/c55x/c55x_scan.c $(CORE)
+$(OUT)/c55x_scan: ../../tools/c55x/c55x_scan.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -o $@ ../../tools/c55x/c55x_scan.c $(CORE)
 
 check: $(OUT)/test_c55x
@@ -25,16 +26,16 @@ oracle: $(OUT)/c55x_oracle $(OUT)/c55x_rowid
 	else "$(C55X_CGT)/dis55" "$(C55X_IMAGE)" > "$(ORACLE_DIS)" && $(OUT)/c55x_oracle "$(ORACLE_DIS)" && \
 	C55X_CGT="$(C55X_CGT)" python3 ../../tools/c55x/fused_check.py "$(ORACLE_DIS)" $(OUT)/c55x_oracle | tail -1; fi
 
-$(OUT)/c55x_oracle: ../../tools/c55x/c55x_oracle.c $(CORE)
+$(OUT)/c55x_oracle: ../../tools/c55x/c55x_oracle.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_oracle.c $(CORE)
 
-$(OUT)/c55x_run: ../../tools/c55x/c55x_run.c $(CORE) ../../src/c55x/c55x.h
+$(OUT)/c55x_run: ../../tools/c55x/c55x_run.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_run.c $(CORE)
 
-$(OUT)/c55x_rowid: ../../tools/c55x/c55x_rowid.c $(CORE)
+$(OUT)/c55x_rowid: ../../tools/c55x/c55x_rowid.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_rowid.c $(CORE)
 
-$(OUT)/c55x_vec: ../../tools/c55x/c55x_vec.c $(CORE) ../../src/c55x/c55x.h
+$(OUT)/c55x_vec: ../../tools/c55x/c55x_vec.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_vec.c $(CORE)
 
 # the worked examples of TI's SPRU374G on the core (needs the CGT and the manual's text, neither in the repo):

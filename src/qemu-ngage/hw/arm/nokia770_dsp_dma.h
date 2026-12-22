@@ -41,8 +41,9 @@ typedef struct {
     void (*wr)(void *opaque, int port, uint32_t byte_addr, uint16_t v);
 } C55DmaBus;
 
-/* the CPU vector of each channel's interrupt [V channel 1: _dma_output's set-up enables IER0 bit 9; the others
- * inferred from TI's OMAP5910 DSP interrupt table] */
+/* the CPU vector of each channel's interrupt [V channel 1: _dma_output's set-up enables IER0 bit 9; channels 2-5: the
+ * running program's vectors 20, 21, 14, 15 lead to the handlers that read CSR of channels 2, 3, 4, 5; channel 0 is the
+ * one left, IER1 bit 2] */
 static inline int c55_dma_vector(int ch)
 {
     static const uint8_t v[C55_DMA_CH] = { 18, 9, 20, 21, 14, 15 };
@@ -98,6 +99,15 @@ static inline uint32_t c55_dma_next(uint32_t a, int mode, int size, int16_t ei, 
     }
 }
 
+/* an 8-bit element: the byte at an even address is the word's high one [V 770 program: the video scaler loads a line
+ * of pixels to odd addresses, two apart, and reads words 00xx] */
+static inline void c55_dma_byte(const C55DmaBus *bus, int from, uint32_t src, int to, uint32_t dst)
+{
+    uint16_t v = bus->rd(bus->opaque, from, src & ~1u), old = bus->rd(bus->opaque, to, dst & ~1u);
+    v = src & 1 ? v & 0xff : v >> 8;
+    bus->wr(bus->opaque, to, dst & ~1u, (uint16_t)(dst & 1 ? (old & 0xff00) | v : (old & 0xff) | v << 8));
+}
+
 /* one synchronisation event; returns the channels (bit n) whose interrupt it raises */
 static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
 {
@@ -108,15 +118,18 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
             continue;
         }
         uint16_t st = 0;
-        int size = 1 << (r[DMA_CSDP] & 3);      /* 1, 2 or 4 bytes; 8-bit elements are not modelled [doubt] */
-        size = size < 2 ? 2 : size > 4 ? 4 : size;
+        int size = 1 << (r[DMA_CSDP] & 3);      /* 1, 2 or 4 bytes */
+        size = size > 4 ? 4 : size;
+        int from = r[DMA_CSDP] >> 2 & 15, to = r[DMA_CSDP] >> 9 & 15;
         if (!d->w[ch].el && d->w[ch].fr == r[DMA_CFN] - 1u) {
             st |= C55_DMA_LAST;
         }
         do {
-            for (int k = 0; k < size; k += 2) {
-                bus->wr(bus->opaque, r[DMA_CSDP] >> 9 & 15, d->w[ch].dst + k,
-                        bus->rd(bus->opaque, r[DMA_CSDP] >> 2 & 15, d->w[ch].src + k));
+            if (size == 1) {
+                c55_dma_byte(bus, from, d->w[ch].src, to, d->w[ch].dst);
+            }
+            for (int k = 0; k + 1 < size; k += 2) {
+                bus->wr(bus->opaque, to, d->w[ch].dst + k, bus->rd(bus->opaque, from, d->w[ch].src + k));
             }
             int eof = ++d->w[ch].el >= r[DMA_CEN];
             d->w[ch].src = c55_dma_next(d->w[ch].src, r[DMA_CCR] >> 12 & 3, size, r[DMA_CSEI], r[DMA_CSFI], eof);
@@ -142,6 +155,29 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
         st &= r[DMA_CICR];
         r[DMA_CSR] |= st;
         irq |= st ? 1u << ch : 0;
+    }
+    return irq;
+}
+
+#define C55_EVT_NONE    0                       /* CCR: no event, the transfer starts with the enable bit */
+
+/* after a write to a CCR: a channel without an event copies its block at once [V 770 program: ACPY2_start writes CCR
+ * last, D0C0h, and _ACPY2_wait polls until the block interrupt has come; the MPEG-4 decoder moves its macroblocks so].
+ * The device needs a few us for it, here no time passes [inferred: nothing in the program looks at a running copy].
+ * One block also with REPEAT, which would never end.  Returns the channels whose interrupt it raises. */
+static inline unsigned c55_dma_start(C55Dma *d, uint16_t a, const C55DmaBus *bus)
+{
+    int ch = (a - C55_DMA_BASE) >> 5;
+    unsigned irq = 0;
+    if ((a & 0x1f) != DMA_CCR || (d->r[ch][DMA_CCR] & 0x1f) != C55_EVT_NONE || !d->r[ch][DMA_CEN] ||
+        !d->r[ch][DMA_CFN]) {
+        return 0;
+    }
+    while (d->w[ch].on == 1) {
+        irq |= c55_dma_event(d, C55_EVT_NONE, bus);
+        if (!d->w[ch].el && !d->w[ch].fr) {
+            break;                              /* a new block: auto-initialised */
+        }
     }
     return irq;
 }

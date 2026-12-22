@@ -3,8 +3,9 @@
 A functional (not cycle-exact) interpreter for the C55x DSP core of the OMAP1510/1610/1710/2420. It's written
 in plain C with no QEMU dependency, so a board can run the phone's own DSP program instead of a stand-in that
 answers on the DSP's behalf. **Status:** with `-M nokia770,...,dsp=c55x` the Nokia 770's own DSP program boots, enables
-its four gateway tasks and plays the start-up tune correctly, but about 3.7 times slower than real time, so live sound
-stutters. The gateway stand-in stays the default.
+its four gateway tasks, plays the start-up tune correctly and decodes video: the Video player shows OS 2005's
+`IceAge2_trailer` (MPEG-4 and MP3). It is not in real time: the video runs at about
+0.17 of its speed on an i9-9820X, so its sound stutters. The gateway stand-in stays the default.
 
 | File | What |
 |---|---|
@@ -13,6 +14,7 @@ stutters. The gateway stand-in stays the default.
 | `c55x.c` | Decoder (table compiled into mask/value per first byte) and interpreter |
 | `../../tests/c55x/` | Host tests (`make -C tests/c55x check`) |
 | `c55x_fused.c`, `c55x_fused_tab.h` | The fused parallel pairs 88h-8Fh, rebuilt into their two instructions |
+| `c55x_hwe.c/.h` | The video extensions behind COPR: 8x8 IDCT, half-pel interpolation |
 | `c55x_boot.h` | When the board may start the DSP |
 | `../qemu-ngage/hw/arm/nokia770_dsp.c` | The 770's board side: mailbox, timer, McBSP1 to QEMU audio, debug options |
 | `../qemu-ngage/hw/arm/nokia770_dsp_dma.h` | The DSP's DMA controller and McBSP frame rate, pure and unit-tested |
@@ -70,7 +72,8 @@ Markers in the code: `[V spru374/spru371 ...]` read in TI's text; `[X debauer]` 
 
 | Check | Result |
 |---|---|
-| `make -C tests/c55x check` | 294 checks, 0 failed |
+| `make -C tests/c55x check` | 308,829 checks, 0 failed (most of them the IDCT against a reference) |
+| A decoded picture of the trailer against ffmpeg | frame 22, luma: differs by 3 at most, 0.15 on average (decoders may round the IDCT differently) |
 | `make -C tests/c55x examples SPRU374_TXT=FILE` (the manual's text, not in the repo) | 105 worked examples, 96 agree; the other 9 are listed as errors of the manual; 24 not assembled |
 | `make -C tests/c55x oracle` (TI's dis55/masm55, not in the repo) | 35,397 instruction lengths and 280 fused pairs of the 770's image, 0 differ |
 | Start-up tune on the board | coherence with the source file 0.99 and more in every quarter second up to the fade-out |
@@ -107,13 +110,19 @@ of the gateway stand-in. Without the property, nothing changes. The glue is in `
   - Mailbox: F800h A2D data, F802h A2D command, F804h/F806h D2A data/command, F80Ch-F810h full flags. Its interrupt is
     vector 5, a level that stays up until the DSP enters it: DSP/BIOS clears IFR while it starts, with DSPCFG waiting.
   - Timer 2800h-2804h: vector 23 every 1 ms while 2800h bit 0 is set [inferred].
-  - DMA 0C00h: six channels of 32 registers. Taking a register set clears ENDPROG; with auto-initialisation and no
+  - DMA 0C00h: six channels of 32 registers. A channel without an event (ACPY2) copies its block at once when it is
+    enabled. Elements of 8, 16 and 32 bits; vectors 9 and 20, 21, 14, 15 for channels 1 and 2-5 [verified: the running
+    vector table], 18 for channel 0. Taking a register set clears ENDPROG; with auto-initialisation and no
     REPEAT the channel then waits until the program sets it again [V: `_DAD_FrameCompleted` does so for every block].
   - McBSP1 8C00h: the frame rate from SRGR1/2, a DMA event for each frame, the frames to QEMU's audio.
   - 1404h bit 2: the I-cache is on, follows ST3 CAEN.
-- **Running.** A slice is 100 us of the DSP's own time (5,000 instructions). Late slices are made up for, 20 at most.
-  A tick holds QEMU's lock, so the ARM gets at least as long as the tick took. The ARM's driver gives up on a full
-  mailbox after about 1 ms: when it polls the flag, a slice runs at once.
+- **Running.** The core has a thread and a lock of its own. A slice is 100 us of the DSP's own time: 19,200 instructions,
+  192 MHz as the phone sets it (ARM_CKCTL 050Dh). With 50 MIPS the decoder never met the audio clock and
+  `_VPDN_SyncClockTimer` dropped every frame. Late slices are made up for, 20 at most; after that DSP time runs slower
+  than real time. The ARM side takes the lock for the mailbox and the MMU and gets it in the middle of a slice. The
+  thread never asks for QEMU's lock: the ARM's interrupt and the start of the sound go through a bottom half.
+- **Loaded code.** The core trusts its decoded units until a message from the ARM, a write of the DSP or its DMA into
+  them, or 100 slices.
 - A trap stops only the DSP. One is logged at each start (garbage vector ACC03Fh, before the loader has run) and is harmless.
 
 ### Debugging
@@ -121,10 +130,14 @@ of the gateway stand-in. Without the property, nothing changes. The glue is in `
 Board options (environment): `N770_C55X_TRACE=1|ring`, `N770_C55X_STOP`, `N770_C55X_PROBE`, `N770_C55X_WATCH`,
 `N770_C55X_DUMP` (described where `nokia770_dsp.c` reads them), and
 - `N770_C55X_SNAP=FILE`: the DSP's 16 MB at the kernel's start;
-- `N770_C55X_SNAPMSG=N:FILE`: memory, registers, I/O and DMA just before the ARM's Nth message;
+- `N770_C55X_SNAPMSG=N:FILE`: memory, registers, I/O and DMA just before the ARM's Nth message; `cHH[/K]:FILE` before its Kth
+  command HH (`c62` = the first TADD, `c3005` with the task number); with `+` before the colon, again before each later
+  message until the DSP stops;
+- `N770_C55X_SNAPTRAP=FILE`: the same when a trap stops the DSP;
 - `N770_C55X_PCM=FILE`: the frames sent to the codec, raw 16-bit stereo at 48 kHz.
 
-`c55x_run` replays a snapshot in seconds instead of a 70 s boot (options in its source). To send sound through the DSP
+`c55x_run` replays a snapshot in seconds instead of a 70 s boot (options in its source; `-D` logs each DMA start). `make
+check` does not build it: name it (`make OUT=DIR DIR/c55x_run`). To send sound through the DSP
 without the ARM: `-a -f`, and for each block `-l` with 0x800 words at word 218000h, `-l` with the shared buffer's header
 `2, FFFFh, 1, 1, 1, 1, 3, 800h`, and `-m` with the buffer's number. A tone that isn't a multiple of 200 Hz shows faults
 at the borders of the DSP's 240-sample blocks; a multiple hides them. Snapshots hold firmware: keep them out of the repo.
@@ -140,6 +153,14 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 | Noise instead of sound | the 98h suffix of a dual MAC selects LO/HI(Cmem); ARMS applied to dual pointers of fused pairs |
 | Music in wrong pieces | the third byte of a fused pair (9Ah) taken for the port-write qualifier: a load read an I/O port |
 | 200 Hz modulation of everything | the DMA model kept ENDPROG set and played the half-buffer that the DSP was refilling |
+| Video: trap at 11E69Fh, the 770 resets | fused pairs, COPR and MOV Smem,MDP05/MDP67 not decoded |
+| Video: the decoder's TADD fails | MOV TAx,HI(ACx) left the low half of ACx |
+| Video: jump to 080000h, a task's TCB overwritten | AADD/ASUB on a circular ARn did not wrap (the MP3 synthesis filter) |
+| Video: `_ACPY2_wait` never ends | DMA channels without an event never ran |
+| Video: black, sound runs | 50 MIPS: every frame came too late |
+| Video: jump at the first picture | 8-bit DMA elements copied as 16-bit: the scaler's object overrun |
+| Video: dots every 16 lines | COPR 2Bh (the IDCT's input overlaps its output) ignored |
+| Video: green stripe at the right edge | `*AR2+` and `*AR2(T0)` in one instruction: the second address came after the first one's step |
 
 ### 88h–8Fh: fused parallel pairs [verified: dis55/masm55 4.4.1]
 
@@ -154,7 +175,7 @@ How the table was derived:
   bit of the two ordinary encodings to a fused bit, a constant or a lookup over up to 4 fused bits.
 - Pairs that masm55 refuses (`Illegal Parallel Pair`, and `AMOV XARx,XARy` syntax) come from dis55 on bit-flip
   variants of the image's own instructions.
-- The output is `c55x_fused_tab.h`: 64 forms, 137 lookups.
+- The output is `c55x_fused_tab.h`: 112 forms, 139 lookups (48 more from the MPEG-4 and MP3 modules).
 - `c55x_fused.c` rebuilds the two instructions; the core runs them as an ordinary pair. A bit pattern outside the
   derived forms still traps.
 
@@ -171,10 +192,9 @@ How the table was derived:
 
 ## Next steps
 
-1. **Speed.** The tune needs about 25 million instructions per DSP second. The core does about 22 million per host
-   second (i9-9820X), and only half of the time, because a tick holds QEMU's lock. First let the DSP run without the
-   lock (its own thread, the lock taken only for I/O), then make parallel pairs cheaper (40% of the units in the sound
-   code; each copies and merges the whole register set).
+1. **Speed.** Video needs about 80 million instructions per DSP second [inferred: instructions / DSP time of a run];
+   the core does about 20 million per host second (i9-9820X). The profile is flat, so tuning gives little: it needs
+   threaded code or a translator. Parallel pairs still copy and merge the whole register set.
 2. Recording: McBSP1 receive gives silence.
 3. I/O still only stored and logged: 0E00h-0E02h (DMA, global), 1400h/1403h, 2803h, 2C00h, 3000h, 3400h-3404h
    (watchdog), 4000h-4004h.
@@ -200,7 +220,10 @@ How the table was derived:
 - `[inferred]` The A-unit SATA bounds, CARRY after MAX/MIN, TRAP keeping INTM, and DBGM/EALLOW on
   interrupt entry.
 - `[inferred]` DMA interrupt vectors: channel 1 is 9 [verified: the program enables IER0 bit 9]; the other five follow the
-  OMAP5910's table. 8-bit DMA elements are not modelled [doubt].
+  OMAP5910's table; 2-5 are verified, 0 is not. Memory-to-memory DMA takes no time.
+- `[inferred]` One instruction or pair a cycle: memory stalls are not counted, so the DSP is faster than the real one.
+- `[inferred]` COPR: the rounding of the half-pel forms and the IDCT's inner widths; COPR with an extended address.
+- `[doubt]` A few fused forms in modules nobody has run still trap: aac 2, amrwb 5, aep 2.
 - `[inferred]` The right channel is the exact inverse of the left (mono over the codec's two outputs as a bridge?).
 - `[inferred]` The interrupt priority is "lowest vector first"; the real order is per device.
 - `[inferred]` The sign extension for `MOV K8, Smem` and the 17-bit high operand of an accumulator in

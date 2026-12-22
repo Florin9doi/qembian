@@ -1139,6 +1139,436 @@ static void test_dma_one_shot_and_repeat(void)
     CHECKEQ(dma_port[2], 0x110);
 }
 
+/* The video player showed a black picture for ever: the MPEG-4 decoder copies each macroblock with a channel that has
+ * no event (ACPY2_start: CCR D0C0h) and polls until its interrupt has come; only channels with an event were run. */
+static void test_dma_memory_to_memory(void)
+{
+    enum { CH4 = C55_DMA_BASE + 4 * 0x20 };
+    static const uint16_t set[][2] = {
+        { DMA_CSDP, 0xA545 }, { DMA_CICR, 0x21 }, { DMA_CSSA_L, 0x20 }, { DMA_CDSA_L, 0x80 }, { DMA_CEN, 2 },
+        { DMA_CFN, 3 }, { DMA_CDEI, 1 }, { DMA_CDFI, 13 },  /* 4 bytes a line, lines 16 bytes apart */
+    };
+    C55Dma d;
+    memset(&d, 0, sizeof(d));
+    for (int i = 0; i < 256; i++) {
+        dma_mem[i] = (uint16_t)(0x100 + i);
+    }
+    for (unsigned i = 0; i < sizeof(set) / sizeof(set[0]); i++) {
+        c55_dma_write(&d, (uint16_t)(CH4 + set[i][0]), set[i][1]);
+        CHECKEQ(c55_dma_start(&d, (uint16_t)(CH4 + set[i][0]), &dma_bus), 0);
+    }
+    dma_writes = 0;
+    c55_dma_write(&d, CH4 + DMA_CCR, 0xD040);               /* not enabled */
+    CHECKEQ(c55_dma_start(&d, CH4 + DMA_CCR, &dma_bus), 0);
+    CHECKEQ(dma_writes, 0);
+    c55_dma_write(&d, CH4 + DMA_CCR, 0xD0C0);
+    CHECKEQ(c55_dma_start(&d, CH4 + DMA_CCR, &dma_bus), 1 << 4);
+    CHECKEQ(dma_writes, 6);
+    for (int y = 0; y < 3; y++) {
+        CHECKEQ(dma_mem[0x40 + 8 * y], 0x110 + 2 * y);
+        CHECKEQ(dma_mem[0x41 + 8 * y], 0x111 + 2 * y);
+        CHECKEQ(dma_mem[0x42 + 8 * y], 0x142 + 8 * y);      /* past the line: untouched */
+    }
+    CHECKEQ(c55_dma_read(&d, CH4 + DMA_CSR), C55_DMA_BLOCK);
+    CHECKEQ(c55_dma_read(&d, CH4 + DMA_CCR) & C55_DMA_EN, 0);
+    c55_dma_write(&d, CH4 + DMA_CCR, 0xD0C8);               /* waits for an event: not at once */
+    CHECKEQ(c55_dma_start(&d, CH4 + DMA_CCR, &dma_bus), 0);
+    CHECKEQ(dma_writes, 6);
+    c55_dma_write(&d, CH4 + DMA_CCR, 0);
+    c55_dma_write(&d, CH4 + DMA_CCR, 0xD0C0 | C55_DMA_AUTO | C55_DMA_REPEAT);   /* endless on the device: one block */
+    CHECKEQ(c55_dma_start(&d, CH4 + DMA_CCR, &dma_bus), 1 << 4);
+    CHECKEQ(dma_writes, 12);
+}
+
+/* The video scaler (_startLoad_Yline: CSDP A348h) loads pixels as 8-bit elements, one into the low byte of each word.
+ * They were copied as 16-bit ones: twice the length, over the scaler's own object; its pointers became pixels, a filter
+ * loop ran through the memory-mapped registers and the DSP jumped away with the first picture. */
+static void test_dma_bytes(void)
+{
+    enum { CH2 = C55_DMA_BASE + 2 * 0x20 };
+    static const uint16_t set[][2] = {
+        { DMA_CSDP, 0xA348 }, { DMA_CICR, 0x21 }, { DMA_CSSA_L, 0x21 }, { DMA_CDSA_L, 0x81 }, { DMA_CEN, 4 },
+        { DMA_CFN, 1 }, { DMA_CDEI, 2 }, { DMA_CDFI, 2 }, { DMA_CCR, 0xD0C0 },
+    };
+    C55Dma d;
+    memset(&d, 0, sizeof(d));
+    for (int i = 0; i < 256; i++) {
+        dma_mem[i] = i < 0x40 ? (uint16_t)((2 * i) << 8 | (2 * i + 1)) : 0xEE00;    /* byte n holds n */
+    }
+    for (unsigned i = 0; i < sizeof(set) / sizeof(set[0]); i++) {
+        c55_dma_write(&d, (uint16_t)(CH2 + set[i][0]), set[i][1]);
+    }
+    CHECKEQ(c55_dma_start(&d, CH2 + DMA_CCR, &dma_bus), 1 << 2);
+    for (int i = 0; i < 4; i++) {
+        CHECKEQ(dma_mem[0x40 + i], 0xEE21 + i);             /* the high byte stays */
+    }
+    CHECKEQ(dma_mem[0x44], 0xEE00);                         /* nothing past the line */
+    c55_dma_write(&d, CH2 + DMA_CDSA_L, 0x90);              /* to even addresses: the high bytes */
+    c55_dma_write(&d, CH2 + DMA_CCR, 0xD0C0);
+    CHECKEQ(c55_dma_start(&d, CH2 + DMA_CCR, &dma_bus), 1 << 2);
+    CHECKEQ(dma_mem[0x48], 0x2100);
+    CHECKEQ(dma_mem[0x4b], 0x2400);
+}
+
+/* the 770's video player stopped the DSP: mpeg4.o uses the video extensions ("COPR"), fused pairs that the kernel image
+ * has not, and MOV Smem, MDPxx; none was decoded.  The next tests are that case. */
+static uint64_t hwe(C55xHwe *h, int k8, uint64_t src, uint16_t hi, uint16_t lo)
+{
+    uint64_t r = 0;
+    CHECK(c55x_hwe_op(h, k8, src, (uint32_t)hi << 16 | lo, &r));
+    return r;
+}
+
+/* one pass of f_vd_idct / HWE_IDCT_8x8: columns of in to rows of out, last = 2Ch or 2Ah */
+static void idct_pass(const int16_t in[8][8], int16_t out[8][8], int last)
+{
+    static C55xHwe h;
+    uint16_t o[8];
+    #define LD(k, r, c) hwe(&h, k, 0, (c) < 8 ? in[(r) + 1][c] : 0, (c) < 8 ? in[r][c] : 0)
+    LD(0x2d, 0, 0); LD(0x29, 2, 0); LD(0x28, 4, 0); LD(last, 6, 0);
+    for (int c = 0; c <= 8; c++) {
+        uint64_t r[4] = { LD(0x2d, 0, c + 1), hwe(&h, 0x2f, 0, 0, 0), hwe(&h, 0x2e, 0, 0, 0), hwe(&h, 0x3a, 0, 0, 0) };
+        hwe(&h, 0x3b, 0, 0, 0); LD(0x29, 2, c + 1); LD(0x28, 4, c + 1); LD(last, 6, c + 1);
+        for (int i = 0; i < 8; i++) {
+            o[i] = (uint16_t)(r[i / 2] >> (i & 1 ? 0 : 16));
+        }
+        if (c) {
+            memcpy(out[c - 1], o, sizeof(o));
+        }
+    }
+    #undef LD
+}
+
+static void test_copr_idct(void)
+{
+    double pi = 3.14159265358979323846, cs[8][8];
+    unsigned seed = 1;
+    int worst = 0, wrong = 0;
+    for (int k = 0; k < 8; k++) {
+        for (int n = 0; n < 8; n++) {
+            /* cos((2n + 1) k pi / 16) by its series, no libm here */
+            double x = (2 * n + 1) * k * pi / 16, t = 1, v = 1;
+            for (int i = 1; i < 60; i++) {
+                t *= -x * x / ((2 * i - 1) * (2 * i));
+                v += t;
+            }
+            cs[k][n] = v * (k ? 0.5 : 0.35355339059327376);
+        }
+    }
+    for (int t = 0; t < 2000; t++) {
+        int16_t in[8][8] = { { 0 } }, mid[8][8], out[8][8];
+        for (int i = 0; i < 64; i++) {
+            seed = seed * 1103515245 + 12345;
+            int amp = t % 2 ? 40 : 300;
+            if ((seed >> 28) < 5) {
+                in[i / 8][i % 8] = (int16_t)(((int)(seed >> 8 & 0xffff) % (2 * amp + 1) - amp) * 8);
+            }
+        }
+        idct_pass(in, mid, 0x2c);
+        idct_pass(mid, out, 0x2a);
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                double v = 0;
+                for (int k = 0; k < 64; k++) {
+                    v += in[k / 8][k % 8] / 8.0 * cs[k / 8][y] * cs[k % 8][x];
+                }
+                int want = (int)(v + 4096.5) - 4096, d = abs(out[y][x] - want);
+                worst = d > worst ? d : worst;
+                wrong += d != 0;
+            }
+        }
+    }
+    CHECK(worst <= 1);
+    CHECK(wrong < 128000 / 20);
+    int16_t dc[8][8] = { { 8 * 100 } }, mid[8][8], out[8][8];     /* the program's shortcut: (DC + 32) >> 6 */
+    idct_pass(dc, mid, 0x2c);
+    idct_pass(mid, out, 0x2a);
+    CHECKEQ((uint16_t)out[0][0], (800 + 32) >> 6);
+    CHECKEQ((uint16_t)out[7][7], (800 + 32) >> 6);
+}
+
+/* the operation order of the loops in f_vd_InterpolateBlock, for every vector, alignment and rounding */
+static void test_copr_half_pel(void)
+{
+    uint8_t src[17][24];
+    unsigned seed = 7;
+    for (int i = 0; i < 17 * 24; i++) {
+        seed = seed * 1103515245 + 12345;
+        src[i / 24][i % 24] = (uint8_t)(seed >> 16);
+    }
+    for (int vec = 1; vec <= 3; vec++) {
+        for (int al = 0; al < 4; al++) {
+            for (int rnd = 0; rnd < 2; rnd++) {
+                static C55xHwe h;
+                int bad = 0, first = al < 2 ? 6 : 7;
+                #define WORD(row, w) src[row][4 * (w)] << 8 | src[row][4 * (w) + 1], src[row][4 * (w) + 2] << 8 | src[row][4 * (w) + 3]
+                hwe(&h, 0, (uint64_t)(rnd << 4 | vec << 2 | al), WORD(0, 0));
+                for (int n = 1; n < 10 * 16 + first; n++) {
+                    int row = n / 10, w = n % 10 / 2, below = n & 1;
+                    uint64_t r = row < 16 ? hwe(&h, below ? 0x10 : 0x11, 0, WORD(row + below, w))
+                                          : hwe(&h, below ? 0x12 : 0x13, 0, 0, 0);
+                    int k = n - first, y = k / 10, x = k % 10 * 2 + al;
+                    if (k < 0 || k % 10 > 7) {
+                        continue;
+                    }
+                    for (int i = 0; i < 2; i++, x++) {
+                        const uint8_t *a = &src[y][x], *c = &src[y + 1][x];
+                        int want = vec == 1 ? (a[0] + a[1] + rnd) / 2 : vec == 2 ? (a[0] + a[1] + c[0] + c[1] + 1 + rnd) / 4
+                                                                                 : (a[1] + c[1] + rnd) / 2;
+                        bad += (int)(r >> (i ? 0 : 16) & 0xffff) != want;
+                    }
+                }
+                CHECKEQ(bad, 0);
+                #undef WORD
+            }
+        }
+    }
+}
+
+/* Both passes as the program chains them (SPRU098 A.2): the second one loads its first line before the first one has
+ * stored its last column.  2Bh was a no-op, so input 7 of that line was what the buffer held before: dots along the first
+ * line of 8x8 blocks in the 770's video player. */
+static void test_copr_idct_passes_overlap(void)
+{
+    static C55xHwe h;
+    int16_t in[8][8] = { { 0 } }, mid[8][8], want[8][8], buf[9 * 8 + 1];
+    uint16_t o[8];
+    for (int r = 0; r < 8; r++) {
+        for (int c = 0; c < 8; c++) {
+            in[r][c] = (int16_t)((r * 37 + c * 91) % 401 - 200);
+        }
+    }
+    in[0][7] = 1500;
+    idct_pass(in, mid, 0x2c);
+    idct_pass(mid, want, 0x2a);
+    for (unsigned i = 0; i < sizeof(buf) / sizeof(buf[0]); i++) {
+        buf[i] = 0x5555;                                    /* an older block's values */
+    }
+    int16_t *st = buf;
+    #define IN(r, c) hwe(&h, r == 0 ? 0x2d : r == 2 ? 0x29 : r == 4 ? 0x28 : 0x2c, 0, (uint16_t)in[r + 1][c], (uint16_t)in[r][c])
+    #define LINE(k, r) hwe(&h, k, 0, (uint16_t)buf[8 + 8 * (r + 1)], (uint16_t)buf[8 + 8 * (r)])
+    #define OUT(r0) do { uint64_t v[4] = { r0, hwe(&h, 0x2f, 0, 0, 0), hwe(&h, 0x2e, 0, 0, 0), hwe(&h, 0x3a, 0, 0, 0) }; \
+        hwe(&h, 0x3b, 0, 0, 0); for (int i = 0; i < 8; i++) { o[i] = (uint16_t)(v[i / 2] >> (i & 1 ? 0 : 16)); } \
+        for (int i = 0; i < 8; i++) { *st++ = (int16_t)o[i]; } } while (0)
+    IN(0, 0); IN(2, 0); IN(4, 0); IN(6, 0);
+    for (int c = 1; c < 8; c++) {
+        OUT(IN(0, c));
+        IN(2, c); IN(4, c); IN(6, c);
+    }
+    OUT(LINE(0x2d, 0));                                     /* load line 0, store column 6 */
+    LINE(0x29, 2); LINE(0x28, 4); LINE(0x2c, 6);            /* input 7: column 7 is not stored yet */
+    hwe(&h, 0x2b, 0, 0, 0);
+    uint64_t r0 = hwe(&h, 0x2d, 0, 0, 0);
+    OUT(r0);                                                /* store column 7 */
+    hwe(&h, 0x29, 0, 0, 0); hwe(&h, 0x28, 0, 0, 0); hwe(&h, 0x2a, 0, 0, 0);
+    int16_t line0[8];
+    st = line0;
+    OUT(hwe(&h, 0x2d, 0, 0, 0));
+    #undef IN
+    #undef LINE
+    #undef OUT
+    for (int n = 0; n < 8; n++) {
+        CHECKEQ((uint16_t)line0[n], (uint16_t)want[0][n]);
+    }
+    CHECKEQ((uint16_t)buf[8 + 7 * 8], (uint16_t)mid[7][0]);
+}
+
+static void test_copr_encodings(void)
+{
+    static const struct { uint8_t b[6]; int len, k8, src, dst, st; } T[] = {     /* dis55 4.4.1 */
+        { { 0x86, 0x4c, 0xb1, 0x49, 0x9b }, 5, 41, 0, 1, 0 }, { { 0x54, 0x44, 0x5f, 0x6b }, 4, 43, 0, 1, 0 },
+        { { 0xed, 0x43, 0x10, 0x5f, 0x51 }, 5, 17, 0, 1, 0 }, { { 0xeb, 0x63, 0xd2, 0x55, 0x12 }, 5, 46, 1, 0, 1 },
+        { { 0xeb, 0x03, 0x13, 0x55, 0x41 }, 5, 19, 0, 1, 1 }, { { 0x8e, 0x4c, 0x1d, 0xeb, 0x11, 0x11 }, 6, 17, 0, 1, 1 },
+    };
+    C55xHweInsn h;
+    C55xInsn in;
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        CHECKEQ(c55x_hwe_decode(T[i].b, 6, &h), T[i].len);
+        CHECKEQ(c55x_decode(T[i].b, 6, &in), T[i].len);
+        CHECKEQ(h.k8, T[i].k8);
+        CHECKEQ(h.src, T[i].src);
+        CHECKEQ(h.dst, T[i].dst);
+        CHECKEQ(h.st, T[i].st);
+    }
+    /* MOV AC0,dbl(*AR3+) || SQA AC0,AC1 is no COPR */
+    uint8_t mov[] = { 0xeb, 0x63, 0x08, 0x55, 0x42 };
+    CHECKEQ(c55x_hwe_decode(mov, 5, &h), 0);
+    CHECKEQ(c55x_decode(mov, 5, &in), 3);
+}
+
+/* memory operands: the store takes the accumulator as it was before; pointers move by a long word */
+static void test_copr_memory(void)
+{
+    uint8_t p[] = { 0xed, 0x43, 0x10, 0x5f, 0x40,           /* COPR #0,AC0,dbl(*AR2+),AC1 */
+                    0x8e, 0x64, 0x1d, 0xeb, 0x11, 0x10,     /* COPR #16,AC0,dbl(*AR3+),AC1 :: MOV AC1,dbl(*AR0+) */
+                    0xeb, 0x03, 0x13, 0x55, 0x41,           /* COPR #19,AC0,AC1 :: MOV AC1,dbl(*AR0+) */
+                    0x54, 0x44, 0x5f, 0x63 };               /* COPR #35: the forward DCT, not modelled */
+    C55x *s = load(p, sizeof(p));
+    s->r.ac[0] = 0x14;
+    s->r.ar[0] = 0x100;
+    s->r.ar[2] = 0x200;
+    s->r.ar[3] = 0x300;
+    CHECKEQ((unsigned)c55x_step(s), C55X_OK);
+    s->r.ac[1] = 0x12345678;
+    CHECKEQ((unsigned)c55x_step(s), C55X_OK);
+    CHECKEQ(data[0x100], 0x1234);
+    CHECKEQ(data[0x101], 0x5678);
+    CHECKEQ((unsigned)c55x_step(s), C55X_OK);
+    CHECKEQ(s->r.ar[0], 0x104);
+    CHECKEQ(s->r.ar[2], 0x202);
+    CHECKEQ(s->r.ar[3], 0x302);
+    CHECKEQ(traps, 0);
+    CHECK(c55x_step(s) == C55X_TRAP);
+    CHECKEQ(traps, 1);
+}
+
+static void test_mov_smem_mdp(void)
+{
+    uint8_t p[] = { 0xdc, 0x01, 0xe2, 0xdc, 0x21, 0xd2 };   /* MOV *AR0,MDP67; MOV *AR1,MDP05 */
+    C55x *s = load(p, sizeof(p));
+    s->r.ar[0] = 0x100;
+    s->r.ar[1] = 0x101;
+    data[0x100] = 0x21;
+    data[0x101] = 0x03;
+    c55x_step(s);
+    CHECKEQ(s->r.arh[6], 0x21);
+    CHECKEQ(s->r.arh[7], 0x21);
+    CHECKEQ(s->r.arh[5], 0);
+    c55x_step(s);
+    CHECKEQ(s->r.arh[0], 3);
+    CHECKEQ(s->r.arh[5], 3);
+    CHECKEQ(s->r.arh[6], 0x21);
+}
+
+/* fused pairs of the codec modules (dis55 4.4.1): MPYM *AR7,T3,AC3 || ASUB #3,AR2 and MOV AC0,*AR3+ || MOV AC1,*AR4+ */
+static void test_fused_codec_forms(void)
+{
+    uint8_t p[] = { 0x8d, 0xe1, 0xa3, 0x1e, 0x37, 0x03, 0x8c, 0x66, 0x10, 0xc1 };
+    C55x *s = load(p, sizeof(p));
+    s->r.ar[7] = 0x100;
+    s->r.ar[2] = 0x50;
+    s->r.ar[3] = 0x200;
+    s->r.ar[4] = 0x300;
+    s->r.t[3] = 7;
+    s->r.ac[0] = 0x11;
+    s->r.ac[1] = 0x22;
+    data[0x100] = 6;
+    CHECKEQ((unsigned)c55x_step(s), C55X_OK);
+    CHECKEQ(s->r.ac[3], 42);
+    CHECKEQ(s->r.ar[2], 0x4d);
+    CHECKEQ((unsigned)c55x_step(s), C55X_OK);
+    CHECKEQ(data[0x200], 0x11);
+    CHECKEQ(data[0x300], 0x22);
+    CHECKEQ(s->r.ar[3], 0x201);
+}
+
+/* the 770's gateway refused most TADDs (BADADR): MOV AR1,HI(AC0) kept the old low half of AC0, which the program then
+ * ORed into the address of the task */
+static void test_mov_ta_hi_clears_low(void)
+{
+    uint8_t p[] = { 0x52, 0x90, 0x52, 0x91 };       /* MOV AR1,HI(AC0); MOV AR1,HI(AC1) */
+    C55x *s = load(p, sizeof(p));
+    s->r.ar[1] = 0x8;
+    s->r.ac[0] = 0x15;
+    c55x_step(s);
+    CHECKEQ(s->r.ac[0], 0x80000);
+    s->r.ar[1] = 0x8000;
+    s->r.ac[1] = 0x1234;
+    s->r.st1 |= ST1_SXMD;
+    c55x_step(s);
+    CHECKEQ(s->r.ac[1], 0xff80000000ull);
+}
+
+/* The MP3 decoder's synthesis filter (mp3.o 1039B1h) steps back through its 1024-word ring with ASUB #128,AR4 while
+ * AR4LC is set: the index stayed at -64, and the first word of the copy was written below the ring, over the priority
+ * and mask of a DSP/BIOS task object. The scheduler then ran an empty ready queue and the DSP jumped to 080000h
+ * (Nokia 770 Video player). AADD / ASUB wrap like *ARn+ does; the same instructions on a linear ARn or on Tn do not */
+/* A board that sets mem_private says itself when memory changed: a DMA write over decoded code, the ARM's loader */
+static void test_code_changed_behind_the_core(void)
+{
+    uint8_t p[] = { 0x3c, 0x15, 0x4a, 0xfc };       /* loop: MOV #1,T1; B loop */
+    C55x *s = load(p, sizeof(p));
+    uint32_t pc = s->r.pc;
+    s->mem_private = 1;
+    c55x_step(s);
+    CHECKEQ(s->r.t[1], 1);
+    prog[pc + 1] = 0x25;
+    c55x_mem_written(pc / 2);
+    s->r.pc = pc;
+    c55x_step(s);
+    CHECKEQ(s->r.t[1], 2);
+    prog[pc + 1] = 0x35;
+    c55x_code_changed();
+    s->r.pc = pc;
+    c55x_step(s);
+    CHECKEQ(s->r.t[1], 3);
+}
+
+/* The video scaler's chroma filter reads U at *AR2+ and V at *AR2(T0) in one instruction; V came from one word further
+ * on (the pointer had moved already), so the V line was shifted and ended in 0: a green stripe at the right edge */
+static void test_dual_operands_same_pointer(void)
+{
+    uint8_t p[] = {
+        0x83, 0x45, 0x71, 0x04,         /* MAC *AR2+,*CDP+,AC0 :: MAC *AR2(T0),*CDP+,AC1 */
+        0x83, 0x5d, 0x11, 0x04,         /* the operands the other way round: X = *AR2(T0), Y = *AR2+ */
+    };
+    C55x *s = load(p, sizeof(p));
+    s->r.ar[2] = 0x2000;
+    s->r.t[0] = 4;
+    s->r.cdp = 0x2100;
+    for (int i = 0; i < 8; i++) {
+        c55x_dwrite(s, 0x2000 + i, (uint16_t)(0x10 + i));
+        c55x_dwrite(s, 0x2100 + i, 1);
+    }
+    c55x_step(s);
+    CHECKEQ(s->r.ac[0], 0x10);
+    CHECKEQ(s->r.ac[1], 0x14);
+    CHECKEQ(s->r.ar[2], 0x2001);
+    c55x_step(s);
+    CHECKEQ(s->r.ac[0], 0x10 + 0x15);
+    CHECKEQ(s->r.ac[1], 0x14 + 0x11);
+    CHECKEQ(s->r.ar[2], 0x2002);
+}
+
+static void test_aadd_asub_circular(void)
+{
+    uint8_t p[] = {
+        0x14, 0x80, 0xc6,       /* ASUB #128,AR4 */
+        0x14, 0x60, 0xc2,       /* ASUB T2,AR4 */
+        0x14, 0x80, 0xc4,       /* AADD #128,AR4 */
+        0x14, 0x60, 0xc0,       /* AADD T2,AR4 */
+        0x14, 0x70, 0xc0,       /* AADD T3,AR4: a negative step */
+        0x14, 0x80, 0xb6,       /* ASUB #128,AR3: linear */
+        0x14, 0x80, 0x56,       /* ASUB #128,T1 */
+    };
+    C55x *s = load(p, sizeof(p));
+    s->r.st2 = 1 << 4;
+    s->r.bk47 = 1024;
+    s->r.bk03 = 1024;
+    s->r.bsa45 = 0x9780;
+    s->r.t[1] = 0x40;
+    s->r.t[2] = 64;
+    s->r.t[3] = 0xfff0;
+    s->r.ar[4] = 0x40;
+    s->r.ar[3] = 0x40;
+    c55x_step(s);
+    CHECKEQ(s->r.ar[4], 0x3c0);
+    s->r.ar[4] = 0x20;
+    c55x_step(s);
+    CHECKEQ(s->r.ar[4], 0x3e0);
+    c55x_step(s);
+    CHECKEQ(s->r.ar[4], 0x60);
+    s->r.ar[4] = 0x3c0;
+    c55x_step(s);
+    CHECKEQ(s->r.ar[4], 0);
+    c55x_step(s);
+    CHECKEQ(s->r.ar[4], 0x3f0);
+    c55x_step(s);
+    CHECKEQ(s->r.ar[3], 0xffc0);
+    c55x_step(s);
+    CHECKEQ(s->r.t[1], 0xffc0);
+}
+
 int main(void)
 {
     test_decode_lengths();
@@ -1196,6 +1626,19 @@ int main(void)
     test_dma_frames_and_interrupts();
     test_dma_waits_for_endprog();
     test_dma_one_shot_and_repeat();
+    test_dma_memory_to_memory();
+    test_dma_bytes();
+    test_copr_idct();
+    test_copr_idct_passes_overlap();
+    test_copr_half_pel();
+    test_copr_encodings();
+    test_copr_memory();
+    test_mov_smem_mdp();
+    test_fused_codec_forms();
+    test_mov_ta_hi_clears_low();
+    test_aadd_asub_circular();
+    test_dual_operands_same_pointer();
+    test_code_changed_behind_the_core();
     test_trace();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;

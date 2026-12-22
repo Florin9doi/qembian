@@ -291,6 +291,9 @@ const C55xOp c55x_optab[] = {
     { "11011100 AAAAAAAI 1010xx10", "MOV Smem, BK47", OP_MOV_SMEM_REG },
     { "11011100 AAAAAAAI 1011xx10", "MOV Smem, BKC", OP_MOV_SMEM_REG },
     { "11011100 AAAAAAAI 1100xx10", "MOV Smem, DPH", OP_MOV_SMEM_REG },
+    /* the next two are not in Table 6-1 [verified: dis55 4.4.1; the 770's mpeg4.o uses them] */
+    { "11011100 AAAAAAAI 1101xx10", "MOV Smem, MDP05", OP_MOV_SMEM_REG },
+    { "11011100 AAAAAAAI 1110xx10", "MOV Smem, MDP67", OP_MOV_SMEM_REG },
     { "11011100 AAAAAAAI 1111xx10", "MOV Smem, PDP", OP_MOV_SMEM_REG },
     { "11011100 AAAAAAAI x000xx11", "MOV Smem, CSR", OP_MOV_SMEM_REG },
     { "11011100 AAAAAAAI x001xx11", "MOV Smem, BRC0", OP_MOV_SMEM_REG },

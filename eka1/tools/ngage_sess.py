@@ -136,7 +136,7 @@ class Daemon:
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
         mach = nr.machine_arg(nr.M) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
-            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.nos == 'real' and a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
+            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
         irda_udp = a.irda.startswith('udp:')
         if irda_udp:

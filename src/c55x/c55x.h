@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "c55x_hwe.h"
 
 typedef struct C55xBus {
     void *opaque;
@@ -110,7 +111,8 @@ typedef struct C55x {
     uint64_t insns;
     uint64_t effects;               /* memory, MMR-storage and I/O writes and I/O reads so far (c55x_run's loop check) */
     uint64_t spins;                 /* slices that c55x_run cut short in such a loop */
-    int mem_private;                /* set by a caller that never changes memory itself between two steps */
+    int mem_private;                /* set by a caller that never changes memory itself between two steps, or that says
+                                     * so with the two calls below; else every run checks the decoded code again */
     int yield;                      /* set by a device: end c55x_run's slice, the DSP is waiting for the outside */
     uint32_t irq_taken[32];         /* interrupts entered, per vector: lets a board model a level-triggered line */
 
@@ -127,6 +129,7 @@ typedef struct C55x {
     const C55xRegs *ea_base;        /* in a pair with an address-phase instruction: the pointers before it */
     int ea_xy;                      /* the running half of a fused pair has a dual-operand pointer (no ARMS) */
     unsigned ea_mod;                /* pointers changed by address computations: bits 0-7 ARn, 8 CDP */
+    C55xHwe hwe;                    /* the video extensions' own registers */
     uint16_t mmr_mem[0x60];         /* MMR words that are no register (37h: DSP/BIOS keeps the vector number) */
 } C55x;
 
@@ -148,6 +151,8 @@ void c55x_reset(C55x *s);                       /* reads the reset vector at IVP
 void c55x_reset_vec(C55x *s, uint32_t va);      /* the same with the reset vector at byte address va (boot config) */
 int  c55x_step(C55x *s);                        /* one instruction or one parallel pair */
 int  c55x_run(C55x *s, int max_insns);          /* stops early on IDLE or a trap */
+void c55x_code_changed(void);                   /* mem_private: anything may have changed (the ARM loaded code) */
+void c55x_mem_written(uint32_t word);           /* mem_private: a device, such as the DSP's DMA, wrote this data word */
 void c55x_set_irq(C55x *s, int vector, int level);  /* raise IFR bit of vector 2..23 */
 
 /* decoding without a CPU: bytes from b[0..avail-1]; returns the length or 0 if unknown */

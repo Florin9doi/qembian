@@ -109,6 +109,16 @@ int c55x_decode(const uint8_t *b, int avail, C55xInsn *out)
     if (avail < 1) {
         return 0;
     }
+    C55xHweInsn hw;
+    int hl = c55x_hwe_decode(b, avail, &hw);
+    if (hl && !((hw.kind == HWE_LOAD_LMEM || hw.kind == HWE_STORE) && smem_ext(b[1]))) {
+        out->id = OP_COPR;          /* with an extended address the bytes lie otherwise: not seen, not decoded here */
+        out->len = out->base_len = hl;
+        out->mnem = "COPR";
+        out->pattern = "";
+        memcpy(out->b, b, hl);
+        return hl;
+    }
     if (b[0] >= 0x88 && b[0] <= 0x8F) {
         /* a fused parallel pair: one unit; unit_len rebuilds and runs the two halves [V masm55/dis55 4.4.1] */
         uint8_t h1[12], h2[12];
@@ -620,6 +630,14 @@ static uint16_t ar_add(C55x *s, int n, uint16_t base, int32_t delta)
     return (uint16_t)(base + delta);
 }
 
+/* TAx + delta as AADD / ASUB do it: "if the destination register is an auxiliary register and ARnLC is set, the
+ * circular buffer management controls the result" [V spru374 AADD, ASUB] (a plain add put the MP3 filter's index at
+ * -64: its first word went below the ring, into a DSP/BIOS task object) */
+static uint16_t ta_add(C55x *s, int f, uint16_t base, int32_t delta)
+{
+    return f >= 8 && f < 16 ? ar_add(s, f - 8, base, delta) : (uint16_t)(base + delta);
+}
+
 /* data address of ARn index v: ARnH:(BSAxx + v) when circular, ARnH:v when linear [V spru371 6.4]
  * [X debauer addr.rs ptr: same; indexed forms also wrap the index in circular mode] */
 static uint32_t ar_addr(C55x *s, int n, uint16_t v)
@@ -793,6 +811,21 @@ static uint32_t xy_ea(C55x *s, int n, int mmm, int step)
     }
     s->ea_mod |= R.ar[n] != v ? 1u << n : 0;
     return a;
+}
+
+/* Xmem and Ymem of one instruction, each a 6-bit XXXMMM.  Both addresses come from the pointers as they were before it:
+ * the same ARn may serve both when one of them is *ARn or *ARn(T0) [V spru374 3.4.2, the note].  So an operand that
+ * moves nothing goes first. */
+static void xy_pair(C55x *s, int x, int y, int step, uint32_t *xa, uint32_t *ya)
+{
+    int ym = y & 7;
+    if (ym == 0 || ym == 7) {
+        *ya = xy_ea(s, y >> 3, ym, step);
+        *xa = xy_ea(s, x >> 3, x & 7, step);
+    } else {
+        *xa = xy_ea(s, x >> 3, x & 7, step);
+        *ya = xy_ea(s, y >> 3, ym, step);
+    }
 }
 
 static uint16_t ea_read(C55x *s, Ea e)
@@ -1191,8 +1224,8 @@ static void exec_dualmac(C55x *s, const C55xInsn *in)
         { { MAS, MAC16 }, { AMAR, MAC16 }, { MPY, MAC16 }, { MAC16, MAC16 } },
         { { AMAR, MAS }, { MAS, MAS }, { AMAR, AMAR }, { AMAR, AMAR } },
     };
-    uint32_t xa = xy_ea(s, B(1) >> 5, (B(1) >> 2) & 7, 1);
-    uint32_t ya = xy_ea(s, ((B(1) & 3) << 1) | (B(2) >> 7), (B(2) >> 4) & 7, 1);
+    uint32_t xa, ya;
+    xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
     /* the suffix 98h, "mmap" elsewhere, makes the coefficient a pair here: LO(Cmem) for the first operation, HI(Cmem)
      * for the second [verified: dis55 4.4.1 on "82 EB 20 A0 98"; in no SPRU374 revision we have].  [inferred] The pair
      * lies like a dbl() (HI at the address, LO at address XOR 1) and *CDP+/- moves by 2 */
@@ -1241,8 +1274,8 @@ static void exec_dualmac(C55x *s, const C55xInsn *in)
 /* 86h/87h: an Xmem multiply or add in parallel with a Ymem load or store; LMS, SQDST, ABDST */
 static void exec_xypar(C55x *s, const C55xInsn *in)
 {
-    uint32_t xa = xy_ea(s, B(1) >> 5, (B(1) >> 2) & 7, 1);
-    uint32_t ya = xy_ea(s, ((B(1) & 3) << 1) | (B(2) >> 7), (B(2) >> 4) & 7, 1);
+    uint32_t xa, ya;
+    xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
     uint8_t m = B(3);
     int hi = (B(2) >> 2) & 3, lo = B(2) & 3, op = m >> 5, r = m & 1;
     uint16_t x = c55x_dread(s, xa);
@@ -1430,8 +1463,8 @@ static int exec2(C55x *s, const C55xInsn *in)
     case OP_DUALMAC: exec_dualmac(s, in); break;
     case OP_XYPAR: exec_xypar(s, in); break;
     case OP_MOV_AC_XY: {                                    /* Xmem = LO(ACx), Ymem = HI(ACx) */
-        uint32_t xa = xy_ea(s, B(1) >> 5, (B(1) >> 2) & 7, 1);
-        uint32_t ya = xy_ea(s, ((B(1) & 3) << 1) | (B(2) >> 7), (B(2) >> 4) & 7, 1);
+        uint32_t xa, ya;
+        xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
         uint64_t a = R.ac[B(2) & 3];
         c55x_dwrite(s, xa, (uint16_t)a);
         c55x_dwrite(s, ya, (uint16_t)(a >> 16));
@@ -1664,6 +1697,44 @@ static int exec2(C55x *s, const C55xInsn *in)
     return 1;
 }
 
+/* the video extensions: ACy = copr(k8, ACx[, memory]) [:: dbl(Lmem) = ACz], ACz as it was before */
+static void exec_copr(C55x *s, const C55xInsn *in, uint32_t pc)
+{
+    C55xHweInsn h;
+    uint32_t load = 0, store = 0;
+    uint64_t res = 0, old;
+
+    c55x_hwe_decode(in->b, in->len, &h);
+    old = R.ac[h.st];
+    switch (h.kind) {
+    case HWE_LOAD_XY: {
+        uint32_t x, y;
+        xy_pair(s, h.x, h.y, 1, &x, &y);
+        load = (uint32_t)c55x_dread(s, x) << 16;
+        load |= c55x_dread(s, y);
+        break;
+    }
+    case HWE_LOAD_LMEM: load = ld32(s, LMEM().addr); break;
+    case HWE_LOAD_STORE: {
+        uint32_t x;
+        xy_pair(s, h.x, h.y, 2, &x, &store);
+        load = ld32(s, x);
+        break;
+    }
+    }
+    s->effects++;
+    if (!c55x_hwe_op(&s->hwe, h.k8, R.ac[h.src], load, &res)) {
+        trap(s, pc, in, "a function of the video extensions that is not modelled");
+        return;
+    }
+    if (h.kind == HWE_STORE) {
+        st32(s, LMEM().addr, (uint32_t)old);
+    } else if (h.kind == HWE_LOAD_STORE) {
+        st32(s, store, (uint32_t)old);
+    }
+    R.ac[h.dst] = res;
+}
+
 static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
 {
     int f1, f2, dd, ss;
@@ -1671,6 +1742,7 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
     int64_t a, b;
     s->ea_xy = in->xy;
     switch (in->id) {
+    case OP_COPR: exec_copr(s, in, pc); break;
     case OP_NOP:
     case OP_Q_MMAP: case OP_Q_PORTR: case OP_Q_PORTW: case OP_Q_LR: case OP_Q_CR:
         break;
@@ -1877,13 +1949,13 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
     case OP_AADD_RR: case OP_ASUB_RR: case OP_AMOV_RR: {
         f1 = B(1) >> 4, f2 = B(2) >> 4;
         uint16_t x = reg16(s, f2), y = reg16(s, f1);
-        set_reg16(s, f2, in->id == OP_AMOV_RR ? y : in->id == OP_AADD_RR ? (uint16_t)(x + y) : (uint16_t)(x - y));
+        set_reg16(s, f2, in->id == OP_AMOV_RR ? y : ta_add(s, f2, x, in->id == OP_AADD_RR ? (int16_t)y : -(int16_t)y));
         break;
     }
     case OP_AADD_P8: case OP_ASUB_P8: case OP_AMOV_P8: {
         f2 = B(2) >> 4;
         uint16_t x = reg16(s, f2), p = B(1);
-        set_reg16(s, f2, in->id == OP_AMOV_P8 ? p : in->id == OP_AADD_P8 ? (uint16_t)(x + p) : (uint16_t)(x - p));
+        set_reg16(s, f2, in->id == OP_AMOV_P8 ? p : ta_add(s, f2, x, in->id == OP_AADD_P8 ? p : -(int32_t)p));
         break;
     }
     case OP_AADD_K8_SP:
@@ -1919,7 +1991,8 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
     case OP_MOV_TA_HI: {
         int acx = B(1) & 3;
         a = d_ext16(s, reg16(s, B(1) >> 4)) * 65536;
-        R.ac[acx] = (R.ac[acx] & 0xFFFF) | (m40(a) & ~0xFFFFull);
+        R.ac[acx] = m40(a);                     /* the low half becomes 0 [verified: cl55 4.4.1 compiles (long)a << 16 to
+                                                 * this alone; the 770's DSP kernel ORs a low word in after it] */
         break;
     }
     case OP_MOV_SPEC_TA: {
@@ -2228,8 +2301,8 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
         break;
     }
     case OP_MPYM_XY: case OP_MACM_XY: {
-        uint32_t xa = xy_ea(s, B(1) >> 5, (B(1) >> 2) & 7, 1);
-        uint32_t ya = xy_ea(s, ((B(1) & 3) << 1) | (B(2) >> 7), (B(2) >> 4) & 7, 1);
+        uint32_t xa, ya;
+        xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
         uint8_t m = B(3);
         int g = (m >> 4) & 1, ux = (m >> 3) & 1, uy = (m >> 2) & 1, upd = (m >> 1) & 1, r = m & 1;
         uint16_t xv = c55x_dread(s, xa), yv = c55x_dread(s, ya);
@@ -2251,8 +2324,8 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
     /* ---- Xmem/Ymem moves ---- */
     case OP_MOV_XY: case OP_MOV_DBLXY: case OP_ADD_XY: case OP_SUB_XY: case OP_MOV_XY_AC: {
         int dbl = in->id == OP_MOV_DBLXY;
-        uint32_t xa = xy_ea(s, B(1) >> 5, (B(1) >> 2) & 7, dbl ? 2 : 1);
-        uint32_t ya = xy_ea(s, ((B(1) & 3) << 1) | (B(2) >> 7), (B(2) >> 4) & 7, dbl ? 2 : 1);
+        uint32_t xa, ya;
+        xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, dbl ? 2 : 1, &xa, &ya);
         dd = B(2) & 3;
         if (in->id == OP_MOV_XY) {
             c55x_dwrite(s, ya, c55x_dread(s, xa));
@@ -2437,6 +2510,13 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
                                 &R.ssp, &R.bk03, &R.bk47, &R.bkc, NULL, NULL, NULL, &R.pdp };
             if (sel == 12) {
                 R.dph = v & 0x7f;
+            } else if (sel == 13 || sel == 14) {
+                /* main data page of AR0-AR5 / AR6-AR7: the high parts of these pointers, all at once [inferred: mpeg4.o
+                 * loads MDP67 from the high word of a buffer's address, then AR6 with 16 bits; it saves XAR0 and XAR5
+                 * around MDP05] */
+                for (int n = sel == 13 ? 0 : 6; n < (sel == 13 ? 6 : 8); n++) {
+                    R.arh[n] = v & 0x7f;
+                }
             } else if (d[sel]) {
                 *d[sel] = sel == 15 ? (v & 0x1ff) : v;
             }
@@ -3011,6 +3091,10 @@ int c55x_step(C55x *s)
     code_gen += !s->mem_private;
     return step(s, 1, debugging(s));
 }
+
+void c55x_code_changed(void) { code_gen++; }
+
+void c55x_mem_written(uint32_t word) { code_written(word & 0x7FFFFF); }
 
 void c55x_set_irq(C55x *s, int vector, int level)
 {

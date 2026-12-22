@@ -11,6 +11,7 @@
  * -m  an ARM-to-DSP mailbox message (hex), delivered from instruction INSN (decimal) on, once the mailbox is empty
  * -f  fast: whole slices through c55x_run, as the board does (no -b; -m/-l only between slices)
  * -a  each message, and the -l files due with it, waits for the DSP's answer to the one before, as the ARM driver does
+ * -D  a line for each DMA channel that is started
  * -b  stop when PC is reached the COUNTth time; -p registers at a PC; -w data writes; -t full trace; -r last N lines
  */
 #include "c55x.h"
@@ -20,13 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SLICE 5000                              /* as the board: 5000 instructions = 100 us */
+#define SLICE 19200                             /* as the board: 19200 instructions = 100 us */
 #define SLICE_US 100
 
 static uint8_t *mem;
 static C55Dma dma;
 static FILE *pcm;
-static int quiet, fast, wait_answer, answers;
+static int full_dma, quiet, fast, wait_answer, answers;
 static int64_t frame_acc;
 static uint16_t io[0x10000];
 static uint8_t seen[0x10000];
@@ -74,11 +75,26 @@ static uint16_t ior(void *o, uint16_t a)
     }
     return io[a];
 }
+static const C55DmaBus dma_bus;
 static void iow(void *o, uint16_t a, uint16_t v)
 {
     (void)o;
     if (a >= C55_DMA_BASE && a < C55_DMA_BASE + 0x20 * C55_DMA_CH) {
         c55_dma_write(&dma, a, v);
+        int ch = (a - C55_DMA_BASE) >> 5;
+        const uint16_t *r = dma.r[ch];
+        if (full_dma && (a & 0x1f) == DMA_CCR && (v & C55_DMA_EN)) {
+            printf("%8llu DMA%d CSDP %04x CCR %04x CICR %04x %04x%04x -> %04x%04x, %u x %u, src index %d %d, dst index %d "
+                   "%d\n", (unsigned long long)c.insns, ch, r[DMA_CSDP], v, r[DMA_CICR], r[DMA_CSSA_U], r[DMA_CSSA_L],
+                   r[DMA_CDSA_U], r[DMA_CDSA_L], r[DMA_CEN], r[DMA_CFN], (int16_t)r[DMA_CSEI], (int16_t)r[DMA_CSFI],
+                   (int16_t)r[DMA_CDEI], (int16_t)r[DMA_CDFI]);
+        }
+        unsigned irq = c55_dma_start(&dma, a, &dma_bus);
+        for (ch = 0; ch < C55_DMA_CH; ch++) {
+            if (irq & 1u << ch) {
+                c55x_set_irq(&c, c55_dma_vector(ch), 1);
+            }
+        }
         return;
     }
     if (a == 0xf806) {
@@ -120,6 +136,7 @@ static void dma_wr(void *o, int port, uint32_t a, uint16_t v)
         io[(a >> 1) & 0xffff] = v;
     } else {
         dw(o, a >> 1, v);
+        c55x_mem_written(a >> 1);
     }
 }
 static const C55DmaBus dma_bus = { NULL, dma_rd, dma_wr };
@@ -192,6 +209,10 @@ int main(int argc, char **argv)
         }
         if (!strcmp(o, "-f")) {
             fast = 1;
+            continue;
+        }
+        if (!strcmp(o, "-D")) {
+            full_dma = 1;
             continue;
         }
         if (!strcmp(o, "-q")) {

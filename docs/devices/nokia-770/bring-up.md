@@ -22,7 +22,7 @@ screen, zoom), Marbles with sound, the start-up tune, the memory card, power off
 The machine idles at about 1% of a host core.
 
 Does not work: Bluetooth and WLAN (not modelled: the drivers time out, "No connections available"), compressed audio and
-video (the decoders are DSP programs), the microphone, USB.
+video without `--dsp c55x` (the decoders are DSP programs), the microphone, USB.
 
 ```sh
 python3 eka1/tools/ngage_phone.py --model nokia770_2006 [--phone NAME] [--fresh] [--mmc CARD.img]   # the mouse is the pen
@@ -87,6 +87,8 @@ status. X-Loader clears ARM_SYSST, so NoLo gets it from the words the boot ROM l
 - [inferred] The other two words at 0x200003E0, the ADC's temperature and battery values, the HWA742's revision, the
   LCD DMA's speed; each is marked where it is in the code.
 - [doubt] The volume's exponent: read as a signed power of two from two clients' values only.
-- [doubt] Video overlays (YUV formats of the HWA742) have not been exercised: the video decoder is a DSP task.
+- [verified] With `--dsp c55x` the Video player of OS 2005 plays File manager > Video clips > `IceAge2_trailer`: picture (YUV
+  4:2:2 through the HWA742), position, close and reopen. About 0.17 of real time on an i9-9820X, so the sound stutters
+  and the position runs slow. What was wrong on the way: `src/c55x/README.md` "Bugs that took long to find".
 - `date` in a shell does not set Retu's clock; the wizard and the control panel do [I]. A device whose date was never set
   starts in 1970 (OS 2006) or 2005 (OS 2005).
