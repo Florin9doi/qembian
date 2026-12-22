@@ -195,7 +195,8 @@ class Display(unittest.TestCase):
         self.assertIn('n90_cover_init();', func(BOARD, 'static void nokian90_init(MachineState *machine)'))
         cover = (REPO / 'src/qemu-ngage/hw/arm/nokia9500_cover.c').read_text()
         self.assertIn('rm1_spi_attach(1, cover_send, s);', cover)
-        self.assertIn('cover_create(130);', cover)
+        self.assertRegex(cover, r'#define VIS +130\b')
+        self.assertIn('s->rotates = true;', func(REPO / 'src/qemu-ngage/hw/arm/nokia9500_cover.c', 'void n90_cover_init(void)'))
         phone = (REPO / 'eka1/tools/ngage_phone.py').read_text()
         self.assertIn("('cover', {'device': 'cover'}, (130, 130)", phone)
 

@@ -32,7 +32,7 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   ekeyb's own position numbers; H-rm25-switches). Open (1) is the power-on state; Closed (0) turns the lights off;
   3, 4 and 5 start Camera, each with its own screen orientation; 2 has no visible effect. Which real positions 2-5
   are is [I] (docs/devices/nokia-6260-rm25/bring-up.md "Swivel").
-- Nokia 9500 Communicator: two screens, the cover (128x128, its own console: screendump
+- Nokia 9500 Communicator: two screens, the cover (130x130, its own console: screendump
   device=cover) and the inner 640x200 (the OMAP LCD controller, console 0), and a Lid button
   (qom-set /machine cover-open). The phone starts with the lid closed. The host keyboard is the
   phone's QWERTY while the lid is open (nokia9500_kbd.c maps the keys): letters, digits, Esc, Tab,
@@ -344,7 +344,7 @@ class Phone(QtWidgets.QWidget):
             self.views = [('screen', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = N9000_HOST
         elif model in COMMUNICATORS:
-            self.views = [('cover', {'device': 'cover'}, (128, 128), scale),
+            self.views = [('cover', {'device': 'cover'}, (130, 130), scale),
                           ('inner', {}, (640, 200), max(1, scale // 2 + scale % 2))]
             self.host_keys = QWERTY
         elif model == 'nokia7710':

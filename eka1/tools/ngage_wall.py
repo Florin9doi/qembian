@@ -60,7 +60,7 @@ def model_config(model, scale):
     if model in np_.N810_MODELS:
         return [('screen', {}, (400, 240), scale)], np_.N810_KEYS
     if model in np_.COMMUNICATORS:
-        return [('cover', {'device': 'cover'}, (128, 128), scale), ('inner', {}, (640, 200), half)], np_.QWERTY
+        return [('cover', {'device': 'cover'}, (130, 130), scale), ('inner', {}, (640, 200), half)], np_.QWERTY
     if model in ('nokia6630', 'nokia6680'):
         return [('screen', {}, (176, 208), scale)], np_.RM1_KEYS
     if model in ('nokia9210', 'nokia9210i'):

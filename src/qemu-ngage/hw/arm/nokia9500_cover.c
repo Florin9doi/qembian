@@ -1,11 +1,11 @@
 /*
- * Nokia 9500 (RA-2): the cover display, a 128x128 colour panel ("CuiLcd.Lilly2") on Microwire chip
+ * Nokia 9500 (RA-2): the cover display, a 130x130 colour panel ("CuiLcd.Lilly2") on Microwire chip
  * select 0, driven by the phone's own Cuilcd.ldd / Cuilcdpdd.pdd (docs/research/ra2-cover-display.md).
  *
  * 9-bit words: bit 8 = D/C (0 command, 1 parameter or pixel data). Commands (MIPI DCS / PCF8833
  * style): SWRESET 01, SLPIN 10, SLPOUT 11, NORON 13, INVOFF 20, GAMSET 26, DISPOFF 28, DISPON 29,
  * CASET 2A, PASET 2B, RAMWR 2C, RGBSET 2D, MADCTL 36, COLMOD 3A (2 = 8 bpp, 3 = 12 bpp, 5 = 16 bpp),
- * SETCON 25, 0xC3 (vendor). The controller RAM is 132x132; the visible 128x128 starts at row and
+ * SETCON 25, 0xC3 (vendor). The controller RAM is 132x132; the visible 130x130 starts at row and
  * column 1 (the PDD's CASET/PASET add 1) [V]. 12 bpp packs two pixels in three bytes (R1G1 B1R2
  * G2B2) [V packing, I byte order]. The PDD never reads back.
  *
@@ -26,10 +26,11 @@
 
 #define RAM_W 132
 #define RAM_H 132
+#define VIS   130                   /* the visible square, from row and column 1: the 9500 and the N90 alike */
 
 typedef struct {
     QemuConsole *con;
-    unsigned vis;
+    bool rotates;                   /* the N90: MADCTL MV turns the picture */
     uint8_t cmd;
     unsigned nparam;
     int xs, xe, ys, ye, x, y;
@@ -186,8 +187,7 @@ static bool cover_update(void *opaque)
 {
     Ra2Cover *s = opaque;
     DisplaySurface *surf = qemu_console_surface(s->con);
-    unsigned vis = s->vis;
-    bool rot90 = (vis == 130) && (s->madctl & 0x20);
+    bool rot90 = s->rotates && (s->madctl & 0x20);
     uint32_t *d;
 
     if (!s->dirty || !surf) {
@@ -195,13 +195,13 @@ static bool cover_update(void *opaque)
     }
     s->dirty = false;
     d = surface_data(surf);
-    for (unsigned y = 0; y < vis; y++) {
-        for (unsigned x = 0; x < vis; x++) {
+    for (unsigned y = 0; y < VIS; y++) {
+        for (unsigned x = 0; x < VIS; x++) {
             uint32_t rgb = 0;
 
             if (s->on && !s->sleep) {
                 unsigned sx = rot90 ? y : x;
-                unsigned sy = rot90 ? (vis - 1 - x) : y;
+                unsigned sy = rot90 ? (VIS - 1 - x) : y;
 
                 rgb = s->ram[(sy + 1) * RAM_W + sx + 1];
                 if (s->idle) {                      /* IDMON: 8 colours (1 bit per channel) */
@@ -210,10 +210,10 @@ static bool cover_update(void *opaque)
                           ((rgb & 0x000080) ? 0x0000ff : 0);
                 }
             }
-            d[y * vis + x] = rgb;
+            d[y * VIS + x] = rgb;
         }
     }
-    qemu_console_update(s->con, 0, 0, vis, vis);
+    qemu_console_update(s->con, 0, 0, VIS, VIS);
     return true;
 }
 
@@ -242,12 +242,11 @@ static void cover_register(void)
 }
 type_init(cover_register)
 
-static Ra2Cover *cover_create(unsigned vis)
+static Ra2Cover *cover_create(void)
 {
     Ra2Cover *s = g_new0(Ra2Cover, 1);
     DeviceState *dev = qdev_new(TYPE_RA2_COVER);
 
-    s->vis = vis;
     s->colmod = 3;
     s->xe = RAM_W - 1;
     s->ye = RAM_H - 1;
@@ -255,21 +254,22 @@ static Ra2Cover *cover_create(unsigned vis)
     qdev_set_id(dev, g_strdup("cover"), &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     s->con = qemu_graphic_console_create(dev, 0, &cover_ops, s);
-    qemu_console_resize(s->con, vis, vis);
+    qemu_console_resize(s->con, VIS, VIS);
     ra2_cover = s;
     return s;
 }
 
 void ra2_cover_init(struct omap_mpu_state_s *mpu)
 {
-    Ra2Cover *s = cover_create(128);
+    Ra2Cover *s = cover_create();
 
     omap_uwire_attach(mpu->microwire, 0, cover_send, cover_receive, s);
 }
 
 void n90_cover_init(void)
 {
-    Ra2Cover *s = cover_create(130);
+    Ra2Cover *s = cover_create();
 
+    s->rotates = true;
     rm1_spi_attach(1, cover_send, s);
 }

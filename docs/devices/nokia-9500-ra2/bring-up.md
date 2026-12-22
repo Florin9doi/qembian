@@ -131,7 +131,7 @@ python3 eka1/tools/ngage_run.py --model nokia9500 --secs 5
 | 38 | the command buttons and the cover keypad do nothing | they are a 5x5 matrix on the OMAP MPUIO keypad scanned by EKeyp.dll (0x5009D8B0, scan codes 0x5009E35C), not the I2C controller; buttons 1-4 = 0xA4..0xA7 = EKeyDevice0..3 (docs/research/ra2-command-keys.md) [V] | QEMU patch 0017 (`omap_mpuio_key` again, with a log line); F9-F12 -> the command buttons; with the lid closed the host digits, * #, F1/F2 softkeys, Enter select, F3 send, F4/Esc end, arrows (scroll, [I]) -> the cover matrix (positions found by pressing each one on the cover [V]); `keyp` machine property. Open: the four scroll keys are not confirmed, and the cover UI stopped reacting after some scroll presses / after Select->Save ("Contacts not ready") |
 
 Displays: the inner 640x200 is the OMAP LCD controller (VideoDriver.dll, QEMU's omap_lcdc, console 0; enabled since patches 0012/0013; panel commands on Microwire CS3, ID read unanswered = zeros); the cover
-128x128 is `nokia9500_cover.c` on Microwire CS0 (console 1; protocol docs/research/ra2-cover-display.md), built,
+130x130 is `nokia9500_cover.c` on Microwire CS0 (console 1; protocol docs/research/ra2-cover-display.md), built,
 no traffic yet. Keyboard and lid: the keyboard controller on I2C 0x56 (bytes < 0xE0 keys: index = byte >> 1 into
 a 3-variant scan-code table at [0x5009E8FC], handled only while the lid is open ([this+0x58]); 0xE0 / 0xE1 lid
 open / closed -> TRawEvent 18 / 19) with its interrupt on MPUIO 2: `nokia9500_kbd.c` (I2C slave at 0x56, 7-bit [V:

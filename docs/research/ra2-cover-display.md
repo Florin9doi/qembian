@@ -53,8 +53,8 @@ halfword shifted right by 7. All decoded tables:
 | contrast | SETCON 0x25 + 1 byte (initial 0x3F) | 0x50b40d48 [V for the bytes; I for the name] |
 | blit | PASET 0x2B + (y+1, y+h); CASET 0x2A + (x+1, x+w); RAMWR 0x2C + pixel data | 0x50b3fe78 [V] |
 
-- RAM offset: the visible area starts at controller row/column **1**, not 0. Model a 130x130 RAM
-  (or 132x132, like the PCF8833) and show rows and columns 1..128. [V for the +1; I for the RAM size]
+- RAM offset: the visible area starts at controller row/column **1**, not 0. Model a 132x132 RAM
+  (like the PCF8833) and show rows and columns 1..130. [V for the +1; I for the RAM size]
 - Pixel data:
   - EColor4K (default, mode 10 at obj+136): source XRGB4444 halfwords packed to **12 bpp, 2 pixels
     in 3 bytes** (R1G1, B1R2, G2B2). An odd pixel count is padded with one more byte. (0x50b3f8f8)
@@ -65,8 +65,10 @@ halfword shifted right by 7. All decoded tables:
   - 256 colours (0x50b42408): R 8 entries, G 8, B 4, zero padded. [V]
   - 4K (0x50b42438): R 16 entries 0..0x1F, G 16 entries 0..0x3F, B 16 entries 0..0x1F. [V]
   - The model can ignore RGBSET and expand 4 bits to 8 directly. [I]
-- Panel size: **128x128**. Evidence: PDD vtable fn 0x50b40514 returns 0x4000 = 128*128 [V];
-  CoverUi has a `Qgn_indi_wug_128x128.gif` [V]. Treat the exact size as [I].
+- Panel size: **130x130** [V run, 2026-12-22]: the PDD's full-screen blits set PASET 1..130 and CASET 1..130, the UI's
+  own ones 2..129, so the UI's 128x128 area sits inside a 1-pixel border (the border has the background's colour).
+  The 128x128 this document gave first came from the PDD function 0x50b40514, which returns 0x4000 = 128*128 [V],
+  and CoverUi's `Qgn_indi_wug_128x128.gif` [V]: both are the UI's area [I]. It cut off the area's last row and column.
 - Read-back: the PDD never reads anything back. There are no ID or status commands and the RX bit
   count is 0 in its config. A slave that returns 0 is fine. [I: no RDDID 0x04 / RDDST 0x09 found]
 
@@ -143,13 +145,13 @@ static void cover_send(void *opaque, uint16_t w) {   /* w = 9-bit word */
 }
 static uint16_t cover_receive(void *opaque) { return 0; }
 
-/* display: gfx console 128x128, copies ram rows/cols 1..128, black when !on || sleep */
+/* display: gfx console 130x130, copies ram rows/cols 1..130, black when !on || sleep */
 static void cover_update(void *opaque);
 static const GraphicHwOps cover_ops = { .gfx_update = cover_update };
 
 /* in machine init */
 s->cover.con = graphic_console_init(NULL, 0, &cover_ops, &s->cover);
-qemu_console_resize(s->cover.con, 128, 128);
+qemu_console_resize(s->cover.con, 130, 130);
 omap_uwire_attach(mpu->microwire,
     &(uWireSlave){ cover_receive, cover_send, &s->cover }, 0 /* CS0 */);
 /* GPIO12 (0xFFFCE000) = LCD reset: on falling edge, reset CoverLcd (qdev_connect_gpio_out on the
