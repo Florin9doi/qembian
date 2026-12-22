@@ -141,6 +141,10 @@ bool ngage_cam_rgb444(const NgageCam *c);
    YUV 4:2:2 (bytes Y1 Cr Y0 Cb per pixel pair); sized from the transfer: 160x120 viewfinder, 176x144 or 640x480
    capture, else 160 wide; frame moves the marker */
 void ngage_cam_pattern(uint8_t *dst, uint32_t bytes, uint32_t frame, bool rgb444);
+/* the pixel formats: RGB words little-endian; YUV = Y1 Cr Y0 Cb, YUV8 = Cr Y1 Cb Y0 (the 3650/3660's) */
+enum { CAM_FMT_RGB444, CAM_FMT_RGB565, CAM_FMT_YUV, CAM_FMT_YUV8 };
+/* the pattern with its size and format given (w * h * 2 bytes) */
+void ngage_cam_pattern_wh(uint8_t *dst, unsigned w, unsigned h, uint32_t frame, int fmt);
 /*
  * A frame as the current mode sends it, into a DMA transfer of `bytes`:
  *   - RGB444 (CCP control bits 1-2 set), else RGB565 (16-bit sensor with CAM_REG_MODE = 7), else JPEG (16-bit sensor

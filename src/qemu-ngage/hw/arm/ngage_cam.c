@@ -477,8 +477,6 @@ void ngage_cam_yuv8_to_rgb(const uint8_t q[4], uint8_t rgb0[3], uint8_t rgb1[3])
     rgb1[2] = clamp8(b + ((y1 * 0x11b8f) >> 16));
 }
 
-enum { CAM_FMT_RGB444, CAM_FMT_RGB565, CAM_FMT_YUV, CAM_FMT_YUV8 };
-
 /*
  * Pixel (x, y) of a w x h frame. rot90: the sensor lies on its side (6260): the phone turns every frame 90 degrees
  * anticlockwise for display (the frame's right edge at the top, its bottom row on the right) [V run], so the frame
@@ -547,6 +545,11 @@ void ngage_cam_pattern(uint8_t *dst, uint32_t bytes, uint32_t frame, bool rgb444
     }
     memset(dst, rgb444 ? 0 : 0x80, bytes);
     cam_pattern_wh(dst, w, h, frame, rgb444 ? CAM_FMT_RGB444 : CAM_FMT_YUV, false);
+}
+
+void ngage_cam_pattern_wh(uint8_t *dst, unsigned w, unsigned h, uint32_t frame, int fmt)
+{
+    cam_pattern_wh(dst, w, h, frame, fmt, false);
 }
 
 /* ---- JPEG (3650/3660 stills: the sensor compresses them) ------------------------------------------ */

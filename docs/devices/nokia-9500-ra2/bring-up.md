@@ -175,6 +175,35 @@ after UA. Receiving an item kills MMFControllerProxyServer ("Program closed", KE
 but a debug session's `dabt` catch freezes the machine there (`ngage_sess.py del dabt`, `cont`).
 Tests: `tests/nokia9500_ir_test.c`, `tests/nokia9500_board_test.py` Ra2Irda.
 
+### Camera (2026-12-22)
+
+The Camera application is on the cover only (lid closed). Viewfinder and photos work with a board test pattern
+(`nokia9500_cam.c`, frame logic `nokia9500_camif.h`): a photo is saved as Image.jpg and shown [V run]. The path is Camera -> CaeEngine -> ECam -> CamServerCore -> CamLdd / CamPdd -> the sensor (I2C
+0x3C) and the OMAP camera interface (0xFFFB6800, DMA request 20); the JPEG encoder runs on the ARM. **No DSP in it** [V].
+
+What CamPdd needs from the board, each found as a hang:
+- Frames come and end whether or not a DMA is armed: the driver arms it in the interrupt of a frame end (0x5010F6BC).
+  Without that: blank viewfinder.
+- The sensor forgets its registers on its reset line (CAMIF GPIO bit 0 = 0): the driver writes only registers that
+  differ from its table and starts from the last write. Without that: the second opening hangs.
+- A frame is as long as the size in sensor register 3 says, not as the DMA (which is longer), and a 640x480 frame has
+  to arrive whole: the driver compares the byte count and asks again. Without that: "Saving to Images" for ever.
+
+**Set "Camera sounds" to Off first** (Camera: Options > Settings; it is On by default, and the profile makes no
+difference [V owner]). With it On, the shutter tone kills Camera's MMFControllerProxyServer thread (NULL load at
+0x507D95C8 in BridgeApi.dll, no DSP: H-ra2-bal); the photo is saved, then Camera waits for that thread for ever [V run].
+A debug session's `dabt` catch freezes the whole machine there; the windows (ngage_phone, ngage_wall) do not arm it.
+Probable cause [inferred]: the stand-in skips Bal ord 9 (load the node from Dsp_image.dof), but ords 20 / 21, which read
+that node's data through BridgeApi ord 15, are still the phone's own. Returning 0 from them too was not tried [doubt].
+
+**Video does not work and needs the DSP:** Options > Change mode > Video kills the application's
+MMFControllerProxyServer thread (NULL load at 0x507D9610 in BridgeApi.dll: the DSP node enumeration, no DSP object,
+H-ra2-bal) and Camera then waits for ever [V run]; which node it asks for (H.263, AMR) was not read [doubt].
+The way there is the phone's own Dsp_image.dof on the C55x core (`src/c55x`, so far on the Nokia 770 / N800 boards),
+in place of H-ra2-dsp-boot and H-ra2-bal; that would give sound as well.
+
+Test: `tests/nokia9500_cam_test.c` (written, not yet run).
+
 ## Hacks and unfinished work (state of 2026-11-18, commit 320ed9e and after)
 
 ### Hacks on the board (details and the real implementation in docs/hacks.md)
@@ -185,6 +214,7 @@ Tests: `tests/nokia9500_ir_test.c`, `tests/nokia9500_board_test.py` Ra2Irda.
 | H-ra2-doc | M-Systems TrueFFS (DiskOnChip.dll) as an API stand-in over a board block device; **no persistence**: C: is the factory FAT image each boot, so the lock code query and the first-start wizard come back every time |
 | H-ra2-xbus-modem | the cellular modem: a peer on UART2 speaking XBUS framing, ISI answered from `src/qemu-ngage/isi-replies-ra2.txt` (a table, not a modem model: no network, no calls, no SMS) |
 | H-ra2-kbc | the QWERTY keyboard controller (I2C 0x56) as a byte FIFO; other controller events (0xF0-0xF3) and writes from EKeyb not modelled |
+| H-ra2-cam | the camera: a test pattern as the picture, the sensor a register store (zoom, brightness, contrast have no effect); no video recording |
 | H-ra2-aic23 | the TLV320AIC23 codec on I2C 0x1A: registers kept, **no audio** |
 | H-ra2-dsp-boot | the C55x DSP is not emulated: the boot-word poll in Ehwaomap.pdd is patched out |
 | H-ra2-ir | OMAP UART3's IrDA (SIR) block: a model of what Euart3.pdd reads; the end of a TX frame is its echo (IIR bit 2); UDP link only |
@@ -215,7 +245,7 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
   Select -> Save ("Contacts not ready": the SIM phonebook path is not answered).
 - No persistence (see H-ra2-doc); the clock is the host's (the RTC holds UTC: the board runs QEMU in the UTC
   time zone, H-ra2-rtc-utc; before, it showed local + twice the host offset); no network/calls/SMS,
-  no audio, no camera, no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
+  no audio, camera without video (above), no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
 - The start-up logo appears only on the inner display; whether the real phone shows one on the cover
   is not known.
 - The 0x1C 2D request of object 0x65 carries what looks like stale DSP-plug-in text; owner unknown.

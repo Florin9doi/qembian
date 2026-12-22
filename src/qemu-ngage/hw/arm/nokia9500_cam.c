@@ -6,6 +6,10 @@
  *   registers 0..0x7F one by one and later writes back the ones that differ from its table (0x5010da0c), the
  *   protocol of the 6600's sensor (ngage_cam.c) over the OMAP I2C controller instead of GPIO lines.
  *
+ * Works only with Camera's own setting Options > Settings > "Camera sounds" Off (it is On by default), whatever the
+ * profile [V owner]: there is no DSP to play the shutter tone, the thread that plays it dies (NULL load at 0x507D95C8 in
+ * BridgeApi.dll, H-ra2-bal) and Camera, after saving the photo, waits for it for ever [V run].
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
@@ -18,6 +22,7 @@
 #include "qemu/timer.h"
 #include "ngage_cam.h"
 #include "nokia9500_cam.h"
+#include "nokia9500_camif.h"
 
 #define TYPE_RA2_SENSOR "nokia9500-cam-sensor"
 OBJECT_DECLARE_SIMPLE_TYPE(Ra2Sensor, RA2_SENSOR)
@@ -69,11 +74,6 @@ static void sensor_class_init(ObjectClass *oc, const void *data)
     k->recv = sensor_recv;
 }
 
-static void sensor_realize_regs(Ra2Sensor *s)
-{
-    s->regs[1] = 0x02;              /* the self-test (CamPdd 0x5010eb34) wants bit 1 of register 1 [V code; meaning I] */
-}
-
 static const TypeInfo sensor_info = {
     .name = TYPE_RA2_SENSOR,
     .parent = TYPE_I2C_SLAVE,
@@ -95,36 +95,33 @@ type_init(sensor_register)
  * and waits for the end-of-frame event (IT_STATUS bit 1, enabled by MODE bit 5); its ISR (0x5010F400) takes the
  * frame's length from the DMA's progress [V run + code].
  *
- * The model: while the clock and DMA run, a frame of the test pattern (ngage_cam_pattern: YUV 4:2:2, the size from
- * the DMA channel reading CAMDATA) every 50 ms; the DMA request is held while the frame has words left; the last
- * word read raises end-of-frame.
+ * The model: while the clock and DMA run, the sensor sends a frame of the test pattern every 50 ms (nokia9500_camif.h),
+ * its size and format from the sensor's register 3 (RGB565 for the RGB formats [inferred]: the phone was only seen to
+ * use YUV). The driver arms the DMA in the interrupt of a frame end and then
+ * restarts the interface (FIFO reset), so frames have to come and end without a DMA too. It counts what the DMA wrote
+ * from CPC as the last element's address (0x5010F280: CPC - start + 4) [V], hence omap_dma_cpc_last.
  */
 #define RA2_CAMIF_BASE   0xfffb6800
-#define RA2_CAMDATA      (RA2_CAMIF_BASE + 0x10)
 #define CAMIF_CTRLCLOCK  0
 #define CAMIF_IT_STATUS  1
 #define CAMIF_MODE       2
 #define CAMIF_STATUS     3
 #define CAMIF_CAMDATA    4
+#define CAMIF_GPIO       5              /* bit 0: the sensor out of reset */
 #define CLK_LCLK         0x80
 #define MODE_EN_DMA      0x100
 #define MODE_EN_FIFO_FULL 0x20000
 #define MODE_RAZ_FIFO    0x40000
-#define IT_V_UP          0x01
-#define IT_V_DOWN        0x02
 #define RA2_CAM_FRAME_NS (50 * 1000 * 1000)
-#define RA2_DMA_BASE     0xfffed800
-#define RA2_DMA_CHANS    9
-#define RA2_CAM_MAX      (640 * 480 * 2)
 
 typedef struct Ra2CamIf {
     MemoryRegion mr;
+    Ra2Sensor *sensor;
     uint32_t regs[8];
     qemu_irq irq, drq;
     QEMUTimer *timer;
     uint8_t *buf;
-    uint32_t len, pos, frames;
-    bool in_frame;
+    Ra2CamFrame frame;
 } Ra2CamIf;
 
 static bool camif_streaming(Ra2CamIf *s)
@@ -137,59 +134,30 @@ static void camif_update(Ra2CamIf *s)
     uint32_t mode = s->regs[CAMIF_MODE];
     uint32_t en = (mode >> 4 & 0xf) | (mode & MODE_EN_FIFO_FULL ? 0x10 : 0);
 
-    qemu_set_irq(s->irq, (s->regs[CAMIF_IT_STATUS] & en) != 0);
-    qemu_set_irq(s->drq, s->in_frame && s->pos < s->len);
-}
-
-/* the transfer of the enabled DMA channel reading CAMDATA, in bytes (0 = none armed) */
-static uint32_t camif_dma_len(void)
-{
-    for (int ch = 0; ch < RA2_DMA_CHANS; ch++) {
-        hwaddr b = RA2_DMA_BASE + 0x40 * ch;
-        uint16_t csdp, ccr, sl, su, cen, cfn;
-
-        address_space_read(&address_space_memory, b + 0x02, MEMTXATTRS_UNSPECIFIED, &ccr, 2);
-        address_space_read(&address_space_memory, b + 0x08, MEMTXATTRS_UNSPECIFIED, &sl, 2);
-        address_space_read(&address_space_memory, b + 0x0a, MEMTXATTRS_UNSPECIFIED, &su, 2);
-        if (!(ccr & 0x80) || ((uint32_t)su << 16 | sl) != RA2_CAMDATA) {
-            continue;
-        }
-        address_space_read(&address_space_memory, b + 0x00, MEMTXATTRS_UNSPECIFIED, &csdp, 2);
-        address_space_read(&address_space_memory, b + 0x10, MEMTXATTRS_UNSPECIFIED, &cen, 2);
-        address_space_read(&address_space_memory, b + 0x12, MEMTXATTRS_UNSPECIFIED, &cfn, 2);
-        return MIN((uint64_t)cen * cfn << (csdp & 3), RA2_CAM_MAX);
-    }
-    return 0;
-}
-
-static void camif_frame_end(Ra2CamIf *s)
-{
-    s->in_frame = false;
-    s->regs[CAMIF_IT_STATUS] |= IT_V_DOWN;
-    s->frames++;
-    camif_update(s);
+    qemu_set_irq(s->irq, (s->frame.events & en) != 0);
+    qemu_set_irq(s->drq, ra2_cam_frame_drq(&s->frame));
 }
 
 static void camif_tick(void *opaque)
 {
     Ra2CamIf *s = opaque;
+    uint8_t reg3 = s->sensor->regs[RA2_CAM_REG_SIZE];
+    unsigned w, h;
 
     if (!camif_streaming(s)) {
         return;
     }
-    if (s->in_frame) {                  /* the DMA did not take the whole frame in a frame time: end it anyway */
-        camif_frame_end(s);
-    } else {
-        s->len = camif_dma_len();
-        if (s->len) {
-            ngage_cam_pattern(s->buf, s->len, s->frames, false);
-            qemu_log_mask(LOG_UNIMP, "nokia9500-camif: frame %u, %u bytes\n", s->frames, s->len);
-        }
-        s->pos = 0;
-        s->in_frame = s->len != 0;
-        s->regs[CAMIF_IT_STATUS] |= IT_V_UP;
-        camif_update(s);
+    if (!ra2_cam_size(reg3, &w, &h)) {
+        qemu_log_mask(LOG_UNIMP, "nokia9500-camif: unknown picture size, sensor reg 03 = %02x\n", reg3);
+        w = 160;
+        h = 120;
     }
+    if (ra2_cam_frame_tick(&s->frame, w * h * 2)) {
+        ngage_cam_pattern_wh(s->buf, w, h, s->frame.frames, reg3 & 2 ? CAM_FMT_RGB565 : CAM_FMT_YUV);
+        qemu_log_mask(LOG_UNIMP, "nokia9500-camif: frame %u, %ux%u, sensor reg 03 = %02x\n", s->frame.frames, w, h,
+                      reg3);
+    }
+    camif_update(s);
     timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RA2_CAM_FRAME_NS);
 }
 
@@ -199,22 +167,19 @@ static uint64_t camif_read(void *opaque, hwaddr a, unsigned size)
     uint32_t v = a < 0x20 ? s->regs[a / 4] : 0;
 
     switch (a / 4) {
-    case CAMIF_CAMDATA:
-        v = 0;
-        if (s->in_frame && s->pos < s->len) {
-            v = ldl_le_p(s->buf + s->pos);
-            s->pos += 4;
-            if (s->pos >= s->len) {
-                camif_frame_end(s);
-            }
-        }
-        return v;
+    case CAMIF_CAMDATA: {
+        int32_t at = ra2_cam_frame_read(&s->frame);
+
+        camif_update(s);
+        return at < 0 ? 0 : ldl_le_p(s->buf + at);
+    }
     case CAMIF_IT_STATUS:
-        s->regs[CAMIF_IT_STATUS] = 0;
+        v = s->frame.events;
+        s->frame.events = 0;
         camif_update(s);
         break;
     case CAMIF_STATUS:
-        v = s->in_frame ? 1 : 0;        /* VSTATUS: inside a frame [I] */
+        v = s->frame.in_frame;          /* VSTATUS: inside a frame [I] */
         break;
     }
     qemu_log_mask(LOG_UNIMP, "nokia9500-camif: R %02x -> %08x\n", (unsigned)a, v);
@@ -230,8 +195,11 @@ static void camif_write(void *opaque, hwaddr a, uint64_t val, unsigned size)
         return;
     }
     s->regs[a / 4] = val;
+    if (a / 4 == CAMIF_GPIO && !(val & 1)) {
+        ra2_cam_sensor_reset(s->sensor->regs);
+    }
     if (a / 4 == CAMIF_MODE && (val & MODE_RAZ_FIFO)) {
-        s->in_frame = false;            /* reset the FIFO: the frame being sent is dropped */
+        s->frame.in_frame = false;      /* reset the FIFO: the frame being sent is dropped */
         s->regs[CAMIF_MODE] &= ~MODE_RAZ_FIFO;
     }
     if (camif_streaming(s)) {
@@ -240,7 +208,7 @@ static void camif_write(void *opaque, hwaddr a, uint64_t val, unsigned size)
         }
     } else {
         timer_del(s->timer);
-        s->in_frame = false;
+        s->frame.in_frame = false;
     }
     camif_update(s);
 }
@@ -257,9 +225,11 @@ void ra2_cam_init(struct omap_mpu_state_s *mpu)
     I2CSlave *i2c = i2c_slave_create_simple(omap_i2c_bus(mpu->i2c[0]), TYPE_RA2_SENSOR, 0x3c);
     Ra2CamIf *s = g_new0(Ra2CamIf, 1);
 
-    sensor_realize_regs(RA2_SENSOR(i2c));
+    s->sensor = RA2_SENSOR(i2c);
+    ra2_cam_sensor_reset(s->sensor->regs);
     s->irq = qdev_get_gpio_in(mpu->ih[0], OMAP_INT_CAMERA);
     s->drq = mpu->drq[OMAP_DMA_CAMERA_IF_RX];
+    omap_dma_cpc_last(mpu->dma, OMAP_DMA_CAMERA_IF_RX);
     s->buf = g_malloc0(RA2_CAM_MAX);
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, camif_tick, s);
     memory_region_init_io(&s->mr, NULL, &camif_ops, s, "omap1510.camif", 0x100);

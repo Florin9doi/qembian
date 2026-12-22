@@ -225,7 +225,8 @@ MODELS = {
         code=(0x5000df9c, 0x51200000),
         vectors=0xffff0000,                 # high vectors (the low catches never hit) [V]
         panic=0x500d9d48,                   # EUser RThread::Panic(cat, reason): r1 = category [V: IsaApi 4]
-        ttb=0x10000000),                    # [I]
+        sdram=(0x10000000, 0x04000000),     # 64 MB (bootstrap bank table) [V]
+        ttb=0x10568000),                    # [V run: L1 table found in RAM, agrees with gva2gpa]
     'nokia7710': dict(
         machine='nokia7710', root=ROOT / 'eka1/rm12/core',
         rom=ROOT / 'eka1/rm12/core/ROM.bin', ppm=ROOT / 'eka1/rm12/images',
