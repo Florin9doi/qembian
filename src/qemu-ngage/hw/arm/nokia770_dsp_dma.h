@@ -1,0 +1,167 @@
+/*
+ * Nokia 770 DSP: the DSP's own DMA controller (I/O 0C00h, 6 channels of 32 registers) and McBSP1's frame clock, as far
+ * as the DSP program uses them for sound.  Pure helpers, unit-tested in tests/c55x.
+ *
+ * Register layout and bits are those of TI's C55x DMA controller (CSDP, CCR, CICR, CSR, ...) [V 770 program:
+ * _Configure_DMA 10E434h writes them in this order; its values make sense only so: 2 elements a frame, 240 frames,
+ * destination 11804h = byte address of McBSP1's DXR2 (I/O 8C02h), frame index -3 back from DXR1 to DXR2].
+ */
+#ifndef NOKIA770_DSP_DMA_H
+#define NOKIA770_DSP_DMA_H
+
+#include <stdint.h>
+#include "c55x.h"
+
+enum { DMA_CSDP, DMA_CCR, DMA_CICR, DMA_CSR, DMA_CSSA_L, DMA_CSSA_U, DMA_CDSA_L, DMA_CDSA_U, DMA_CEN, DMA_CFN,
+       DMA_CSFI, DMA_CSEI, DMA_CSAC, DMA_CDAC, DMA_CDEI, DMA_CDFI };
+
+#define C55_DMA_BASE    0x0c00
+#define C55_DMA_CH      6
+#define C55_DMA_EN      (1u << 7)               /* CCR */
+#define C55_DMA_FS      (1u << 5)               /* CCR: a whole frame at each event */
+#define C55_DMA_AUTO    (1u << 8)
+#define C55_DMA_REPEAT  (1u << 9)
+#define C55_DMA_ENDPROG (1u << 11)
+#define C55_DMA_HALF    (1u << 2)               /* CICR and CSR */
+#define C55_DMA_FRAME   (1u << 3)
+#define C55_DMA_LAST    (1u << 4)               /* the last frame of the block starts */
+#define C55_DMA_BLOCK   (1u << 5)
+#define C55_EVT_XMIT1   8                       /* CCR's event number: McBSP1 transmit [V CCR D968h for playing] */
+#define C55_EVT_RECV1   9                       /* receive [V CCR F969h / C949h for recording] */
+
+typedef struct {
+    uint16_t r[C55_DMA_CH][0x20];
+    struct { uint32_t src, dst; uint32_t el, fr; int on; } w[C55_DMA_CH];       /* the running transfer;
+                                                 * on: 1 running, 2 waiting for ENDPROG */
+} C55Dma;
+
+typedef struct {
+    void *opaque;
+    uint16_t (*rd)(void *opaque, int port, uint32_t byte_addr);         /* port: CSDP's code; 3 = peripherals */
+    void (*wr)(void *opaque, int port, uint32_t byte_addr, uint16_t v);
+} C55DmaBus;
+
+/* the CPU vector of each channel's interrupt [V channel 1: _dma_output's set-up enables IER0 bit 9; the others
+ * inferred from TI's OMAP5910 DSP interrupt table] */
+static inline int c55_dma_vector(int ch)
+{
+    static const uint8_t v[C55_DMA_CH] = { 18, 9, 20, 21, 14, 15 };
+    return v[ch];
+}
+
+static inline void c55_dma_load(C55Dma *d, int ch)
+{
+    const uint16_t *r = d->r[ch];
+    d->w[ch].src = (uint32_t)r[DMA_CSSA_U] << 16 | r[DMA_CSSA_L];
+    d->w[ch].dst = (uint32_t)r[DMA_CDSA_U] << 16 | r[DMA_CDSA_L];
+    d->w[ch].el = d->w[ch].fr = 0;
+    /* taking the register set clears ENDPROG: free to be programmed again [V 770 program: _DAD_FrameCompleted writes the
+     * next source address and then sets the bit again, for every block (10BA42h, 10BADFh)] */
+    d->r[ch][DMA_CCR] &= (uint16_t)~C55_DMA_ENDPROG;
+}
+
+static inline uint16_t c55_dma_read(C55Dma *d, uint16_t a)
+{
+    int ch = (a - C55_DMA_BASE) >> 5, n = a & 0x1f;
+    uint16_t v = d->r[ch][n];
+    switch (n) {
+    case DMA_CSR: d->r[ch][n] = 0; return v;    /* read clears */
+    case DMA_CSAC: return (uint16_t)d->w[ch].src;
+    case DMA_CDAC: return (uint16_t)d->w[ch].dst;
+    default: return v;
+    }
+}
+
+static inline void c55_dma_write(C55Dma *d, uint16_t a, uint16_t v)
+{
+    int ch = (a - C55_DMA_BASE) >> 5, n = a & 0x1f;
+    d->r[ch][n] = v;
+    if (n == DMA_CCR) {
+        if (!(v & C55_DMA_EN)) {
+            d->w[ch].on = 0;
+        } else if (!d->w[ch].on || (d->w[ch].on == 2 && (v & C55_DMA_ENDPROG))) {
+            c55_dma_load(d, ch);
+            d->w[ch].on = 1;
+        }
+    }
+}
+
+/* the next address after an element [V TI: 1 post-increment, 2 element index, 3 element and frame index; an index of 1
+ * is the next byte, so the step is size + index - 1] */
+static inline uint32_t c55_dma_next(uint32_t a, int mode, int size, int16_t ei, int16_t fi, int end_of_frame)
+{
+    switch (mode) {
+    case 1: return a + size;
+    case 2: return a + size + ei - 1;
+    case 3: return a + size + (end_of_frame ? fi : ei) - 1;
+    default: return a;
+    }
+}
+
+/* one synchronisation event; returns the channels (bit n) whose interrupt it raises */
+static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
+{
+    unsigned irq = 0;
+    for (int ch = 0; ch < C55_DMA_CH; ch++) {
+        uint16_t *r = d->r[ch];
+        if (d->w[ch].on != 1 || (r[DMA_CCR] & 0x1f) != event || !r[DMA_CEN] || !r[DMA_CFN]) {
+            continue;
+        }
+        uint16_t st = 0;
+        int size = 1 << (r[DMA_CSDP] & 3);      /* 1, 2 or 4 bytes; 8-bit elements are not modelled [doubt] */
+        size = size < 2 ? 2 : size > 4 ? 4 : size;
+        if (!d->w[ch].el && d->w[ch].fr == r[DMA_CFN] - 1u) {
+            st |= C55_DMA_LAST;
+        }
+        do {
+            for (int k = 0; k < size; k += 2) {
+                bus->wr(bus->opaque, r[DMA_CSDP] >> 9 & 15, d->w[ch].dst + k,
+                        bus->rd(bus->opaque, r[DMA_CSDP] >> 2 & 15, d->w[ch].src + k));
+            }
+            int eof = ++d->w[ch].el >= r[DMA_CEN];
+            d->w[ch].src = c55_dma_next(d->w[ch].src, r[DMA_CCR] >> 12 & 3, size, r[DMA_CSEI], r[DMA_CSFI], eof);
+            d->w[ch].dst = c55_dma_next(d->w[ch].dst, r[DMA_CCR] >> 14 & 3, size, r[DMA_CDEI], r[DMA_CDFI], eof);
+            if (eof) {
+                d->w[ch].el = 0;
+                d->w[ch].fr++;
+                st |= C55_DMA_FRAME | (d->w[ch].fr == (r[DMA_CFN] + 1u) / 2 ? C55_DMA_HALF : 0);
+            }
+        } while ((r[DMA_CCR] & C55_DMA_FS) && d->w[ch].el);
+        if (d->w[ch].fr >= r[DMA_CFN]) {
+            st |= C55_DMA_BLOCK;
+            /* auto-initialisation: with REPEAT at once, else when the program has set ENDPROG, before or after this */
+            if ((r[DMA_CCR] & C55_DMA_AUTO) && (r[DMA_CCR] & (C55_DMA_REPEAT | C55_DMA_ENDPROG))) {
+                c55_dma_load(d, ch);
+            } else if (r[DMA_CCR] & C55_DMA_AUTO) {
+                d->w[ch].on = 2;
+            } else {
+                d->w[ch].on = 0;
+                r[DMA_CCR] &= (uint16_t)~C55_DMA_EN;
+            }
+        }
+        st &= r[DMA_CICR];
+        r[DMA_CSR] |= st;
+        irq |= st ? 1u << ch : 0;
+    }
+    return irq;
+}
+
+/* what follows the 16 MB in a snapshot of the running DSP (N770_C55X_SNAPMSG); only for tools of the same build */
+#define C55_SNAP_MAGIC  0x35355843u
+typedef struct {
+    uint32_t magic;
+    C55xRegs regs;
+    int idle, stack_mode;
+    uint16_t mmr_mem[0x60];
+    uint16_t io[0x10000];
+    C55Dma dma;
+} C55Snap;
+
+/* McBSP1's frame rate from its sample rate generator: SRGR1 (I/O 8C0Bh) CLKGDV, SRGR2 (8C0Ah) FPER, 12 MHz in
+ * [V SRGR 307Ch 0001h: 12 MHz / 2 / 125 = 48 kHz, the codec's rate] */
+static inline unsigned c55_mcbsp_rate(uint16_t srgr1, uint16_t srgr2)
+{
+    return 12000000u / ((srgr1 & 0xff) + 1u) / ((srgr2 & 0xfff) + 1u);
+}
+
+#endif

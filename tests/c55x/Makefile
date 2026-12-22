@@ -1,0 +1,47 @@
+# Host tests of the C55x core and the image scanner: make -C tests/c55x [check]
+CC ?= gcc
+CFLAGS ?= -std=c11 -Wall -Wextra -O2
+CORE = ../../src/c55x/c55x.c ../../src/c55x/c55x_ops.c ../../src/c55x/c55x_fused.c
+OUT ?= .
+
+all: $(OUT)/test_c55x $(OUT)/c55x_scan
+
+$(OUT)/test_c55x: test_c55x.c $(CORE) ../../src/c55x/c55x.h ../../src/c55x/c55x_ops.h ../../src/c55x/c55x_fused_tab.h
+	$(CC) $(CFLAGS) -I../../src/c55x -o $@ test_c55x.c $(CORE)
+
+$(OUT)/c55x_scan: ../../tools/c55x/c55x_scan.c $(CORE)
+	$(CC) $(CFLAGS) -o $@ ../../tools/c55x/c55x_scan.c $(CORE)
+
+check: $(OUT)/test_c55x
+	$(OUT)/test_c55x
+
+# dis55 oracle (needs TI's C5500 CGT, never in the repo; skipped without it): every instruction length of the
+# 770's DSP image, and every fused pair's halves, against TI's tools. The listing goes to $TMPDIR, not the tree.
+C55X_CGT ?= $(HOME)/ti/c5500_4.4.1/c5500_4.4.1/bin
+C55X_IMAGE ?= ../../build/n770x/x_rootfs/lib/dsp/avs_kernel.out
+ORACLE_DIS ?= $(or $(TMPDIR),/tmp)/c55x-oracle-img.dis
+oracle: $(OUT)/c55x_oracle $(OUT)/c55x_rowid
+	@if [ ! -x "$(C55X_CGT)/dis55" ] || [ ! -f "$(C55X_IMAGE)" ]; then echo "oracle: skipped (no TI CGT or image)"; \
+	else "$(C55X_CGT)/dis55" "$(C55X_IMAGE)" > "$(ORACLE_DIS)" && $(OUT)/c55x_oracle "$(ORACLE_DIS)" && \
+	C55X_CGT="$(C55X_CGT)" python3 ../../tools/c55x/fused_check.py "$(ORACLE_DIS)" $(OUT)/c55x_oracle | tail -1; fi
+
+$(OUT)/c55x_oracle: ../../tools/c55x/c55x_oracle.c $(CORE)
+	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_oracle.c $(CORE)
+
+$(OUT)/c55x_run: ../../tools/c55x/c55x_run.c $(CORE) ../../src/c55x/c55x.h
+	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_run.c $(CORE)
+
+$(OUT)/c55x_rowid: ../../tools/c55x/c55x_rowid.c $(CORE)
+	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_rowid.c $(CORE)
+
+$(OUT)/c55x_vec: ../../tools/c55x/c55x_vec.c $(CORE) ../../src/c55x/c55x.h
+	$(CC) $(CFLAGS) -I../../src/c55x -o $@ ../../tools/c55x/c55x_vec.c $(CORE)
+
+# the worked examples of TI's SPRU374G on the core (needs the CGT and the manual's text, neither in the repo):
+# make examples SPRU374_TXT=/path/spru374g.txt
+examples: $(OUT)/c55x_vec
+	@if [ ! -x "$(C55X_CGT)/masm55" ] || [ ! -f "$(SPRU374_TXT)" ]; then echo "examples: skipped (no TI CGT or manual)"; \
+	else C55X_CGT="$(C55X_CGT)" python3 ../../tools/c55x/spru374_check.py "$(SPRU374_TXT)" $(OUT)/c55x_vec; fi
+
+clean:
+	rm -f $(OUT)/test_c55x $(OUT)/c55x_scan

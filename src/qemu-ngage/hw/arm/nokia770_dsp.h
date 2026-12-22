@@ -10,5 +10,6 @@
 /* omap2: the N800's OMAP2420 (mailbox and MMU registers are others); else the 770's OMAP1710 */
 void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool omap2);
 void n770_dsp_reset(void);
+void n770_dsp_select(const char *mode);    /* "c55x": the C55x core runs the DSP program (770 only) */
 
 #endif

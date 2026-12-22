@@ -1,0 +1,209 @@
+# c55x: a TMS320C55x DSP interpreter
+
+A functional (not cycle-exact) interpreter for the C55x DSP core of the OMAP1510/1610/1710/2420. It's written
+in plain C with no QEMU dependency, so a board can run the phone's own DSP program instead of a stand-in that
+answers on the DSP's behalf. **Status:** with `-M nokia770,...,dsp=c55x` the Nokia 770's own DSP program boots, enables
+its four gateway tasks and plays the start-up tune correctly, but about 3.7 times slower than real time, so live sound
+stutters. The gateway stand-in stays the default.
+
+| File | What |
+|---|---|
+| `c55x.h` | API: `C55xBus` callbacks, registers, `c55x_step/run/reset/set_irq`, `c55x_decode/disas` |
+| `c55x_ops.c/.h` | Opcode table: all 393 rows of SPRU374G Table 6-1, transcribed |
+| `c55x.c` | Decoder (table compiled into mask/value per first byte) and interpreter |
+| `../../tests/c55x/` | Host tests (`make -C tests/c55x check`) |
+| `c55x_fused.c`, `c55x_fused_tab.h` | The fused parallel pairs 88h-8Fh, rebuilt into their two instructions |
+| `c55x_boot.h` | When the board may start the DSP |
+| `../qemu-ngage/hw/arm/nokia770_dsp.c` | The 770's board side: mailbox, timer, McBSP1 to QEMU audio, debug options |
+| `../qemu-ngage/hw/arm/nokia770_dsp_dma.h` | The DSP's DMA controller and McBSP frame rate, pure and unit-tested |
+| `../../tools/c55x/c55x_scan.c` | Decodes a DSP image's code (TI COFF) and reports coverage and branch checks |
+| `../../tools/c55x/c55x_run.c` | Replays a memory snapshot of the 770's DSP on the host: traces, probes, sound to a file |
+| `../../tools/c55x/c55x_vec.c`, `spru374_check.py` | Runs the worked examples of SPRU374G against the core |
+
+## Sources
+
+- TI SPRU374G (mnemonic instruction set): Table 6-1 opcodes, Table 6-2 fields, and the per-instruction pages
+  for RPTB, INTR and CALL.
+- TI SPRU371F (CPU reference): status bits, memory-mapped register map, stack configurations, interrupt
+  vectors, addressing modes and the M40/SATD/SXMD rules.
+- **debauer/c55x_emulator** (MIT, https://github.com/debauer/c55x_emulator) is a C55x emulator for a Zen Touch
+  player that runs TI dis55 text, not binary code. It has no decoder, so nothing of it is used for decoding.
+  Its Rust core was used as a second opinion where TI's text is unclear. Code comments mark these places
+  `[X debauer]`, and the ones adapted from it say "adapted from debauer/c55x_emulator, MIT, FILE":
+  - CARRY of add and subtract (no-borrow convention, bit 31/39): agreed with mine.
+  - CARRY of the `<< #16` forms (an addition only sets it, a subtraction only clears it): adapted, `expr.rs`.
+  - `rnd()` with RDM=1, round to nearest even: adapted, `dsp.rs`.
+  - SMUL: 8000h×8000h saturates only with SATD and always reports an overflow: adapted, `dsp.rs`.
+  - dbl(Lmem): the addressed word is the MSW and the LSW is at address XOR 1 (it cites SWPU073E 3.3.2).
+    Adapted from `mem.rs`; my first guess (MSW at the even address) was wrong for odd addresses.
+  - Circular addressing (one wrap by ±BK; indexed forms wrap too) and the ARMS short forms: `addr.rs`, agreed.
+  - Overflow tested on the full result against 32 or 40 bits: `dsp.rs saturate_acc`, agreed.
+
+Markers in the code: `[V spru374/spru371 ...]` read in TI's text; `[X debauer]` cross-checked as above;
+`[inferred]` a best guess with its reason; `[doubt]` an open question.
+
+## Model
+
+- **Program space**: 24-bit byte addresses. Instructions are 1–6 bytes, plus a 2-byte extension
+  (`*abs16(#k16)`, `port(#k16)`, `*ARn(#K16)`, `*+ARn(#K16)`, `*CDP(#K16)`, `*+CDP(#K16)`) or a 3-byte one
+  (`*(#k23)`), so up to 7 bytes.
+- **Data space**: 23-bit word addresses. Words 0–5Fh are the CPU registers (the MMR map in `mmr_ptr`).
+- **I/O space**: 16-bit, used through `port()`.
+- **Parallel pairs**: the second instruction carries E=1. Both run against the same starting registers.
+  Their register changes are merged bit by bit, and their memory writes are held until both have read.
+- **RPT**: RPTC+1 executions. **RPTB/RPTBLOCAL**: two levels, BRC0, then BRC1 loaded from BRS1, with the
+  end address taken from pmad. A branch out of a loop ends it.
+- **Calls, interrupts, RETI**: the stack frames SPRU374 shows. Both slow-return stack modes are modelled
+  (dual, and the 32-bit stack where SP and SSP move together); fast return through RETA/CFCT is a rough draft.
+- **Address phase.** AADD/ASUB/AMOV/AMAR in a pair run before the partner reads its operands, but the partner's own
+  addresses use the pointers from before the pair [verified: DSP/BIOS queue and semaphore code].
+- **ARMS** changes only single-operand pointers. The dual (Xmem/Ymem) modes ignore it, also inside a fused pair.
+- **Decoded units** are cached by PC. An entry is compared with memory again at each `c55x_run` and after a DSP write
+  into a line that holds decoded code.
+- **Waiting loops.** `c55x_run` ends its slice when a loop comes back with the same registers and no write or I/O access:
+  only the outside can end it (DSP/BIOS idles by polling IFR and IER).
+- **IDLE**: stops `c55x_step` until an enabled interrupt arrives.
+- **Unknown or unimplemented opcode**: `bus->trap(pc, bytes, why)` is called and the step returns
+  `C55X_TRAP`. Nothing is ever silently skipped.
+
+## Checks
+
+| Check | Result |
+|---|---|
+| `make -C tests/c55x check` | 294 checks, 0 failed |
+| `make -C tests/c55x examples SPRU374_TXT=FILE` (the manual's text, not in the repo) | 105 worked examples, 96 agree; the other 9 are listed as errors of the manual; 24 not assembled |
+| `make -C tests/c55x oracle` (TI's dis55/masm55, not in the repo) | 35,397 instruction lengths and 280 fused pairs of the 770's image, 0 differ |
+| Start-up tune on the board | coherence with the source file 0.99 and more in every quarter second up to the fade-out |
+| Tones through the DSP's converter, equaliser and compressor | 440, 1000, 3000 Hz: distortion and noise -37 to -41 dB |
+
+`c55x_scan` on `avs_kernel.out`:
+
+```
+code sections: 15, 114838 bytes; decoded by linear sweep from 2222 symbols: 115075 bytes (100.2%)
+instructions: 39916, unknown-opcode stops: 1, E-bit (parallel second halves): 2433
+table rows: 396, implemented 395; rows used by this image: 258, of them implemented 258
+dynamic-free static coverage: 39636 of 39916 instructions use an implemented row (99.3%)
+PC-relative branches: 2792; target on an instruction start if base = next insn: 2749 (98.5%), base = this insn: 1004 (36.0%)
+absolute P24 branches/calls: 1218, on an instruction start: 1218 (100.0%)
+```
+
+## On the 770 board: `-M nokia770,...,dsp=c55x`
+
+The board property `dsp=c55x` (`src/qemu-ngage/hw/arm/nokia770.c`) runs the DSP program on this core instead
+of the gateway stand-in. Without the property, nothing changes. The glue is in `nokia770_dsp.c`, in the block
+"draft C55x core":
+
+- **Bus.** Program bytes and data words go through the existing `dsp_rd`/`dsp_wr`: internal RAM directly,
+  the rest through the DSP MMU's TLB. Data word W is DSP byte 2W. The program byte at an even address is
+  the halfword's high byte [verified: the words at 102A8h are the image's bytes 04 46 B3 E6].
+- **Start.** RSTCT1 bit 2 (DSP_RST) stays set from the boot loader on, so there is no release edge to see.
+  - The boot loader's small program (vector FFFE00h) starts once the vector reads the same, nonzero, on two
+    polls in a row (`c55x_boot.h`: a single read once caught a half-written vector, BF AC C0 3F). It runs
+    12 instructions to IDLE.
+  - When the vector changes to the kernel's (0102A9h), `.text` may still be loading. The loader writes
+    `.hwi_vec` as one section among others: started at once, a call into `.text` found zeros. So the change
+    only arms a start, made when the ARM sends its first mailbox command (DSPCFG, 7000h) [inferred].
+- **I/O space** (logged once per address with the PC when not modelled):
+  - Mailbox: F800h A2D data, F802h A2D command, F804h/F806h D2A data/command, F80Ch-F810h full flags. Its interrupt is
+    vector 5, a level that stays up until the DSP enters it: DSP/BIOS clears IFR while it starts, with DSPCFG waiting.
+  - Timer 2800h-2804h: vector 23 every 1 ms while 2800h bit 0 is set [inferred].
+  - DMA 0C00h: six channels of 32 registers. Taking a register set clears ENDPROG; with auto-initialisation and no
+    REPEAT the channel then waits until the program sets it again [V: `_DAD_FrameCompleted` does so for every block].
+  - McBSP1 8C00h: the frame rate from SRGR1/2, a DMA event for each frame, the frames to QEMU's audio.
+  - 1404h bit 2: the I-cache is on, follows ST3 CAEN.
+- **Running.** A slice is 100 us of the DSP's own time (5,000 instructions). Late slices are made up for, 20 at most.
+  A tick holds QEMU's lock, so the ARM gets at least as long as the tick took. The ARM's driver gives up on a full
+  mailbox after about 1 ms: when it polls the flag, a slice runs at once.
+- A trap stops only the DSP. One is logged at each start (garbage vector ACC03Fh, before the loader has run) and is harmless.
+
+### Debugging
+
+Board options (environment): `N770_C55X_TRACE=1|ring`, `N770_C55X_STOP`, `N770_C55X_PROBE`, `N770_C55X_WATCH`,
+`N770_C55X_DUMP` (described where `nokia770_dsp.c` reads them), and
+- `N770_C55X_SNAP=FILE`: the DSP's 16 MB at the kernel's start;
+- `N770_C55X_SNAPMSG=N:FILE`: memory, registers, I/O and DMA just before the ARM's Nth message;
+- `N770_C55X_PCM=FILE`: the frames sent to the codec, raw 16-bit stereo at 48 kHz.
+
+`c55x_run` replays a snapshot in seconds instead of a 70 s boot (options in its source). To send sound through the DSP
+without the ARM: `-a -f`, and for each block `-l` with 0x800 words at word 218000h, `-l` with the shared buffer's header
+`2, FFFFh, 1, 1, 1, 1, 3, 800h`, and `-m` with the buffer's number. A tone that isn't a multiple of 200 Hz shows faults
+at the borders of the DSP's 240-sample blocks; a multiple hides them. Snapshots hold firmware: keep them out of the repo.
+
+### Bugs that took long to find
+
+Each has a regression test in `tests/c55x/test_c55x.c`.
+
+| Symptom | Cause |
+|---|---|
+| `_MEM_alloc` fails, `78C0 00FE` to the ARM | 9Eh/9Fh XCC conditions its own pair, not the next instruction |
+| Broken semaphores and queues, jumps into data | the address-phase order in pairs, see "Model" |
+| Noise instead of sound | the 98h suffix of a dual MAC selects LO/HI(Cmem); ARMS applied to dual pointers of fused pairs |
+| Music in wrong pieces | the third byte of a fused pair (9Ah) taken for the port-write qualifier: a load read an I/O port |
+| 200 Hz modulation of everything | the DMA model kept ENDPROG set and played the half-buffer that the DSP was refilling |
+
+### 88h–8Fh: fused parallel pairs [verified: dis55/masm55 4.4.1]
+
+They are in no TI opcode table (SPRU374G, SWPU067E Table 6-1), but they are real. TI's assembler encodes some
+common parallel pairs as one opcode of 4–6 bytes, with the fields of the two instructions packed and partly
+re-coded. For example, `8E 21 8B 10 C5 60` = `MOV XAR4,dbl(*AR1) || AADD T2,AR0` (the old stop at 101700h in
+`_DEV_match`), and `8C 21 97 14 02` = `MOV T3,*AR1 || AADD #2,AR1`.
+
+How the table was derived:
+- `tools/c55x/fused_gen.py` uses TI's C5500 CGT (installed locally, never in the repo). It takes the listing's
+  pairs plus operand and pointer-mode mutations, assembles each pair and each half with masm55, and maps every
+  bit of the two ordinary encodings to a fused bit, a constant or a lookup over up to 4 fused bits.
+- Pairs that masm55 refuses (`Illegal Parallel Pair`, and `AMOV XARx,XARy` syntax) come from dis55 on bit-flip
+  variants of the image's own instructions.
+- The output is `c55x_fused_tab.h`: 64 forms, 137 lookups.
+- `c55x_fused.c` rebuilds the two instructions; the core runs them as an ordinary pair. A bit pattern outside the
+  derived forms still traps.
+
+**Oracle** (`make -C tests/c55x oracle`, skipped without the CGT; it runs dis55 on the image):
+- Instruction lengths: before, 307 of 35,397 lines differed (280 fused, 27 rarer fused forms); after, 0.
+- The 280 fused lines' halves against masm55's encoding of dis55's half texts: 0 differ.
+- `c55x_oracle -n` compares mnemonics. It found two table errors, both fixed:
+  - Table 6-1 puts `MOV XAsrc,dbl(Lmem)` under EDh and `MOV RETA,dbl(Lmem)` as EBh `xxxx01xx`. dis55 and masm55
+    have RETA at EBh `xxxx0100` and XAsrc at EBh `XSSS0101`. Every `MOV XARx,dbl(Lmem)` in the image (hundreds)
+    had run as a RETA store.
+  - `AMOV XACsrc,XACdst` (`14 1aaa0001 1bbb0001`, 0111 = XCDP) was missing.
+  - The ~2,950 lines that remain differ only in naming (`MOV`/`MOV[40]`, `CMPU`/`CMP[U]`) or in dis55 printing
+    an XCC prefix on the instruction line.
+
+## Next steps
+
+1. **Speed.** The tune needs about 25 million instructions per DSP second. The core does about 22 million per host
+   second (i9-9820X), and only half of the time, because a tick holds QEMU's lock. First let the DSP run without the
+   lock (its own thread, the lock taken only for I/O), then make parallel pairs cheaper (40% of the units in the sound
+   code; each copies and merges the whole register set).
+2. Recording: McBSP1 receive gives silence.
+3. I/O still only stored and logged: 0E00h-0E02h (DMA, global), 1400h/1403h, 2803h, 2C00h, 3000h, 3400h-3404h
+   (watchdog), 4000h-4004h.
+4. The N800 and N810 run other DSP programs on an OMAP2420 and still use the stand-in.
+
+## Open doubts
+
+- `[verified]` 5Eh 80h: NOP_16 (dis55 4.4.1).
+- `[verified]` 88h–8Fh: fused parallel pairs, derived with masm55/dis55 4.4.1 (see above).
+- `[inferred]` The kernel's start is tied to the first ARM mailbox command; the real hardware may hold the
+  DSP in another way (DSP_EN, an MPUI boot register) that this board doesn't model.
+- `[doubt]` Where the qualifier bytes (`mmap` 98h, `port` 99h/9Ah, `.LR`/`.CR` 9Ch/9Dh) go: the code assumes
+  they follow the instruction they qualify [verified from the image: `E6 6E 05 98` in the interrupt vectors].
+- `[doubt]` E bit: the code assumes the second instruction of a pair carries it. This rests on the
+  RPTBLOCAL notes in SPRU374. The 1,800 E=1 instructions in the image are consistent with it but don't
+  prove it.
+- `[doubt]` The layout of the 8 "loop context bits" saved on calls and interrupts. A private encoding is
+  used, so it works only for code that doesn't read them.
+- `[verified]` 9Eh/9Fh XCC/XCCPART condition the preceding instruction (pair); 96h/97h the next one.
+- `[doubt]` XCC with a label: modelled as plain XCC. XCCPART false still runs the address phase [verified: the sound code].
+- `[doubt]` RPTCC is the one table row not modelled (it traps); the 770 image does not use it. PSHBOTH/POPBOTH are modelled with the low
+  16 bits on SP and the high bits on SSP [inferred].
+- `[inferred]` The A-unit SATA bounds, CARRY after MAX/MIN, TRAP keeping INTM, and DBGM/EALLOW on
+  interrupt entry.
+- `[inferred]` DMA interrupt vectors: channel 1 is 9 [verified: the program enables IER0 bit 9]; the other five follow the
+  OMAP5910's table. 8-bit DMA elements are not modelled [doubt].
+- `[inferred]` The right channel is the exact inverse of the left (mono over the codec's two outputs as a bridge?).
+- `[inferred]` The interrupt priority is "lowest vector first"; the real order is per device.
+- `[inferred]` The sign extension for `MOV K8, Smem` and the 17-bit high operand of an accumulator in
+  MPY/MAC (bits 32–16).
+- `[doubt]` The C54x compatibility mode (C54CM=1, the reset value) is covered only for `*(ARn+AR0)` and the
+  sign test. The 770's kernel is native C55x code, which probably clears C54CM early [inferred].

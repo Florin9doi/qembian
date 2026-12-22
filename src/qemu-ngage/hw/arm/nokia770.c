@@ -69,6 +69,7 @@ extern bool arm_no_align_fault_mmu_off;      /* patch 0042 (target/arm/tcg/hflag
 
 static char *n770_nand_img;         /* -M nokia770,nand=FILE: the pristine NAND image */
 static char *n770_flash;            /* -M nokia770,flash=FILE: the device's own NAND */
+static char *n770_dsp;             /* -M nokia770,dsp=c55x: run the DSP program on the C55x core */
 static char *n770_mmc;             /* -M nokia770,mmc=FILE: the memory card */
 static struct omap_mpu_state_s *n770_mpu;
 static void *n770_retu;
@@ -651,6 +652,7 @@ static void n770_board_init(MachineState *machine)
     n770_nand_init(sys);
     n770_lcd_init(sys, mpu);
     n770_mmc_init(sys, mpu);
+    n770_dsp_select(n770_dsp);
     n770_dsp_init(sys, qdev_get_gpio_in(mpu->ih[0], N770_IH1_MAILBOX), machine->audiodev, false);
     n770_io(sys, &n770_id_ops, (void *)0xfffe2000, "nokia770.id", 0xfffe2000, 8);
     n770_io(sys, &n770_id_ops, (void *)0xfffed400, "nokia770.id", 0xfffed400, 8);
@@ -703,6 +705,7 @@ static void n770_board_init(MachineState *machine)
 N770_PATH_PROPERTY(nand_img)
 N770_PATH_PROPERTY(flash)
 N770_PATH_PROPERTY(mmc)
+N770_PATH_PROPERTY(dsp)
 
 static void n770_class_init(ObjectClass *oc, const void *data)
 {
@@ -720,6 +723,9 @@ static void n770_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "flash", n770_get_flash, n770_set_flash);
     object_class_property_set_description(oc, "flash", "the device's own NAND (kept), made from nand= when missing");
     object_class_property_add_str(oc, "mmc", n770_get_mmc, n770_set_mmc);
+    object_class_property_add_str(oc, "dsp", n770_get_dsp, n770_set_dsp);
+    object_class_property_set_description(oc, "dsp", "c55x: run the DSP program on the C55x core (draft); "
+                                          "default: the DSP Gateway stand-in");
     object_class_property_set_description(oc, "mmc", "the memory card image");
 }
 

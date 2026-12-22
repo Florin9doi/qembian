@@ -19,6 +19,8 @@
 #include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
+#include "nokia770_dsp_timer.h"
+#include "nokia770_dsp_dma.h"
 #include "qapi/error.h"
 #include "system/address-spaces.h"
 #include "hw/core/irq.h"
@@ -927,9 +929,618 @@ static void dsp_command(uint16_t w, uint16_t data)
     }
 }
 
+/* ---- dsp=c55x: the DSP program itself on the C55x core (src/c55x), draft ----------------------------------------
+ *
+ * Instead of answering the gateway, the core runs avs_kernel.out where the ARM loaded it. What is modelled:
+ * - memory: data word W is DSP byte 2W, through the same internal RAM and MMU as the stand-in (dsp_rd/dsp_wr); a
+ *   program byte is the high (even) or low (odd) half of its word [inferred: the C55x numbers bytes big-endian;
+ *   checked by the reset vector the ARM writes, see c55_boot];
+ * - reset: the ARM releases the DSP with ARM_RSTCT1 bit 2 (DSP_RST) [inferred: OMAP1 kernel's dsp_run], polled here;
+ *   it boots from the vector the omapdsp driver writes at DSP byte 7F00h ("direct boot") [inferred], else FFFF00h;
+ * - mailbox, DSP side, I/O words F800h.. [inferred from the image: the gateway's ISR reads F800h/F802h, the sender
+ *   polls F80Eh then writes F804h/F806h]: F800 ARM2DSP1 data, F802 its command, F804 DSP2ARM1 data, F806 its
+ *   command, F80C/F80E/F810 the three "full" flags as on the ARM side (offsets halved);
+ * - DSP/BIOS timer at I/O 2800h [inferred: _init_timer/_tick_timer_setup write there]: a 1 ms tick on vector 23
+ *   (CLK_TIMERIFR = IFR1, mask 80h in the image's symbols) while bit 0 of 2800h is set [inferred];
+ * - every other I/O word: read 0, writes kept, each address logged once with the PC.
+ * The ARM-to-DSP mailbox interrupt is vector C55_MBOX_VEC [doubt: 5 or 13, the two vectors DSP/BIOS dispatches]. */
+#include "c55x.h"
+#include "c55x_boot.h"
+
+#define C55_SLICE_US    100                     /* a slice of DSP time every 100 us of virtual time */
+#define C55_CATCHUP     20                      /* late slices run at once, at most */
+#define C55_SLICE_INSNS 5000                    /* instructions per slice (50 MIPS) [inferred: enough to boot] */
+#define C55_TIMER_VEC   23
+#define MCBSP1          0x8c00                  /* DRR2, DRR1, DXR2, DXR1, SPCR2, SPCR1, ... in I/O space */
+#define C55_BOOT_ADR    0x7f00                  /* DSP byte address of the direct-boot vector [inferred] */
+
+static bool c55_mode;
+static int c55_tlb_valid(void);
+static bool c55_ring_mode;
+static void c55_ring_dump(void);
+static int c55_mbox_vec = 5;
+static C55x c55;
+static struct {
+    QEMUTimer *tick;
+    bool running, halted, lo_first;
+    uint32_t boot_vec, pending_vec;
+    C55xBootWatch watch;
+    uint16_t a2d_data, a2d_cmd, d2a_data, d2a_cmd;
+    bool a2d_full, d2a_full;
+    bool mbox_line;                 /* a message whose interrupt the DSP has not entered yet */
+    uint32_t mbox_taken;            /* c55.irq_taken of the mailbox vector when the message came */
+    uint16_t io[0x10000];
+    uint8_t logged[0x10000 / 8];
+    int64_t next_timer_us;
+    int64_t dsp_us;                 /* the DSP's own time: advances only with the slices it was given */
+    int64_t last_us;                /* virtual time of the last poll */
+    C55Dma dma;
+    int64_t frame_acc;              /* McBSP1 frames due, in 1/1000000 */
+    SWVoiceOut *voice;              /* McBSP1's sound: a ring of stereo frames between the DMA and QEMU's audio */
+    int16_t ring[4096][2];
+    unsigned ring_rd, ring_n;
+    bool playing;
+    uint64_t tx_frames, tx_nonzero, ring_drops;
+    uint64_t insns, slices, irqs_to_dsp, msgs_to_arm;
+    int64_t busy_us;                /* host time spent in ticks */
+    uint64_t ticks;
+    int64_t next_report;            /* QEMU time of the next status line, us */
+} c55s;
+
+void n770_dsp_select(const char *mode)
+{
+    c55_mode = mode && !strcmp(mode, "c55x");
+    if (getenv("N770_C55X_MBOX_VEC")) {
+        c55_mbox_vec = atoi(getenv("N770_C55X_MBOX_VEC"));
+    }
+}
+
+/* The core's reads: host pointers to the DSP's 4 KB pages, looked up again in every tick (the ARM may change the MMU
+ * or remap memory in between).  Writes take the slow way, which marks the pages dirty (the frame buffer is mapped). */
+static struct { uint32_t gen; const uint8_t *p; } c55_page[0x1000];
+static uint32_t c55_gen = 1;
+
+static uint16_t c55_rd(uint32_t a)
+{
+    uint32_t n = a >> 12;
+    if (c55_page[n].gen != c55_gen) {
+        hwaddr pa = dsp_phys(a & ~0xfffu), off, len = 0x1000;
+        c55_page[n].gen = c55_gen;
+        c55_page[n].p = NULL;
+        if (pa != HWADDR_MAX) {
+            RCU_READ_LOCK_GUARD();
+            MemoryRegion *mr = address_space_translate(&address_space_memory, pa, &off, &len, false,
+                                                       MEMTXATTRS_UNSPECIFIED);
+            if (memory_region_is_ram(mr) && len >= 0x1000) {
+                c55_page[n].p = (const uint8_t *)memory_region_get_ram_ptr(mr) + off;
+            }
+        }
+    }
+    return c55_page[n].p ? lduw_le_p(c55_page[n].p + (a & 0xffe)) : dsp_rd(a);
+}
+
+static uint8_t c55_pfetch(void *o, uint32_t b)
+{
+    uint16_t w = c55_rd(b & 0xfffffe);
+    return ((b & 1) ^ c55s.lo_first) ? (w & 0xff) : (w >> 8);
+}
+
+static uint16_t c55_dread(void *o, uint32_t w) { return c55_rd((w * 2) & 0xffffff); }
+
+static void c55_dwrite(void *o, uint32_t w, uint16_t v)
+{
+    uint32_t a = (w * 2) & 0xffffff;
+
+    if (a < DSP_INTERNAL && c55_page[a >> 12].gen == c55_gen && c55_page[a >> 12].p) {
+        /* the DSP's own RAM: never on the screen, no ARM code runs there, so no dirty marks are needed */
+        stw_le_p((void *)(uintptr_t)(c55_page[a >> 12].p + (a & 0xffe)), v);
+    } else {
+        dsp_wr(a, v);
+    }
+}
+
+static void c55_log_io(uint16_t a, const char *what, uint16_t v)
+{
+    if (!(c55s.logged[a >> 3] & (1 << (a & 7)))) {
+        c55s.logged[a >> 3] |= 1 << (a & 7);
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: unmodelled I/O %s %04x = %04x at pc %06x\n", what, a, v, c55.r.pc);
+    }
+}
+
+static void c55_arm_irq(void)
+{
+    qemu_set_irq(mb.irq, c55s.d2a_full);
+}
+
+static uint16_t c55_ioread(void *o, uint16_t a)
+{
+    if (a >= C55_DMA_BASE && a < C55_DMA_BASE + 0x20 * C55_DMA_CH) {
+        return c55_dma_read(&c55s.dma, a);
+    }
+    switch (a) {
+    case 0xf800: return c55s.a2d_data;
+    case 0xf802:                                /* reading the command empties ARM2DSP1 [inferred] */
+        c55s.a2d_full = false;                  /* its interrupt stays: DSP/BIOS's driver empties the mailbox once
+                                                 * while it starts and handles the message in the interrupt later */
+        return c55s.a2d_cmd;
+    case 0xf804: return c55s.d2a_data;
+    case 0xf806: return c55s.d2a_cmd;
+    case 0xf80c: return c55s.a2d_full;
+    case 0xf80e:
+        c55.yield = c55s.d2a_full;              /* polled until the ARM has taken the last message: let it run */
+        return c55s.d2a_full;
+    case 0xf810: return 0;
+    case 0x1404: return c55.r.st3 & ST3_CAEN ? 4 : 0;   /* instruction cache status: enabled, at once [V 10DD3Eh/10DD5Dh:
+                                                 * _sleep_dsp waits for bit 2 to follow ST3_CAEN around IDLE] */
+    }
+    if ((a & 0xfff0) != 0x2800) {
+        c55_log_io(a, "read", c55s.io[a]);
+    }
+    return c55s.io[a];
+}
+
+static void c55_audio(bool on);
+
+static void c55_iowrite(void *o, uint16_t a, uint16_t v)
+{
+    if (a >= C55_DMA_BASE && a < C55_DMA_BASE + 0x20 * C55_DMA_CH) {
+        c55_dma_write(&c55s.dma, a, v);
+        return;
+    }
+    switch (a) {
+    case 0xf804: c55s.d2a_data = v; return;
+    case 0xf806:                                /* the command posts the message to the ARM */
+        c55s.d2a_cmd = v;
+        c55s.d2a_full = true;
+        c55s.msgs_to_arm++;
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: DSP to ARM %04x %04x\n", v, c55s.d2a_data);
+        c55_arm_irq();
+        return;
+    }
+    if (a == 0x2800) {
+        c55s.next_timer_us = c55_timer_after_write(c55s.io[a], v, c55s.dsp_us, c55s.next_timer_us);
+    }
+    if (a == 0x2800 || a == 0x2802 || a == 0x2804) {
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: timer %04x = %04x at pc %06x\n", a, v, c55.r.pc);
+    } else {
+        c55_log_io(a, "write", v);
+    }
+    c55s.io[a] = v;
+}
+
+static void c55_trap(void *o, uint32_t pc, const uint8_t *b, int len, const char *why)
+{
+    char bytes[32] = "";
+    for (int i = 0; i < len && i < 8; i++) {
+        snprintf(bytes + 3 * i, 4, " %02x", b[i]);
+    }
+    error_report("n770-c55x: DSP stopped at %06x (%s):%s after %" PRIu64 " instructions", pc, why, bytes,
+                 c55s.insns);
+    c55s.halted = true;
+    if (c55_ring_mode) {
+        c55_ring_dump();
+    }
+    {
+        const C55xRegs *r = &c55.r;
+        qemu_log_mask(LOG_UNIMP, "c55x regs: pc %06x sp %04x ssp %04x xsp %02x dp %04x dph %02x st0 %04x st1 %04x st2 %04x "
+                      "st3 %04x\n", pc, r->sp, r->ssp, r->sph, r->dp, r->dph, r->st0, r->st1, r->st2, r->st3);
+        for (int i = 0; i < 8; i++) {
+            qemu_log_mask(LOG_UNIMP, "c55x regs: XAR%d %02x%04x%s", i, r->arh[i], r->ar[i], i == 7 ? "\n" : "  ");
+        }
+        qemu_log_mask(LOG_UNIMP, "c55x regs: T0-3 %04x %04x %04x %04x  AC0-3 %010" PRIx64 " %010" PRIx64 " %010" PRIx64
+                      " %010" PRIx64 "\n", r->t[0], r->t[1], r->t[2], r->t[3], r->ac[0] & 0xffffffffffull,
+                      r->ac[1] & 0xffffffffffull, r->ac[2] & 0xffffffffffull, r->ac[3] & 0xffffffffffull);
+        /* N770_C55X_DUMP=WORDADDR:COUNT[,...] (hex): data words */
+        const char *d = getenv("N770_C55X_DUMP");
+        while (d && *d) {
+            uint32_t a = strtoul(d, (char **)&d, 16), n = 8;
+            if (*d == ':') {
+                n = strtoul(d + 1, (char **)&d, 16);
+            }
+            d += *d == ',';
+            for (uint32_t i = 0; i < n; i += 8) {
+                char line[80];
+                int o = snprintf(line, sizeof(line), "%06x:", a + i);
+                for (uint32_t j = i; j < n && j < i + 8; j++) {
+                    o += snprintf(line + o, sizeof(line) - o, " %04x", c55_dread(NULL, a + j));
+                }
+                qemu_log_mask(LOG_UNIMP, "c55x mem %s\n", line);
+            }
+        }
+    }
+}
+
+static FILE *c55_pcm;           /* N770_C55X_PCM=FILE: the frames sent, raw s16 stereo, from the first sound on */
+
+/* N770_C55X_TRACE=1: every instruction to the -D log; =ring: the last C55_RING instructions, dumped on a trap */
+#define C55_RING 4000
+static char c55_ring[C55_RING][96];
+static unsigned c55_ring_pos;
+
+static void c55_trace(void *o, const char *line)
+{
+    if (!strncmp(line, "PROBE", 5) || !strncmp(line, "WATCH", 5)) {
+        qemu_log_mask(LOG_UNIMP, "c55x %s\n", line);
+        return;
+    }
+    if (c55_ring_mode) {
+        snprintf(c55_ring[c55_ring_pos++ % C55_RING], sizeof(c55_ring[0]), "%s", line);
+        return;
+    }
+    qemu_log_mask(LOG_UNIMP, "c55x %s\n", line);
+}
+
+static void c55_ring_dump(void)
+{
+    for (unsigned i = 0; i < C55_RING; i++) {
+        const char *l = c55_ring[(c55_ring_pos + i) % C55_RING];
+        if (*l) {
+            qemu_log_mask(LOG_UNIMP, "c55x ring %s\n", l);
+        }
+    }
+}
+
+static const C55xBus c55_bus = {
+    NULL, c55_pfetch, c55_dread, c55_dwrite, c55_ioread, c55_iowrite, c55_trap, c55_trace,
+};
+
+static int c55_tlb_valid(void)
+{
+    int n = 0;
+    for (int i = 0; i < DSP_TLB; i++) {
+        n += (dsp_mmu.tlb[i].cam & DSP_CAM_VALID) != 0;
+    }
+    return n;
+}
+
+/* the reset vector: bit 2 of ARM_RSTCT1 is already set by the boot loader, so the DSP is started once the driver has
+ * written the vector at FFFF00h (through the DSP MMU) [V run: {0001h, 02A9h} there at the configuration message,
+ * "setting DSP reset vector to 0x0102a9" on the console; program bytes high byte first: the words at 102A8h are the
+ * image's bytes 04 46 B3 E6] */
+static uint32_t c55_vector(void)
+{
+    return ((uint32_t)c55_pfetch(NULL, 0xffff01) << 16) | (c55_pfetch(NULL, 0xffff02) << 8) |
+           c55_pfetch(NULL, 0xffff03);
+}
+
+/* the DSP's 16 MB as it sees them, high byte first; with state also the core, I/O space and DMA (C55Snap), for
+ * tools/c55x/c55x_run.c built from the same sources */
+static void c55_snapshot(const char *name, bool state)
+{
+    FILE *f = fopen(name, "wb");
+
+    if (!f) {
+        return;
+    }
+    dsp_probing = true;
+    for (uint32_t b = 0; b < 0x1000000; b += 2) {
+        uint16_t w = dsp_rd(b);
+        putc(w >> 8, f);
+        putc(w & 0xff, f);
+    }
+    dsp_probing = false;
+    if (state) {
+        static C55Snap s;
+
+        s.magic = C55_SNAP_MAGIC;
+        s.regs = c55.r;
+        s.idle = c55.idle;
+        s.stack_mode = c55.stack_mode;
+        memcpy(s.mmr_mem, c55.mmr_mem, sizeof(s.mmr_mem));
+        memcpy(s.io, c55s.io, sizeof(s.io));
+        s.dma = c55s.dma;
+        fwrite(&s, sizeof(s), 1, f);
+    }
+    fclose(f);
+}
+
+static void c55_boot(void)
+{
+    c55x_init(&c55, &c55_bus);
+    c55x_reset_vec(&c55, 0xffff00);
+    const char *tr = getenv("N770_C55X_TRACE");
+    c55.trace = tr != NULL;
+    c55_ring_mode = tr && !strcmp(tr, "ring");
+    /* N770_C55X_PROBE=ADDR[,ADDR...] (hex): log the registers each time the DSP gets there */
+    const char *pr = getenv("N770_C55X_PROBE");
+    for (int k = 0; pr && *pr && k < 8; k++) {
+        c55.probe_pc[k] = strtoul(pr, (char **)&pr, 16);
+        pr += *pr == ',';
+    }
+    /* N770_C55X_WATCH=LO[-HI] (hex word addresses): log each data write there with the writer's PC */
+    const char *wa = getenv("N770_C55X_WATCH");
+    if (wa && *wa) {
+        c55.watch_lo = strtoul(wa, (char **)&wa, 16);
+        c55.watch_hi = *wa == '-' ? strtoul(wa + 1, NULL, 16) : c55.watch_lo;
+    }
+    /* N770_C55X_STOP=ADDR[,ADDR...] (hex): stop the DSP there (with =ring: dump the path) */
+    const char *st = getenv("N770_C55X_STOP");
+    for (int k = 0; st && *st && k < 4; k++) {
+        c55.stop_pc[k] = strtoul(st, (char **)&st, 16);
+        st += *st == ',';
+    }
+    qemu_log_mask(LOG_UNIMP, "n770-c55x: DSP started at %06x (vector bytes %02x %02x %02x %02x), stack mode %d, "
+                  "%d TLB entries\n", c55.r.pc, c55_pfetch(NULL, 0xffff00), c55_pfetch(NULL, 0xffff01),
+                  c55_pfetch(NULL, 0xffff02), c55_pfetch(NULL, 0xffff03), c55.stack_mode, c55_tlb_valid());
+    c55s.running = true;
+    c55s.halted = false;
+    c55s.insns = c55s.slices = 0;
+    c55s.next_report = 0;
+    c55s.a2d_full = c55s.d2a_full = false;
+    c55s.msgs_to_arm = 0;
+    memset(&c55s.dma, 0, sizeof(c55s.dma));
+    c55s.io[MCBSP1 + 4] = c55s.io[MCBSP1 + 5] = 0;
+    c55s.dsp_us = 0;
+    c55s.last_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    c55s.next_timer_us = C55_TIMER_PERIOD_US;
+    /* N770_C55X_SNAP=FILE: the DSP's 16 MB as it sees them at the kernel's start, for tools/c55x/c55x_run.c */
+    if (getenv("N770_C55X_PCM") && !c55_pcm) {
+        c55_pcm = fopen(getenv("N770_C55X_PCM"), "wb");
+    }
+    const char *sn = getenv("N770_C55X_SNAP");
+    if (sn && c55.r.pc != 0xfffe00) {
+        c55_snapshot(sn, false);
+    }
+}
+
+/* ---- McBSP1 and the DMA channels that feed it: 48 kHz stereo to the codec ---- */
+
+#define C55_RING        ARRAY_SIZE(c55s.ring)
+#define C55_PREBUF      1440                    /* 30 ms before the voice starts, against late slices */
+
+static uint16_t c55_dma_rd(void *o, int port, uint32_t a)
+{
+    return port == 3 ? 0 : c55_rd(a & 0xfffffe);        /* DRR: silence, no microphone */
+}
+
+static void c55_dma_wr(void *o, int port, uint32_t a, uint16_t v)
+{
+    if (port == 3) {
+        c55s.io[(a >> 1) & 0xffff] = v;
+    } else {
+        dsp_wr(a & 0xfffffe, v);
+    }
+}
+
+static const C55DmaBus c55_dma_bus = { NULL, c55_dma_rd, c55_dma_wr };
+
+static void c55_voice_cb(void *o, int avail)
+{
+    while (avail >= 4 && c55s.ring_n) {
+        unsigned n = MIN(MIN(avail / 4, c55s.ring_n), C55_RING - c55s.ring_rd);
+        size_t done = audio_be_write(dsp_audio, c55s.voice, c55s.ring[c55s.ring_rd], n * 4) / 4;
+        if (!done) {
+            break;
+        }
+        c55s.ring_rd = (c55s.ring_rd + done) % C55_RING;
+        c55s.ring_n -= done;
+        avail -= done * 4;
+    }
+    if (!c55s.ring_n) {
+        c55_audio(false);                       /* QEMU's mixer waits for every active voice */
+    }
+}
+
+static void c55_audio(bool on)
+{
+    if (!dsp_audio || on == c55s.playing) {
+        return;
+    }
+    if (on && !c55s.voice) {
+        struct audsettings as = { .freq = c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]), .nchannels = 2,
+                                  .fmt = AUDIO_FORMAT_S16, .big_endian = HOST_BIG_ENDIAN };
+        c55s.voice = audio_be_open_out(dsp_audio, NULL, "nokia770.mcbsp1", NULL, c55_voice_cb, &as);
+    }
+    c55s.playing = on;
+    if (c55s.voice) {
+        audio_be_set_active_out(dsp_audio, c55s.voice, on);
+    }
+}
+
+/* the frames of one slice of DSP time */
+static void c55_mcbsp_slice(void)
+{
+    bool tx = c55s.io[MCBSP1 + 4] & 1, rx = c55s.io[MCBSP1 + 5] & 1;    /* SPCR2 XRST, SPCR1 RRST */
+
+    if (!tx && !rx) {
+        c55s.frame_acc = 0;
+        return;
+    }
+    c55s.frame_acc += (int64_t)C55_SLICE_US * c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]);
+    while (c55s.frame_acc >= 1000000) {
+        unsigned irq = 0;
+
+        c55s.frame_acc -= 1000000;
+        if (tx) {
+            irq = c55_dma_event(&c55s.dma, C55_EVT_XMIT1, &c55_dma_bus);
+            int16_t l = c55s.io[MCBSP1 + 2], r = c55s.io[MCBSP1 + 3];
+            if (c55_pcm && (l || r || c55s.tx_nonzero)) {
+                fwrite((int16_t[2]) { l, r }, 2, 2, c55_pcm);
+                fflush(c55_pcm);
+            }
+            c55s.tx_frames++;
+            c55s.tx_nonzero += l || r;
+            if (c55s.ring_n < C55_RING) {
+                unsigned p = (c55s.ring_rd + c55s.ring_n++) % C55_RING;
+                c55s.ring[p][0] = l;
+                c55s.ring[p][1] = r;
+            } else {
+                c55s.ring_drops++;
+            }
+        }
+        if (rx) {
+            irq |= c55_dma_event(&c55s.dma, C55_EVT_RECV1, &c55_dma_bus);
+        }
+        for (int ch = 0; ch < C55_DMA_CH; ch++) {
+            if (irq & 1u << ch) {
+                c55x_set_irq(&c55, c55_dma_vector(ch), 1);
+            }
+        }
+        if (irq) {
+            /* the interrupt for the last frame lets the DSP write the next block's address before this one ends, 20 us
+             * on the device: give it this slice, the frames still due follow in the next one */
+            break;
+        }
+    }
+    if (c55s.ring_n >= C55_PREBUF) {
+        c55_audio(true);
+    }
+}
+
+/* one slice of the DSP: C55_SLICE_US of its own time, with the timer and the mailbox line looked at first */
+static int c55_slice(void)
+{
+    if ((c55s.io[0x2800] & 1) && c55s.dsp_us >= c55s.next_timer_us) {
+        c55x_set_irq(&c55, C55_TIMER_VEC, 1);
+        c55s.next_timer_us += C55_TIMER_PERIOD_US;
+    }
+    c55_mcbsp_slice();
+    /* The mailbox line is a level: DSP/BIOS clears IFR while it starts, with the ARM's first message already
+     * waiting, and still gets the interrupt [inferred: the ARM sends DSPCFG right after releasing the DSP] */
+    if (c55s.mbox_line) {
+        if (c55.irq_taken[c55_mbox_vec] != c55s.mbox_taken) {
+            c55s.mbox_line = false;
+        } else {
+            c55x_set_irq(&c55, c55_mbox_vec, 1);
+        }
+    }
+    uint64_t before = c55.insns;
+    int r = c55x_run(&c55, C55_SLICE_INSNS);
+    c55s.insns += c55.insns - before;
+    c55s.dsp_us += C55_SLICE_US;
+    c55s.slices++;
+    if (r == C55X_TRAP) {
+        c55s.halted = true;
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: DSP stopped by a trap at %06x after %" PRIu64 " instructions\n",
+                      c55.r.pc, c55s.insns);
+    }
+    return r;
+}
+
+static void c55_tick(void *opaque)
+{
+    int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    c55_gen++;
+    uint16_t rstct1 = address_space_lduw_le(&address_space_memory, 0xfffece10, MEMTXATTRS_UNSPECIFIED, NULL);
+    bool released = rstct1 & 4;
+
+    /* bit 2 of RSTCT1 stays set from the boot loader on, so the release that matters is not seen as an edge.  The
+     * loader writes .hwi_vec (the vector) as one section among others, so a changed vector does not mean the program
+     * is complete: it only arms a start, done when the ARM sends its first mailbox command (the gateway sends DSPCFG
+     * after loading and releasing) [inferred from the run: a call into .text found zeros when started on the vector] */
+    uint32_t vec = c55x_boot_stable(&c55s.watch, released ? c55_vector() : 0);
+    if (released && vec && c55s.running && vec != c55s.boot_vec && !c55s.msgs_to_arm && !c55s.pending_vec) {
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: vector changed %06x -> %06x after %" PRIu64 " instructions, start on the "
+                      "next mailbox command\n", c55s.boot_vec, vec, c55s.insns);
+        c55s.running = false;
+        c55s.pending_vec = vec;
+    }
+    if (released && vec && !c55s.running && !c55s.pending_vec) {
+        c55s.boot_vec = vec;
+        c55_boot();
+    } else if (!released && c55s.running) {
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: DSP held in reset after %" PRIu64 " instructions\n", c55s.insns);
+        c55s.running = false;
+    }
+    if (c55s.running && !c55s.halted) {
+        /* The timer runs in DSP time, not QEMU's: a slice delayed by the host would otherwise make a tick due after
+         * far fewer instructions than on the device, in the middle of DSP/BIOS's start.  Late slices are made up for,
+         * up to C55_CATCHUP at once. */
+        int r = C55X_OK;
+        int64_t due = (now - c55s.last_us) / C55_SLICE_US;
+        c55s.last_us = due > C55_CATCHUP ? now : c55s.last_us + due * C55_SLICE_US;
+        for (int n = MIN(due, C55_CATCHUP); n > 0 && r != C55X_TRAP; n--) {
+            r = c55_slice();
+        }
+        if (now >= c55s.next_report) {
+            c55s.next_report = now + 2000000;
+            qemu_log_mask(LOG_UNIMP, "n770-c55x: %" PRIu64 " instructions, pc %06x%s, %" PRIu64 " messages to the ARM, "
+                          "%" PRIu64 " from it (line %d); vectors taken: timer %u, mailbox %u; IER %04x %04x IFR %04x "
+                          "%04x ST1 %04x, DSP time %" PRId64 " us; McBSP1 %" PRIu64 " frames, %" PRIu64 " not zero, "
+                          "%" PRIu64 " dropped, ring %u; DMA1 CCR %04x; %" PRIu64 " ticks, %" PRId64 " us busy, %" PRIu64
+                          " loops cut\n", c55s.insns, c55.r.pc, c55.idle ? " (idle)" : "",
+                          c55s.msgs_to_arm, c55s.irqs_to_dsp, c55s.mbox_line, c55.irq_taken[C55_TIMER_VEC],
+                          c55.irq_taken[c55_mbox_vec], c55.r.ier0, c55.r.ier1, c55.r.ifr0, c55.r.ifr1, c55.r.st1,
+                          c55s.dsp_us, c55s.tx_frames, c55s.tx_nonzero, c55s.ring_drops, c55s.ring_n,
+                          c55s.dma.r[1][DMA_CCR], c55s.ticks, c55s.busy_us, c55.spins);
+        }
+    }
+    /* the tick holds the lock that the ARM needs for its devices: leave it at least as long as the tick took */
+    int64_t end = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+    c55s.busy_us += end - now;
+    c55s.ticks++;
+    timer_mod(c55s.tick, end + MAX(C55_SLICE_US, end - now));
+}
+
+static uint64_t c55_mbox_read(hwaddr addr)
+{
+    switch (addr) {
+    case 0x08: return c55s.d2a_data;
+    case 0x0c:                                  /* reading the command empties DSP2ARM1 */
+        c55s.d2a_full = false;
+        c55_arm_irq();
+        return c55s.d2a_cmd;
+    case 0x18:
+        /* the driver polls this for about 1 ms before it gives up on the next command [V kernel __mbcmd_send: 1000
+         * tries], less than a late tick: let the DSP take the last command now */
+        if (c55s.a2d_full && c55s.running && !c55s.halted) {
+            c55_gen++;
+            c55_slice();
+        }
+        return c55s.a2d_full;
+    case 0x1c: return c55s.d2a_full;
+    default: return 0;
+    }
+}
+
+static void c55_mbox_write(hwaddr addr, uint64_t val)
+{
+    if (addr == 0) {
+        c55s.a2d_data = val;
+    } else if (addr == 4) {
+        c55s.a2d_cmd = val;
+        if (c55s.pending_vec && !c55s.running) {
+            c55_gen++;
+            c55s.boot_vec = c55_vector();
+            c55s.pending_vec = 0;
+            c55_boot();
+        }
+        /* DSPCFG to a DSP that already answered or stopped: the loader reset it and loaded the same program again,
+         * which the poll of the reset bit can miss */
+        if (c55s.running && (val >> 8 & 0x7f) == MB_DSPCFG && (c55s.msgs_to_arm || c55s.halted)) {
+            c55_gen++;
+            c55s.boot_vec = c55_vector();
+            c55_boot();
+        }
+        /* N770_C55X_SNAPMSG=N:FILE: the running DSP, just before the ARM's Nth message */
+        const char *sm = getenv("N770_C55X_SNAPMSG");
+        if (sm && strchr(sm, ':') && c55s.irqs_to_dsp + 1 == strtoull(sm, NULL, 0)) {
+            c55_snapshot(strchr(sm, ':') + 1, true);
+        }
+        c55s.a2d_full = true;
+        c55s.irqs_to_dsp++;
+        qemu_log_mask(LOG_UNIMP, "n770-c55x: ARM to DSP %04x %04x%s (7f00: %04x %04x, rstct1 %04x)\n",
+                      (unsigned)val, c55s.a2d_data, c55s.running ? "" : " (DSP not running)", dsp_rd(0x7f00),
+                      dsp_rd(0x7f02), address_space_lduw_le(&address_space_memory, 0xfffece10,
+                                                            MEMTXATTRS_UNSPECIFIED, NULL));
+        c55s.mbox_line = true;
+        c55s.mbox_taken = c55.irq_taken[c55_mbox_vec];
+    }
+}
+
+static void c55_init(void)
+{
+    c55s.tick = timer_new_us(QEMU_CLOCK_VIRTUAL, c55_tick, NULL);
+    timer_mod(c55s.tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
+    warn_report("nokia770: dsp=c55x: the DSP program runs on the draft C55x core (no gateway stand-in)");
+}
+
 /* 0xFFFCF000: ARM2DSP1 data, command; DSP2ARM1 the same; DSP2ARM2 the same; then the three "full" flags */
 static uint64_t dsp_mbox_read(void *opaque, hwaddr addr, unsigned size)
 {
+    if (c55_mode) {
+        return c55_mbox_read(addr);
+    }
     switch (addr) {
     case 0x08:
         return mb.d2a_data;
@@ -951,6 +1562,10 @@ static uint64_t dsp_mbox_read(void *opaque, hwaddr addr, unsigned size)
 
 static void dsp_mbox_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
+    if (c55_mode) {
+        c55_mbox_write(addr, val);
+        return;
+    }
     if (addr == 0) {
         mb.a2d_data = val;
     } else if (addr == 4) {
@@ -1055,6 +1670,9 @@ void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool o
         memory_region_init_io(&mmu, NULL, &dsp_mmu2_ops, NULL, "nokian800.dspmmu", 0x100);
         memory_region_add_subregion_overlap(sys, 0x5a000000, &mmu, 20);
         return;
+    }
+    if (c55_mode) {
+        c55_init();
     }
     memory_region_init_io(&mbox, NULL, &dsp_mbox_ops, NULL, "nokia770.mailbox", 0x24);
     memory_region_add_subregion_overlap(sys, 0xfffcf000, &mbox, 20);
