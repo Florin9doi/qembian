@@ -99,6 +99,10 @@ models/**/*.exe
 # Nokia 6708 (BenQ KONB*): flash files and their extraction (docs/devices/nokia-6708/bring-up.md)
 /eka1/n6708_rom/
 /eka1/n6708/
+/eka1/a925_rom/
+/eka1/a925/
+/eka1/a1000_rom/
+/eka1/a1000/
 /eka1/n770*/
 /eka1/n800*/
 /eka1/n810*/

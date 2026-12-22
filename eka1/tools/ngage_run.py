@@ -323,6 +323,30 @@ MODELS = {
         vectors=0xffff0000,                 # [doubt] high vectors as the P910i; not checked
         sdram=(0x10000000, 0x02000000),     # 32 MB (bootstrap table) [V]
         ttb=0),                             # [doubt] the page directory is not located yet
+    'motoa925': dict(
+        # Motorola A920 / A925 (OMAP1510, UIQ 2.0, Symbian 7.0): docs/devices/moto-a925/bring-up.md.
+        # ppm = the directory with flash.img (eka1/tools/moto_shx.py); -bios is ignored by the board.
+        machine='motoa925', root=ROOT / 'eka1/a925',
+        rom=ROOT / 'eka1/a925/ROM.bin', ppm=ROOT / 'eka1/a925', isi=None,
+        fatal=0x500428e4,                   # Kern::Fault: the P910i's first six words [I]
+        cur_thread=0x800012e8,              # literal voting from the 6708 (235 agree) and the P910i (217)
+        containers=0x80000414,              # literal voting from both (74 agree each)
+        code=(0x5002ff9c, 0x51720000),      # ekern start .. ROM end
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x02000000),     # 32 MB (bootstrap table) [V]
+        ttb=0),
+    'motoa1000': dict(
+        # Motorola A1000, the A925's board (UIQ 2.1, Symbian 7.0): docs/devices/moto-a925/bring-up.md.
+        # ppm = the directory with flash.img (eka1/tools/moto_shx.py); -bios is ignored by the board.
+        machine='motoa1000', root=ROOT / 'eka1/a1000',
+        rom=ROOT / 'eka1/a1000/ROM.bin', ppm=ROOT / 'eka1/a1000', isi=None,
+        fatal=0x50044ba8,                   # Kern::Fault: the P910i's first six words [I]
+        cur_thread=0x800012e8,              # literal voting from the 6708 (235 agree) and the P910i (217)
+        containers=0x80000414,              # literal voting from both (74 agree each)
+        code=(0x50031f9c, 0x51c20000),      # ekern start .. ROM end
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x02000000),     # 32 MB (bootstrap table) [V]
+        ttb=0),
     'nokia770_2005': dict(
         # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
         # docs/devices/nokia-770/bring-up.md. Everything is in nand.img (eka1/tools/n770_flash.py); -bios is ignored.

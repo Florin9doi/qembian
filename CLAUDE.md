@@ -92,7 +92,7 @@ marker into `[verified]` (with evidence) closes the doubt. `src/recovered/_share
 adaptation modules build against, and `tools/recovered/build.py` builds those modules into a ROM
 (`[[rom.recovered]]` entries of a profile).
 
-## EKA1 phones (N-Gage, N-Gage QD, 7650, 6600, 3230, 7610, 6670, 6260, 6630, N70, N72, 9210, 9500, 7710, P800, P900, P910i): their own kernel, separate boards
+## EKA1 phones (N-Gage, N-Gage QD, 7650, 6600, 3230, 7610, 6670, 6260, 6630, N70, N72, 9210, 9500, 7710, P800, P900, P910i, Motorola A920/A925/A1000): their own kernel, separate boards
 
 Symbian 6.1-7.0s phones run their own EKA1 kernel on QEMU boards in `src/qemu-ngage/` (built by
 `scripts/build-qemu-ngage.sh` into `build/qemu-ngage/`), outside the device model and sydb: `-M ngageqd`
@@ -100,7 +100,8 @@ Symbian 6.1-7.0s phones run their own EKA1 kernel on QEMU boards in `src/qemu-ng
 QEMU's OMAP1510 made an OMAP1610 by patches 0021-0027; its devices in `nokia6630_soc.c`), `nokian70` (the 6630's board with the
 N70's phone description: OMAP1710 IDs, ISC modem replies; `nokian72` the same for the N72), `nokia9210` (Symbian 6.0; its own board modelled
 from the phone's code, `nokia9210.c`), `p910i`, `p900` and `p800`
-(a PNX4000 board modelled from the phone's code); not Symbian: `nokia9000` (Nokia 9000/9000i, GEOS on x86,
+(a PNX4000 board modelled from the phone's code), `motoa925` (Motorola A920 / A925) and `motoa1000` (one OMAP1510 board,
+`moto_paragon*.c`); not Symbian: `nokia9000` (Nokia 9000/9000i, GEOS on x86,
 `hw/i386/nokia9000.c`, `qemu-system-i386` in `build/qemu-ngage/build-i386/`), `nokia9110` (Nokia 9110/9110i, GEOS on an
 AMD Élan SC450, `hw/i386/nokia9110.c`), `nokia770` (Nokia 770, Maemo Linux on the 6630's OMAP16xx, `nokia770*.c`), `nokian800` (Nokia N800, Maemo Linux
 on an OMAP2420, `nokian800*.c`; `nokian810` the same board with the N810's parts). For a new board or chip load the project skill

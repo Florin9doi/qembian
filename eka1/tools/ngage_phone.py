@@ -115,7 +115,7 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia9300': 'Nokia 9300', 'nokia9300i': 'Nokia 9300i', 'nokia9500': 'Nokia 9500 Communicator', 'sx1': 'Siemens SX1',
           'nokia7710': 'Nokia 7710',
           'r380': 'Ericsson R380', 'p800': 'Sony Ericsson P800', 'p900': 'Sony Ericsson P900', 'p910i': 'Sony Ericsson P910i',
-          'nokia6708': 'Nokia 6708',
+          'nokia6708': 'Nokia 6708', 'motoa925': 'Motorola A920 / A925', 'motoa1000': 'Motorola A1000',
           'nokia770_2005': 'Nokia 770 (OS 2005)', 'nokia770_2006': 'Nokia 770 (OS 2006)',
           'nokian800_2006': 'Nokia N800 (OS 2007)', 'nokian800_2007': 'Nokia N800 (OS 2007)', 'nokian800_2008': 'Nokia N800 (OS 2008)',
           'nokian810_2007': 'Nokia N810 (OS 2008, 1.2007.42)', 'nokian810_2008': 'Nokia N810 (OS 2008, 5.2008.43)'}
@@ -192,6 +192,28 @@ N6708_BUTTONS = [
     [('Side ▼', 'pgdn'), ('7', '7'), ('8 ▼', '8'), ('9', '9')],
     [('Camera', 'f9'), ('*', 'kp_multiply'), ('0', '0'), ('#', 'f10')],
     [('Power', 'f12')],
+]
+
+# Motorola A920 / A925 / A1000 (moto_paragon.c PAR_A925_KEYS, PAR_A1000_KEYS): no digit keys, the screen is the keypad.
+# The mouse is the pen. Names: the user manuals'. The A925's End is its power key (hold = off); it locks with Shortcut,
+# then Game B. The A1000 locks with the slide switch (F9, on while held).
+PARAGON_MODELS = ('motoa925', 'motoa1000')
+PARAGON_KEYS = {**HOST_KEYS, Qt.Key.Key_F6: 'f6', Qt.Key.Key_F7: 'f7', Qt.Key.Key_F8: 'f8', Qt.Key.Key_F9: 'f9',
+                Qt.Key.Key_PageUp: 'pgup', Qt.Key.Key_PageDown: 'pgdn'}
+A925_BUTTONS = [
+    [('Game A', 'f1'), ('Speakerphone', 'f5'), ('Game B', 'f2')],
+    [('Vol +', 'pgup'), ('Vol −', 'pgdn'), ('Voice', 'f6')],
+    [('Shortcut', 'f8'), ('▲', 'up'), ('Triangle (3)', 'f7')],
+    [('◀', 'left'), ('Select', 'ret'), ('▶', 'right')],
+    [('End / Power', 'f4'), ('▼', 'down'), ('Send', 'f3')],
+]
+A1000_BUTTONS = [
+    [('Game A', 'f1'), ('Speakerphone', 'f5'), ('Game B', 'f2')],
+    [('Vol +', 'pgup'), ('Vol −', 'pgdn'), ('Camera', 'f6')],
+    [('Send', 'f3'), ('▲', 'up'), ('End', 'f4')],
+    [('◀', 'left'), ('Select', 'ret'), ('▶', 'right')],
+    [('Triangle (3)', 'f7'), ('▼', 'down'), ('Power', 'f12')],
+    [('Slide lock', 'f9')],
 ]
 
 # Nokia 770 (nokia770.c): Maemo Linux, 800x480 touch screen. Home = the window switcher key, F9 slides the protective
@@ -300,6 +322,9 @@ class Phone(QtWidgets.QWidget):
         elif model == 'nokia6708':                      # 208x320 (OMAP LCD controller); keys: nokia6708.c N6708_KEYS
             self.views = [('screen', {}, (208, 320), scale)]
             self.host_keys = N6708_KEYS
+        elif model in PARAGON_MODELS:                   # 208x320 (OMAP LCD controller)
+            self.views = [('screen', {}, (208, 320), scale)]
+            self.host_keys = PARAGON_KEYS
         elif model in ('nokia770_2005', 'nokia770_2006'):
             self.views = [('screen', {}, (400, 240), scale)]
             self.host_keys = N770_KEYS
@@ -361,7 +386,7 @@ class Phone(QtWidgets.QWidget):
             self.lid.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.lid.clicked.connect(self.toggle_lid)
             lay.addWidget(self.lid)
-        if model in ('nokia7710', 'nokia6708', 'nokia770_2005', 'nokia770_2006') + N800_MODELS + N810_MODELS:
+        if model in ('nokia7710', 'nokia6708', 'nokia770_2005', 'nokia770_2006') + PARAGON_MODELS + N800_MODELS + N810_MODELS:
             self.labels[0].installEventFilter(self)       # the pen
         if model == 'r380':
             self.r380_setup(lay)                        # flip button, flip keys, pen
@@ -381,7 +406,7 @@ class Phone(QtWidgets.QWidget):
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
-                **dict.fromkeys(N800_MODELS, N800_BUTTONS), **dict.fromkeys(N810_MODELS, N810_BUTTONS),
+                'motoa925': A925_BUTTONS, 'motoa1000': A1000_BUTTONS, **dict.fromkeys(N800_MODELS, N800_BUTTONS), **dict.fromkeys(N810_MODELS, N810_BUTTONS),
                 }.get(model, KEY_ROWS)
         for r, row in enumerate(rows):
             for c, (label, code) in enumerate(row):
@@ -536,7 +561,7 @@ class Phone(QtWidgets.QWidget):
         super().changeEvent(e)
 
     def pen(self, e, down=None):
-        """The P910i's / 7710's / 6708's / 770's / N800's touch screen: absolute pointer events on the board's console."""
+        """The P910i's / 7710's / 6708's / A925's / 770's / N800's touch screen: absolute pointer events on the board's console."""
         l, (w, h) = self.labels[0], self.views[0][2]
         x = min(max(int(e.position().x() * w / l.width()), 0), w - 1)
         y = min(max(int(e.position().y() * h / l.height()), 0), h - 1)
