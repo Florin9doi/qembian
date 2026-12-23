@@ -53,23 +53,23 @@ static inline void rm1_ecc_reset(uint16_t *lo, uint16_t *hi, uint32_t *idx)
     *idx = 0;
 }
 
+/*
+ * One byte of the ECC: k >= 3 are the bits of the byte's index, toggled once per set bit (so: when the byte's
+ * parity is odd); k = 0..2 are the XOR of the set bits' positions. The controller sees every byte of a format
+ * and of the start-up scan, so this runs hundreds of millions of times (tests: rm1_ecc_fast).
+ */
 static inline void rm1_ecc_byte(uint16_t *lo, uint16_t *hi, uint32_t *idx, uint8_t b)
 {
-    for (int bit = 0; bit < 8; bit++) {
-        uint32_t a = *idx * 8 + bit;
+    uint32_t row = (*idx)++ << 3;
 
-        if (!((b >> bit) & 1)) {
-            continue;
-        }
-        for (int k = 0; k < 12; k++) {
-            if ((a >> k) & 1) {
-                *lo ^= 1u << k;
-            } else {
-                *hi ^= 1u << k;
-            }
-        }
+    if (b) {
+        uint32_t odd = -(uint32_t)__builtin_parity(b);
+        uint32_t pos = __builtin_parity(b & 0xaa) | __builtin_parity(b & 0xcc) << 1 |
+                       __builtin_parity(b & 0xf0) << 2;
+
+        *lo ^= ((row & odd) | pos) & 0xfff;
+        *hi ^= ((~row & odd & 0xff8) | (pos ^ (odd & 7)));
     }
-    (*idx)++;
 }
 
 /* ECC register value of a buffer, and the driver's 3-byte packing of it */

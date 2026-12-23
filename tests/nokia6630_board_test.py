@@ -167,6 +167,29 @@ class DspTimeout(unittest.TestCase):
         self.assertEqual(0x5023888c + 8 + ((w & 0xffffff) << 2), 0x50248038)
 
 
+class DspWait(unittest.TestCase):
+    """Regression rm1_boot_30s_dsp_wait: three DSP requests ran out EHWAOMAP's 10 s timer at every boot (no DSP).
+    The N70 / N72 / N90 sites are checked in their own tests."""
+
+    def test_board_patches_with_old_word(self):
+        self.assertIn('"H-rm1-dsp-wait", 0x50238db4, 0xe1a01181, 0xe3a01cc8', BOARD.read_text())
+
+    @unittest.skipUnless(ROM.exists(), 'core ROM not inflated')
+    def test_rom_scales_ms_to_us(self):
+        """node[+0x68] ms: x * 125 (rsb, add), then the patched lsl #3"""
+        self.assertEqual([rom_word(0x50238da4 + 4 * i) for i in range(5)],
+                         [0xe5943068, 0xe0631283, 0xe0831101, 0xe59400b0, 0xe1a01181])
+
+    def test_6680(self):
+        """the 6680's site, the same five words"""
+        self.assertIn('"H-rm36-dsp-wait", 0x50240984, 0xe1a01181, 0xe3a01cc8', BOARD.read_text())
+        rom = REPO / 'eka1/rm36/core/ROM.bin'
+        if not rom.exists():
+            self.skipTest('eka1/rm36/core/ROM.bin not extracted')
+        self.assertEqual(struct.unpack_from('<5I', rom.read_bytes(), 0x240974),
+                         (0xe5943068, 0xe0631283, 0xe0831101, 0xe59400b0, 0xe1a01181))
+
+
 class BalRun(unittest.TestCase):
     """Regression rm1_dms_not_ready: DeviceManagementServer (then EikAppUiServer) exited -18 because each DSP
     plug-in's open ends in Bal.dll ord 22, which EHWA.ldd answers KErrNotReady with no DSP; ord 22 returns 0."""
@@ -222,6 +245,13 @@ class IsiTable(unittest.TestCase):
     def test_selftest_reply(self):
         """Regression rm1_startup_failed: Startup's self-test (DSY 59 42) unanswered -> 'Phone start-up failed'."""
         self.assertIn('\nreply 59 42 43 ', (REPO / 'src/qemu-ngage/isi-replies-rm1.txt').read_text())
+
+    def test_sim_language_reads_answered(self):
+        """Regression rm1_boot_15s_sim_language: the three SIM language reads (09 1F {02 / 01 / 2E, 00}) had no reply;
+        the phone waited 5.0 s for each, one after the other: 15 s more at every boot."""
+        t = (REPO / 'src/qemu-ngage/isi-replies-rm1.txt').read_text()
+        for svc in ('02', '01', '2E'):
+            self.assertIn(f'\nreply 09 1F 20 @{svc} {svc} 24\n', t)       # {service, data not available}
 
     def test_asc_reply(self):
         self.assertIn('reply 1C 2D 2E 01 01 00', (REPO / 'src/qemu-ngage/isi-replies-rm1.txt').read_text())

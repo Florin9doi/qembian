@@ -11,6 +11,8 @@
  *    interrupt (ssi.pdd's start-up drain read ate it and the link never came up).
  *  rm1_ssi_ctrl_pending: the modem answers hello with hello (clears the phone's "Ctrl pending" flag) and
  *    only then link up (0x10000000), else every non-hello word is ignored.
+ *  rm1_ssi_nak_storm: a header the phone refused was sent again inside the refusal itself; the phone's receive
+ *    interrupt refused it again, for ever: the boot stopped at the NOKIA logo with the CPU at 100 % (N90, N70, 6630).
  * Nokia N90 (controller mode, 352x416; docs/devices/nokia-n90-rm42/bring-up.md):
  *  rm42_lcd_hires: the console is 352x416 and pixels past x 175 / y 207 land (the 6630's size clipped them).
  *  rm42_lcd_window_38_48: register 38 {x0, y0, x1, y1} (16-bit LE) + 48 write a rectangle; DCS 2A/2B/2C mean
@@ -257,7 +259,9 @@ static void ssi_tests(void)
     assert(rm1_ssi_modem_send(&s, msg, sizeof(msg)));
     assert(s.out_len == 12 && rm1_ssi_pop(&s, &w) && w == rm1_ssi_header(3));
     assert(!rm1_ssi_modem_send(&s, msg, sizeof(msg)));
-    rm1_ssi_from_phone(&s, RM1_SSI_NAK);                 /* refused: the same header again */
+    rm1_ssi_from_phone(&s, RM1_SSI_NAK);                 /* refused: the same header again, on the next tick */
+    assert(!rm1_ssi_pop(&s, &w));                        /* rm1_ssi_nak_storm */
+    rm1_ssi_tick(&s);
     assert(rm1_ssi_pop(&s, &w) && w == rm1_ssi_header(3));
     rm1_ssi_from_phone(&s, RM1_SSI_ACK);
     assert(!s.out_wait_ack);

@@ -91,11 +91,11 @@ class Rm180CorePatches(unittest.TestCase):
         return [(h, int(v, 16), int(o, 16), int(n, 16))
                 for h, v, o, n in self.PATCHES.findall(func(BOARD, 'static void rm1_patches_n72('))]
 
-    def test_all_six_hacks(self):
+    def test_all_hacks(self):
         self.assertEqual({p[0] for p in self.patches()},
-                         {'H-rm180-dsp-boot', 'H-rm180-dsp-timeout', 'H-rm180-bal-run', 'H-rm180-eapgwc',
+                         {'H-rm180-dsp-boot', 'H-rm180-dsp-timeout', 'H-rm180-dsp-wait', 'H-rm180-bal-run', 'H-rm180-eapgwc',
                           'H-rm180-secenvinit', 'H-rm180-drmhelper'})
-        self.assertEqual(len(self.patches()), 11)
+        self.assertEqual(len(self.patches()), 12)
 
     def test_same_new_words_as_the_n70(self):
         n70 = re.findall(r'rm1_patch\(core, len, "H-rm84-[a-z-]+", 0x[0-9a-f]+, (0x[0-9a-f]+), (0x[0-9a-f]+)\);',
@@ -109,7 +109,8 @@ class Rm180CorePatches(unittest.TestCase):
 
     @NEED_BOTH
     def test_same_module_offset_as_the_n70(self):
-        """each site is at the N70's offset inside the same module, and the 32 words around it are the N70's"""
+        """each site is at the N70's offset inside the same module, and the 32 words around it are the N70's (a
+        pointer into the module itself moves with it: EHWAOMAP's timer callback near H-rm180-dsp-wait)"""
         n70_files = json.loads((REPO / 'eka1/rm84/core/files.json').read_text())
         n72_files = {f['path'].lower(): f for f in json.loads(FILES.read_text())}
         n70_va = [int(v, 16) for v in re.findall(r'rm1_patch\(core, len, "H-rm84-[a-z-]+", (0x[0-9a-f]+),',
@@ -119,8 +120,11 @@ class Rm180CorePatches(unittest.TestCase):
             m70 = next(f for f in n70_files if f['address'] <= va70 < f['address'] + f['size'])
             m72 = n72_files[m70['path'].lower()]
             self.assertEqual(va70 - m70['address'], va72 - m72['address'], hack)
-            self.assertEqual(a[va70 - 0x50000000 - 64:va70 - 0x50000000 + 64],
-                             b[va72 - 0x50000000 - 64:va72 - 0x50000000 + 64], hack)
+            w70, w72 = (struct.unpack_from('<32I', r, va - 0x50000000 - 64) for r, va in ((a, va70), (b, va72)))
+            for x, y in zip(w70, w72):
+                if m70['address'] <= x < m70['address'] + m70['size']:
+                    x += m72['address'] - m70['address']
+                self.assertEqual(x, y, hack)
 
 
 if __name__ == '__main__':

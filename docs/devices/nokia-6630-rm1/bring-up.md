@@ -9,7 +9,7 @@ Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 ## State (2026-11-19)
 
 **The S60 home screen and the Menu grid** on `-M nokia6630`, from the phone's own unmodified ROM: first boot
-(~3.5 min: the NAND is formatted, then the home-city list, Time and Date queries), the idle screen (wallpaper, clock,
+(~1 min since 2026-12-23, see "Boot time"; the NAND is formatted, then the home-city list, Time and Date queries), the idle screen (wallpaper, clock,
 indicators, Messag./Camera softkeys), every keypad key, Calendar from the idle shortcut, the Menu (F5) with its
 grid. **Camera** (2026-11-27, test pattern: viewfinder, capture, saved under Images; docs/devices/nokia-7650-nhl2/camera.md
 "Nokia 6630"). No sound, network, SIM, DRM or secure environment. **Open: a second boot from a kept NAND** (`--phone NAME`
@@ -104,6 +104,35 @@ OMAP1510 register set (0xFFFECB00 interrupt handler, EMIFS 0xFFFECC00, clocks 0x
 | 24 | keys dead on the home screen (the MPUIO saw them; ekeyp's interrupt stayed disabled) | (a) QEMU's MPUIO keypad had 5 rows, the 6630 scans 7 (End, Menu, 0, 4, C on rows 5-6) [V log]; (b) the Supervisor spun in ekern 0x5000D820: after epower enabled a module clock for bc02_uart1.pdd (Bluetooth) it polls ULPD APLL_CTRL (0xFFFE084C) bit 15, the APLL lock, with no timeout; QEMU keeps bits 0-3 only, so no DFC ran any more (ekeyp's scan is one) [V samples + stack + Ghidra] | QEMU 0026 (8 keypad rows), 0027 (1610: APLL_CTRL reads with bit 15 set): keys work on the idle screen (joystick right -> Calendar, Down moves a week; build/evidence/rm1-idle-calendar.png); **F9 (0xB4) opens the Menu**: its title shows, the grid does not (open; build/evidence/rm1-menu-title.png) |
 | 25 | the Menu shows its title, the grid stays empty; CPU idle | (a) the TSY asks the SIM service table `09 13` with sub-types 28 and 74; only the N-Gage sub-type 11 was answered [V log] -> replies per sub-type (62 processes instead of 49); (b) Menu's ECom plug-in MenuDRMPlugin -> DRMHelper.dll starts DRMHELPERSERVER.EXE and waits on "DRMHelperServerSemaphore" with no timeout (0x50ABD41C); the server panics ("CDRMHelperServe" 1, no secure environment) before it signals [V Ghidra + run] | `reply 09 13 14 @28 / @74 ..`; H-rm1-drmhelper (the start-server routine returns KErrNotFound): **the Menu grid** (Messaging, Contacts, Log, Gallery, Camera, Media, Calendar, Web, Clock; build/evidence/rm1-menu-grid.png) |
 | 26 | a **second boot from a kept NAND** faults: Kern::Fault "PLAT" 91 after ~75 s | DosServer (system-critical) panics E32USER-CBase 46 (stray signal) [V catch]; on a second boot Nokia.dsy asks `23 04 {01 33 ..}` (another permanent-data item; our reply is fixed to item 0xD4) and `15 01 {01}` (MTC state change) just before [V log] | open |
+
+## Boot time (2026-12-23; the N70, N72 and N90 too)
+
+Seconds from power-on until the city list is drawn (screen dumped every second). Before / after ran at the same time on one
+16-thread host, 7 to 10 emulators at once; one to three runs each [V]. A lone 6630 is a little faster.
+
+| Phone | Fresh, before | Fresh, now | Kept NAND, before | Kept NAND, now |
+|---|---|---|---|---|
+| 6630 | 128 | 52, 59 | stuck (97 with the resend fix) | 35 |
+| N70 | 112 | 43, 48 | stuck (92 with the resend fix) | 34 |
+| N72 | 110 | 42, 42 | 92 | 33 |
+| N90 | stuck, 2 of 2 (116 with the resend fix) | 48, 47, 49 | stuck (95 with the resend fix) | 38 |
+
+The 6680 with all four changes: 43 s fresh (one run, alone; not timed before).
+
+"Kept NAND" = a second boot of a phone whose city was never chosen, so it says nothing about stall 26. The kept-NAND "now" runs
+were made just before the resend fix went in.
+
+- **SIM language reads** `09 1F {02/01/2E 00}`: each unanswered one cost 5.0 s, 15 s a boot. Now `20 {service, 24}` (data not
+  available), as the N95's modem firmware answers (docs/research/n95-cmt-recorded-isi.md), in isi-replies-rm1.txt and
+  isi-replies-rm84.txt. Tests rm1_boot_15s_sim_language, rm84_boot_15s_sim_language.
+- **DSP request timer** (H-rm1-dsp-wait, H-rm36-, H-rm84-, H-rm180-, H-rm42-dsp-wait; docs/hacks.md): three requests of
+  DeviceManagementServer's start-up ran out EHWAOMAP.pdd's 10 s limit, 30 s a boot; now 51 ms each. Test
+  rm1_boot_30s_dsp_wait.
+- **NAND ECC**: `rm1_ecc_byte` took 96 steps for every byte through the controller; now a few parities, same values (test
+  rm1_ecc_fast compares it with the definition).
+- **Stuck at the NOKIA logo / white screen, CPU at 100 %** (a race, not slowness): when the phone refuses a message (NAK
+  0xC3000000: it still handles the one before, in its receive interrupt), the modem model sent the header again inside that
+  refusal, so the interrupt never ended. It is sent again on the next 1 ms tick now (`rm1_ssi_tick`). Test rm1_ssi_nak_storm.
 
 ## Next
 

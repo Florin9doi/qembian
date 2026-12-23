@@ -29,6 +29,11 @@ reply 15 02 65 01 01 00 00                                # N-Gage: BB5: MTC_STA
 reply 15 01 64 00 00                                      # N-Gage: BB5: MTC_STATE_REQ -> OK
 reply 15 04 67 00 00                                      # N-Gage: BB5: MTC_POWER_ON_REQ -> OK
 reply 15 12 75 00 00                                      # N-Gage: BB5: MTC_SHUTDOWN_SYNC_REQ -> OK
+# SIM language preference reads {02 / 01 / 2E, 00} (at every start): 5.0 s each, one after the other, when unanswered [V
+# timed log, N70]. {service, 24 = data not available}, as the N95's modem firmware (docs/research/n95-cmt-recorded-isi.md)
+reply 09 1F 20 @02 02 24
+reply 09 1F 20 @01 01 24
+reply 09 1F 20 @2E 2E 24
 reply 09 19 1A 2F 24                                      # N-Gage: BB5: SIM_NETWORK_INFO read (service 2F): data not available
 reply 0A 00 01 00 01 00 08 05 00 00 00 00 00                # NET_MODEM_REG_STATUS_GET (NOKIATSY and SIMATKTSY, object 0x56): [10] 00 OK, [11] 1 sub-block: 0x00 (common) of 8 bytes, status 05 = no service, not searching [I layout]. SIMATKTSY 0x501C9FFC finds sub-block 0 unchecked (no sub-blocks: USER 21) and wants sub-block 9 for status < 4; the N-Gage 4-byte sub-block made NOKIATSY overread (USER 21) [V runs]
 reply 1B 00 01 00 01 41 14 00 0F 33 35 30 30 30 30 30 30 30 30 30 30 30 30 36 00     # INFO_SERIAL_NUMBER_READ {41 = IMEI}: the TSY asks it for RMobilePhone::GetPhoneId (etelmm ord 104, IPC 0xBC8), which CamServerCore waits on before it opens the camera (Camera stayed blank) [V run]. [10] 00 OK, [11] 1 sub-block 0x41 of 0x14 bytes: [2] 00, [3] length 0x0F, the IMEI in ASCII from [4], NUL: the N95 modem's layout (syborg_modem_core.c H-imei) [V there]; the string one byte earlier made the TSY fault and the kernel stop (Kern::Fault) [V run]. A dummy Luhn-valid IMEI

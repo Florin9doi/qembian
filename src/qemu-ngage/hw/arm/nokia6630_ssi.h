@@ -34,6 +34,7 @@ typedef struct Rm1SsiLink {
     uint32_t out_len;                 /* bytes (whole words), 0 = none */
     bool out_wait_ack;
     uint32_t out_header;              /* to send again after a NAK */
+    bool resend;                      /* the phone refused it: send it again on the next tick */
 } Rm1SsiLink;
 
 static inline uint32_t rm1_ssi_header(uint32_t words)
@@ -92,10 +93,8 @@ static inline void rm1_ssi_from_phone(Rm1SsiLink *s, uint32_t w)
     case 0x8:                                   /* our header accepted: the phone's DMA is armed */
         s->out_wait_ack = false;
         break;
-    case 0xc:                                   /* our header refused: send it again */
-        if (s->out_len) {
-            rm1_ssi_push(s, s->out_header);
-        }
+    case 0xc:                                   /* our header refused: rm1_ssi_tick sends it again */
+        s->resend = s->out_len != 0;
         break;
     }
 }
@@ -104,7 +103,9 @@ static inline void rm1_ssi_from_phone(Rm1SsiLink *s, uint32_t w)
  * The modem's periodic step (the board calls it every 1 ms): answer a hello with hello (it clears the
  * phone's "Ctrl pending" flag, 0x50149f5c [V]; until then every other word is ignored) and link up. Not
  * at once: the phone says hello from its Ctrl interrupt while ssi.pdd's start-up still drains SSR
- * channel 0, and that read ate an immediate answer [V run].
+ * channel 0, and that read ate an immediate answer [V run]. A refused header is sent again here too: the phone
+ * refuses one while it still handles the message before, from its receive interrupt; sent again at once it
+ * came back into the same interrupt, was refused again, and so on for ever (NOKIA logo, CPU 100 %) [V run].
  */
 static inline void rm1_ssi_tick(Rm1SsiLink *s)
 {
@@ -113,6 +114,10 @@ static inline void rm1_ssi_tick(Rm1SsiLink *s)
         s->up = true;
         rm1_ssi_push(s, RM1_SSI_HELLO);
         rm1_ssi_push(s, RM1_SSI_UP);
+    }
+    if (s->resend) {
+        s->resend = false;
+        rm1_ssi_push(s, s->out_header);
     }
 }
 

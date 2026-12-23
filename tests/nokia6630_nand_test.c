@@ -110,11 +110,41 @@ static void erase(Rm1Nand *n, uint32_t block)       /* 0x5006454c */
     assert((rm1_nand_read(n, 0x04, 1) & 1) == 0);
 }
 
+/* the ECC by its definition: set bit at bit address a toggles bit k of lo if a >> k is odd, else of hi */
+static void ecc_byte_by_bits(uint16_t *lo, uint16_t *hi, uint32_t *idx, uint8_t b)
+{
+    for (int bit = 0; bit < 8; bit++) {
+        uint32_t a = *idx * 8 + bit;
+
+        for (int k = 0; k < 12 && ((b >> bit) & 1); k++) {
+            *((a >> k) & 1 ? lo : hi) ^= 1u << k;
+        }
+    }
+    (*idx)++;
+}
+
+/* rm1_ecc_fast: the 96-step loop per byte made C:'s format slow; the short form must give the same value for
+ * every byte at every index, past the 512-byte page too (the index keeps counting without a reset) */
+static void ecc_fast(void)
+{
+    for (uint32_t i = 0; i < 1100; i++) {
+        for (int b = 0; b < 256; b++) {
+            uint16_t l1 = 0x5a5, h1 = 0xa5a, l2 = 0x5a5, h2 = 0xa5a;
+            uint32_t i1 = i, i2 = i;
+
+            rm1_ecc_byte(&l1, &h1, &i1, b);
+            ecc_byte_by_bits(&l2, &h2, &i2, b);
+            assert(l1 == l2 && h1 == h2 && i1 == i2);
+        }
+    }
+}
+
 int main(void)
 {
     Rm1Nand *n = chip();
     uint8_t data[512], back[512];
 
+    ecc_fast();
     controller_reset(n);
     read_id(n);
 

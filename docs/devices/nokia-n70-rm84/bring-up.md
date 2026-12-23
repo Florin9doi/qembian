@@ -9,7 +9,7 @@ Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 ## State (2026-11-20)
 
 **The S60 home screen and the Menu grid** on `-M nokian70`, from the phone's own unmodified ROM, in one session, 10
-stalls: first boot ~3.5 min (NOKIA logo while C: is formatted), then "Select current city", the Time and Date queries,
+stalls: first boot ~45 s since 2026-12-23 (../nokia-6630-rm1/bring-up.md "Boot time"; NOKIA logo while C: is formatted), then "Select current city", the Time and Date queries,
 the Active Standby home screen (clock, shortcut bar, "No calendar entries for today", Messag./Music softkeys), the Menu
 (F5) with its grid (Messaging, Contacts, Calendar, Radio, Gallery, Imaging, Clock, Web, My own), folders open (Imaging:
 Camera, Movie, RealPlayer, Img. print). No sound, network, SIM, DRM, secure environment or memory card. Clock: the RTC

@@ -159,10 +159,17 @@ class Rm84CorePatches(unittest.TestCase):
         return [(h, int(v, 16), int(o, 16), int(n, 16))
                 for h, v, o, n in self.PATCHES.findall(func(BOARD, 'static void rm1_patches_n70('))]
 
-    def test_all_six_hacks(self):
+    def test_all_hacks(self):
         self.assertEqual({p[0] for p in self.patches()},
-                         {'H-rm84-dsp-boot', 'H-rm84-dsp-timeout', 'H-rm84-bal-run', 'H-rm84-eapgwc',
+                         {'H-rm84-dsp-boot', 'H-rm84-dsp-timeout', 'H-rm84-dsp-wait', 'H-rm84-bal-run', 'H-rm84-eapgwc',
                           'H-rm84-secenvinit', 'H-rm84-drmhelper'})
+
+    def test_sim_language_reads_answered(self):
+        """Regression rm84_boot_15s_sim_language: `09 1F {02 / 01 / 2E, 00}` had no reply, 5.0 s each at every boot
+        (N70, N72, N90 share the table)."""
+        t = (REPO / 'src/qemu-ngage/isi-replies-rm84.txt').read_text()
+        for svc in ('02', '01', '2E'):
+            self.assertIn(f'\nreply 09 1F 20 @{svc} {svc} 24\n', t)
 
     @NEED_ROM
     def test_old_words_in_rom(self):

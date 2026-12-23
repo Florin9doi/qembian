@@ -1486,6 +1486,12 @@ static void rm1_patches_6630(uint8_t *core, gsize len)
      */
     rm1_patch(core, len, "H-rm1-dsp-timeout", 0x50238888, 0xe3e02020, 0xe3a02000);
     /*
+     * H-rm1-dsp-wait (owner's OK, 2026-12-23): the same requests' time limit is 10 s, armed at 0x50238db4 (r1 = the
+     * time in us: `lsl r1, r1, #3` ends node[+0x68] ms * 1000); DeviceManagementServer's start-up runs out three of
+     * them, 30 s of every boot with the CPU idle [V catches]. No DSP will answer: 51.2 ms (`mov r1, #0xc800`).
+     */
+    rm1_patch(core, len, "H-rm1-dsp-wait", 0x50238db4, 0xe1a01181, 0xe3a01cc8);
+    /*
      * H-rm1-bal-run: every DSP plug-in DeviceManagementServer opens (TestServerGwc, EapGwc, ...) creates its
      * node and then calls Bal.dll ord 22 (0x50285bd8, DoSvControl 0x80000007 to EHWA.ldd); without a DSP the
      * node never leaves state 0, EHWA answers KErrNotReady (0x5024adf8), the plug-in's open fails, DMS's
@@ -1643,6 +1649,8 @@ static void rm1_patches_n70(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm84-dsp-boot", 0x504fe194, 0x1afffffb, 0xe1a00000);
     /* H-rm84-dsp-timeout (H-rm1-dsp-timeout): the DSP request timer's KErrTimedOut -> KErrNone */
     rm1_patch(core, len, "H-rm84-dsp-timeout", 0x504f3c60, 0xe3e02020, 0xe3a02000);
+    /* H-rm84-dsp-wait (H-rm1-dsp-wait): the DSP request timer runs 51 ms, not 10 s */
+    rm1_patch(core, len, "H-rm84-dsp-wait", 0x504f41a4, 0xe1a01181, 0xe3a01cc8);
     /* H-rm84-bal-run (H-rm1-bal-run): Bal.dll ord 22 and ord 19 return 0 */
     rm1_patch(core, len, "H-rm84-bal-run", 0x50493400, 0xe92d40f0, 0xe3a00000);
     rm1_patch(core, len, "H-rm84-bal-run", 0x50493404, 0xe24dd008, 0xe12fff1e);
@@ -1663,6 +1671,7 @@ static void rm1_patches_6680(uint8_t *core, gsize len)
     /* Nokia 6680 (RM-36 V 5.04.40): the 6630's patches at RM-36's addresses (+0x7BD0 for DSP/Bal/EapGwc) */
     rm1_patch(core, len, "H-rm36-dsp-boot", 0x5024a954, 0x1afffffb, 0xe1a00000);
     rm1_patch(core, len, "H-rm36-dsp-timeout", 0x50240458, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm36-dsp-wait", 0x50240984, 0xe1a01181, 0xe3a01cc8);
     rm1_patch(core, len, "H-rm36-bal-run", 0x5028d7a8, 0xe92d40f0, 0xe3a00000);
     rm1_patch(core, len, "H-rm36-bal-run", 0x5028d7ac, 0xe24dd008, 0xe12fff1e);
     rm1_patch(core, len, "H-rm36-bal-run", 0x5028d6e0, 0xe92d4030, 0xe3a00000);
@@ -1683,6 +1692,7 @@ static void rm1_patches_n90(uint8_t *core, gsize len)
 {
     rm1_patch(core, len, "H-rm42-dsp-boot", 0x505f41c4, 0x1afffffb, 0xe1a00000);
     rm1_patch(core, len, "H-rm42-dsp-timeout", 0x505e9cb8, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm42-dsp-wait", 0x505ea1fc, 0xe1a01181, 0xe3a01cc8);
     rm1_patch(core, len, "H-rm42-bal-run", 0x505296f0, 0xe92d40f0, 0xe3a00000);
     rm1_patch(core, len, "H-rm42-bal-run", 0x505296f4, 0xe24dd008, 0xe12fff1e);
     rm1_patch(core, len, "H-rm42-bal-run", 0x50529628, 0xe92d4030, 0xe3a00000);
@@ -1704,6 +1714,7 @@ static void rm1_patches_n72(uint8_t *core, gsize len)
 {
     rm1_patch(core, len, "H-rm180-dsp-boot", 0x504f6864, 0x1afffffb, 0xe1a00000);
     rm1_patch(core, len, "H-rm180-dsp-timeout", 0x504ec330, 0xe3e02020, 0xe3a02000);
+    rm1_patch(core, len, "H-rm180-dsp-wait", 0x504ec874, 0xe1a01181, 0xe3a01cc8);
     rm1_patch(core, len, "H-rm180-bal-run", 0x5048df60, 0xe92d40f0, 0xe3a00000);
     rm1_patch(core, len, "H-rm180-bal-run", 0x5048df64, 0xe24dd008, 0xe12fff1e);
     rm1_patch(core, len, "H-rm180-bal-run", 0x5048de98, 0xe92d4030, 0xe3a00000);

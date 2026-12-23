@@ -92,8 +92,8 @@ blank or white for a long time. **That is not a hang.** It happens once: the pho
 | Nokia 7610 / 6670 | **~3 min** white screen, then the time query | ~30 s to the time query | as the 3230 |
 | Nokia 6260 | **~155 s** white screen, then the time query | not timed | as the 3230 |
 | Nokia 3230 | **~150 s** white screen, then the NOKIA splash | ~30 s to the time query | C: is formatted **twice**: EStart, then the restore-factory-settings script (`FORMAT C:` in RfsServer), ~0.7 s per 64 KB sector |
-| Nokia 6630 | **~3.5 min** logo / white screen, then the home-city list | (a kept NAND: open, stall 26) | mednand formats the NAND's user area (C:) |
-| Nokia N70 | **~3.5 min** NOKIA logo (C: formatted), then the city list; ~5 min to the home screen | (a kept NAND: not checked yet) | as the 6630 |
+| Nokia 6630 | **~50-60 s** logo / white screen, then the home-city list (was ~2 min until 2026-12-23) | ~35 s to the home-city list if the city was never chosen; after that: open, stall 26 | mednand formats the NAND's user area (C:); its bring-up.md "Boot time" |
+| Nokia N70 / N72 / N90 | **~45-50 s** NOKIA logo (C: formatted), then the city list (was ~2 min until 2026-12-23) | ~35 s to the city list if the city was never chosen | as the 6630 |
 | Nokia 9210 | ~95 s to the Home city query (the DataFlash driver scans all 8192 pages and writes its reserve table) | under a minute, straight to the Desk | |
 | Nokia 7710 / 9500 | a few seconds (the C: image is ready-made) | same | |
 
