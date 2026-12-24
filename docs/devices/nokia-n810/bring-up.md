@@ -18,13 +18,13 @@ One machine runs the first and the last software; nothing in them is patched.
 
 Works on both [V]: setup wizard, home screen, menus, touch screen, typing (letters, digits, Shift, `- . ,`), slide (closed, the
 on-screen keyboard comes up in 5.2008), key lock switch, power menu and Switch off, the flash kept between boots, both memory
-cards in File manager, the start-up tune and a WAV file at its right pitch. The wizard is up within 100 s.
+cards in File manager, read and written (`tests/maemo-card-check.py`), the start-up tune and a WAV file at its right pitch. The wizard is up within 100 s.
 
 Does not work: WLAN, Bluetooth, GPS and camera (not modelled), microphone.
 Not tried: Chr, Fn symbols other than the digits, Ctrl, +/-, headphone, USB.
 
 ```sh
-python3 eka1/tools/ngage_phone.py --model nokian810_2008 [--phone NAME] [--fresh] [--mmc CARD.img]   # the mouse is the pen
+python3 eka1/tools/ngage_phone.py --model nokian810_2008 [--phone NAME] [--fresh] [--mmc CARD.img] [--mmc2 CARD.img]   # the mouse is the pen
 python3 eka1/tools/ngage_sess.py -s NAME start --model nokian810_2008 [--flash FILE]    # console: <session>/serial3
 ```
 

@@ -1,0 +1,34 @@
+OMAP system DMA: the peripheral port (TIPB) decodes the low 20 address lines only.
+Linux 2.6.12's MMC driver (Nokia 770, OS 2005) programs virt_to_phys() of an I/O address, 0x4EFB7C20 for MMC_DATA at
+0xFFFB7C20, and the tablet reads its cards with it [inferred: the port ignores the upper lines]; here the DMA read unassigned memory, reported the block as moved,
+and the card was "Data xfer timeout". Addresses in the TIPB's own range are unchanged.
+
+--- a/hw/dma/omap_dma.c
++++ b/hw/dma/omap_dma.c
+@@ -188,6 +188,15 @@
+     }
+ }
+ 
++/*
++ * qembian: the peripheral port (TIPB, 0xFFFB0000..0xFFFEFFFF) decodes the low address lines only. The card driver of
++ * the Nokia 770's OS 2005 gives it virt_to_phys() of an I/O address, 0x4EFB7C20 for 0xFFFB7C20.
++ */
++static hwaddr omap_dma_port_addr(enum omap_dma_port port, hwaddr addr)
++{
++    return port == tipb ? 0xfff00000 | (addr & 0x000fffff) : addr;
++}
++
+ static void omap_dma_channel_load(struct omap_dma_channel_s *ch)
+ {
+     struct omap_dma_reg_set_s *a = &ch->active_set;
+@@ -198,8 +207,8 @@
+      * TODO: port endianness
+      */
+ 
+-    a->src = ch->addr[0];
+-    a->dest = ch->addr[1];
++    a->src = omap_dma_port_addr(ch->port[0], ch->addr[0]);
++    a->dest = omap_dma_port_addr(ch->port[1], ch->addr[1]);
+     a->frames = ch->frames;
+     a->elements = ch->elements;
+     a->pck_elements = ch->frame_index[!ch->src_sync];

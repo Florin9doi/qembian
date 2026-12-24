@@ -136,7 +136,7 @@ class Daemon:
         a, d = self.a, self.d
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
         mach = nr.machine_arg(nr.M) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
-            + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
+            + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') + (',mmc2=%s' % a.mmc2 if a.mmc2 else '') \
             + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + nr.dsp_rom(a.dsp, self.log) + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
         irda_udp = a.irda.startswith('udp:')
@@ -473,6 +473,7 @@ def main():
     ap.add_argument('--sim', default='', help='nos=real: the SIM card: none (empty slot) or a file of EF contents '
                     '(default: the test card; H-nos-sim)')
     ap.add_argument('--mmc', default='', help='memory card image (E:), eka1/tools/ngage_card.py; default none')
+    ap.add_argument('--mmc2', default='', help='Nokia N800 / N810: a card image in the internal slot as well')
     ap.add_argument('--isi', help='ISI reply table (Q50); "" = none; default: the model\'s')
     ap.add_argument('--irda', default='', help='the IR link instead of the serial2 file: "a" or "b" = the two ends of a local UDP link '
                     '(one phone each), or udp:HOST:PORT@[LHOST]:LPORT; fallback: tcp:... or a host tty on the 2nd '
@@ -507,6 +508,8 @@ def main():
                 q.kill()
         return
     if a.op == 'start':
+        if a.mmc2 and nr.M.get('machine') not in ('nokian800', 'nokian810'):
+            sys.exit('--mmc2: only the Nokia N800 and N810 have a second card slot')
         if (d / 'ctl').exists():
             try:
                 call(a.session, {'op': 'status'}, 2)
@@ -521,7 +524,8 @@ def main():
         args = [sys.executable, __file__, '-s', a.session, '_daemon', '--model', a.model, '--catch', a.catch,
                 '--debug', a.debug, '--dfilter', a.dfilter, '--rom', a.rom, '--ppm', a.ppm, '--isi', a.isi,
                 '--flash', os.path.abspath(a.flash) if a.flash else '',
-                '--mmc', os.path.abspath(a.mmc) if a.mmc else '', '--irda', a.irda, '--nos', a.nos, '--dsp', a.dsp, '--sim', a.sim]
+                '--mmc', os.path.abspath(a.mmc) if a.mmc else '', '--mmc2', os.path.abspath(a.mmc2) if a.mmc2 else '',
+                '--irda', a.irda, '--nos', a.nos, '--dsp', a.dsp, '--sim', a.sim]
         dproc = subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=open(d / 'daemon.out', 'w'), stderr=subprocess.STDOUT)
         for _ in range(100):

@@ -60,7 +60,7 @@ Board options: `nand=` the image (never written), `flash=` the device's own copy
 | Touch screen | ADS7846 on uWire CS 0, pen GPIO 15 | `nokia770.c`; raw range from the firmware's `pointercal` |
 | Keys | MPUIO matrix; power key on Retu; shell GPIO 5 | `nokia770.c` |
 | Power | CBUS bit-banged on MPUIO 9/10/11: Retu (GPIO 62; clock, watchdog, ADC), Tahvo (GPIO 40; backlight, charger) | `nokia770_cbus.c` |
-| Memory card | second MMC controller 0xFFFB7C00 | QEMU's omap_mmc |
+| Memory card | second MMC controller 0xFFFB7C00; an RS-MMC (MMC 3.x, up to 1 GB). A larger image becomes an SD card, which only OS 2006 finds | QEMU's omap_mmc and eMMC with the 6630's CSD, `nokia770.c` n770_mmc_init |
 | Sound, video | the firmware's own DSP program (`src/c55x`) behind Nokia's DSP Gateway; mailbox 0xFFFCF000 | `nokia770_dsp.c` |
 | Console | the STI trace port 0xFFFEA000 | the fourth `-serial` |
 
@@ -80,7 +80,11 @@ status. X-Loader clears ARM_SYSST, so NoLo gets it from the words the boot ROM l
 | a game stops at a blank dialog, `esd` blocked in `dsp_task_read_bk_acv` | QEMU's mixer waits for every active voice: the idle `pcm0` voice starved `pcm1` | a voice is switched off when it runs dry |
 | the start-up tune clipped | the volume's second word is a signed exponent (the media server sends -1) | same file |
 | after `reboot`: "Bootup reason: unknown", state MALF | the boot ROM's status words were zero | `n770_bootrom` |
+| OS 2005: the card slot looks empty | its kernel (2.6.12) speaks MMC only, and the board had an SD card [V trace] | the card is an MMC |
+| OS 2005: "MMC2: Data xfer timeout" | the driver gives the DMA `virt_to_phys()` of an I/O address, 0x4EFB7C20 for 0xFFFB7C20 [V trace]; the chip's peripheral port ignores the upper lines [inferred] | patch 0061 |
 | OS 2005: taps wake the screen but hit nothing | its driver sets the uWire's other read edge, which drops the ADS7846's leading null bit | `n770_ts_send` reads SR1 |
+
+Card check, every Maemo firmware: `python3 tests/maemo-card-check.py` (mount, read, write, compared on the host).
 
 ## Open doubts
 

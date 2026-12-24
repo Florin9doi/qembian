@@ -22,14 +22,14 @@ device's own.
 | `nokian800_2008` | DIABLO_5.2008.43-7, kernel 2.6.21 | setup wizard, home screen, menus, File manager, Media player [V] |
 
 Works [V]: touch screen, keys, power menu and power off (2006 and 2008); the start-up tune, MP3, a WAV file at its right pitch
-and both memory cards (2008); the flash kept between boots (2006). The wizard comes up in about 70 s; the machine then
+and both memory cards, read and written (all three versions, `tests/maemo-card-check.py`); the flash kept between boots (2006). The wizard comes up in about 70 s; the machine then
 idles at 1 to 2% of a host core.
 
 Does not work: WLAN and Bluetooth (not modelled: drivers time out), camera,
 microphone, FM radio. USB: both kernels find the controller; nothing is connected to it. Not tried: video through the display controller's YUV path.
 
 ```sh
-python3 eka1/tools/ngage_phone.py --model nokian800_2008 [--phone NAME] [--fresh] [--mmc CARD.img]   # the mouse is the pen
+python3 eka1/tools/ngage_phone.py --model nokian800_2008 [--phone NAME] [--fresh] [--mmc CARD.img] [--mmc2 CARD.img]   # the mouse is the pen
 python3 eka1/tools/ngage_sess.py -s NAME start --model nokian800_2008 [--flash FILE]    # console: <session>/serial3
 ```
 

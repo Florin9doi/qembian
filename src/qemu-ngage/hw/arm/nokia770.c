@@ -46,6 +46,7 @@
 #include "ui/input.h"
 #include "standard-headers/linux/input-event-codes.h"
 #include "nokia6630_soc.h"
+#include "nokia6630_mmc_csd.h"
 #include "nokia770.h"
 #include "nokia770_nand.h"
 
@@ -556,6 +557,13 @@ static const TypeInfo n770_aic23_type = {
 
 /* ---- the memory card ------------------------------------------------------------------------------ */
 
+extern void (*emmc_csd_hook)(uint8_t *csd, uint64_t size);     /* hw/sd/sd.c, patches/qemu-ngage/0058 */
+
+/*
+ * The slot takes an RS-MMC, and the kernel of OS 2005 (2.6.12) knows no other card: it sends CMD1 and never ACMD41, so
+ * it saw an SD card as an empty slot [V run]. The card is QEMU's eMMC with the 6630's MMC 3.x CSD, which holds up to
+ * 1 GB. A larger image is an SD card, as before; only OS 2006 finds that one.
+ */
 static void n770_mmc_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
 {
     DeviceState *mmc = qdev_new(TYPE_OMAP_MMC);
@@ -569,7 +577,7 @@ static void n770_mmc_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
     sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(mpu->ih[1], N770_IH2_MMC2));
     if (n770_mmc) {
         QDict *opts = qdict_new();
-        DeviceState *card = qdev_new(TYPE_SD_CARD);
+        DeviceState *card;
         Error *err = NULL;
 
         qdict_put_str(opts, "driver", "raw");
@@ -577,6 +585,13 @@ static void n770_mmc_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
         if (!blk) {
             error_report_err(err);
             exit(1);
+        }
+        if (blk_getlength(blk) <= (int64_t)RM1_MMC_MAX) {
+            emmc_csd_hook = rm1_mmc_csd;
+            card = qdev_new(TYPE_EMMC);
+        } else {
+            warn_report("mmc=%s: larger than 1 GB, so an SD card: OS 2005 does not find it", n770_mmc);
+            card = qdev_new(TYPE_SD_CARD);
         }
         qdev_prop_set_drive_err(card, "drive", blk, &error_fatal);
         qdev_realize_and_unref(card, qdev_get_child_bus(mmc, "sd-bus"), &error_fatal);

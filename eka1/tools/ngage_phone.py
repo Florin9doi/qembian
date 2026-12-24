@@ -700,6 +700,7 @@ def main():
                          'nokian810_2007 / _2008 = Nokia N810 with its first / last software)')
     ap.add_argument('--phone', help="which phone (its flash file); default: the model's name")
     ap.add_argument('--mmc', default='', help='memory card image (E:), made with eka1/tools/ngage_card.py')
+    ap.add_argument('--mmc2', default='', help='Nokia N800 / N810: a card image in the internal slot as well')
     ap.add_argument('--irda', default='', help='infrared (6600, 9210, 9500 ...): "a" or "b" = the two ends of a local UDP link (one phone '
                     'each), or udp:HOST:PORT@[LHOST]:LPORT (docs/eka1-ngage.md "Infrared")')
     ap.add_argument('--dsp', default='', choices=['', 'c55x', 'stub'], help='Nokia 770, N800, N810, 9500, 7710, 6630, 6680, N70, N72, N90: stub = without the phone\'s own DSP '
@@ -726,6 +727,7 @@ def main():
         subprocess.run([sys.executable, ns.__file__, '-s', a.session, 'start', '--model', a.model,
                         '--flash', str(flash)]
                        + (['--mmc', os.path.abspath(a.mmc)] if a.mmc else [])
+                       + (['--mmc2', os.path.abspath(a.mmc2)] if a.mmc2 else [])
                        + (['--irda', a.irda] if a.irda else [])
                        + (['--dsp', a.dsp] if a.dsp else []),
                        check=True, stdout=subprocess.DEVNULL)
