@@ -116,5 +116,5 @@ other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); th
 1. A second boot from a kept NAND (`--phone NAME` without `--fresh`): the 6630 faults there (its stall 26: DosServer,
    `23 04` item 0x133 and the MTC state change); check the N70 the same way.
 2. Unanswered modem requests (`02 06`, `02 16`, `09 BA`, `09 DE`, `08 01`, `31 11`, `31 30`, `43 07`, `5A 0D`, `54 0D`,
-   `DB 01/05`, `17 2F`, `19 0A`, `D7 09`, `41 08`; the `38 0E` panic/trace reports): each only when something waits on it.
+   `DB 01/05`, `17 2F`, `19 0A`, `D7 09`; the `38 0E` panic/trace reports): each only when something waits on it.
 3. Network/SIM, DRM/secure environment, the memory card (medmmc.pdd), the camera cover switch (GPIO4 bit 5).

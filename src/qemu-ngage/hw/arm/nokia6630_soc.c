@@ -629,6 +629,12 @@ void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *
         if (pread(rm1_nand_fd, rm1_nand.store, RM1_NAND_SIZE, 0) == (ssize_t)RM1_NAND_SIZE) {
             pristine = NULL;            /* the kept NAND */
         }
+        {
+            /* H-rm1-secstore: the modem's records belong to this phone's flash; a new flash starts with none */
+            g_autofree char *sec = g_strconcat(flash, ".secstore", NULL);
+
+            ngage_isi_secstore_open(sec, !pristine);
+        }
     }
     if (pristine) {
         if (!g_file_get_contents(pristine, &img, &len, NULL) || len != RM1_NAND_SIZE) {

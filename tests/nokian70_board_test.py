@@ -162,7 +162,7 @@ class Rm84CorePatches(unittest.TestCase):
     def test_all_hacks(self):
         self.assertEqual({p[0] for p in self.patches()},
                          {'H-rm84-dsp-boot', 'H-rm84-dsp-timeout', 'H-rm84-dsp-wait', 'H-rm84-bal-run', 'H-rm84-eapgwc',
-                          'H-rm84-secenvinit', 'H-rm84-drmhelper'})
+                          'H-rm84-secenvinit'})
 
     def test_sim_language_reads_answered(self):
         """Regression rm84_boot_15s_sim_language: `09 1F {02 / 01 / 2E, 00}` had no reply, 5.0 s each at every boot

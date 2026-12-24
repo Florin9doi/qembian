@@ -20,7 +20,7 @@ uint8_t shim_mem[65536];
 uint32_t shim_mem_base = 0x80000000;
 struct tm shim_rtc_tm;
 
-static uint8_t got[512];
+static uint8_t got[8192];
 static uint32_t gotlen;
 
 /* the stub's DFC: fetch one delivery, copy its bytes */
@@ -450,6 +450,140 @@ static void test_ra2_table_startup(void)
     assert(got[18] == 0x00);                        /* month 0: the clock is not set */
 }
 
+/*
+ * The 6630's secure storage (ngage_secstore.h). rm1_drm_server_never_started: `41 08` was unanswered, so UNIPERTAR
+ * (the DRM rights server) never registered and each DRM client lost 15 s looking for it. What it does at its first
+ * start: list (none), create "DRM entry"; at the next one: list (one), read.
+ */
+static uint32_t sec_ask(uint8_t tid, uint8_t msg, const uint8_t *d, uint32_t n)
+{
+    uint8_t f[2100] = { 0, 0, 0, 0x41, n + 4, (n + 4) >> 8, 0, 0x6b, tid, msg };
+
+    memcpy(f + 10, d, n);
+    ngage_isi_isa_send(f, 10 + n);
+    if (!fetch()) {
+        return 0;
+    }
+    assert(got[3] == 0x41 && got[6] == 0x6b && got[8] == tid);
+    assert((got[4] | got[5] << 8) == (int)gotlen - 6);
+    return gotlen;
+}
+
+static const uint8_t sec_list_all[] = { 2, 0, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff };
+static const uint8_t sec_drm_entry[] = {
+    2, 0,
+    1, 0, 0, 0x10, 0xff, 0xff, 0, 6, 'D', 0, 'R', 0, 'M', 0, 0, 0,
+    2, 0, 0, 0x10, 0, 0, 0, 7, 1, 2, 3, 4, 5, 6, 7, 0,
+};
+
+static void test_rm1_drm_server_never_started(void)
+{
+    static const uint8_t read1[] = { 2, 0, 0, 0, 0, 1 };
+
+    load("secstore 41\n");
+    assert(sec_ask(1, 0x08, sec_list_all, sizeof(sec_list_all)) == 20);
+    assert(got[9] == 0x09 && got[10] == 0 && got[12] == 1 && got[13] == 1 && got[15] == 2 && got[19] == 0);
+    assert(sec_ask(2, 0x04, sec_drm_entry, sizeof(sec_drm_entry)) == 16);
+    assert(got[9] == 0x05 && got[10] == 0 && got[15] == 1);
+    assert(sec_ask(3, 0x08, sec_list_all, sizeof(sec_list_all)) == 20 + 16 + 8);
+    assert(got[12] == 1 && got[13] == 1 && got[19] == 1);
+    assert(got[20] == 0 && got[27] == 1 && got[30] == 0 && got[31] == 6 && !memcmp(got + 36, "D\0R\0M", 6));
+    assert(sec_ask(4, 0x06, read1, sizeof(read1)) == 48);
+    assert(got[9] == 0x07 && got[10] == 0 && got[15] == 1 && !memcmp(got + 16, sec_drm_entry + 2, 32));
+}
+
+static void test_secstore_errors(void)
+{
+    static const uint8_t none[] = { 2, 0, 0, 0, 0, 99 }, othertype[] = { 1, 0, 0, 0, 0, 1 };
+    static const uint8_t badsize[] = { 2, 0, 1, 0, 0xff, 0xff, 0, 0, 0, 0 };
+    static const uint8_t badname[] = { 2, 0, 1, 0, 0, 8, 0, 0, 0, 9 };
+    static const uint8_t ack[] = { 0, 0 };
+
+    assert(sec_ask(5, 0x06, none, sizeof(none)) == 12 && got[9] == 0x07 && got[10] == 0x05);
+    assert(sec_ask(5, 0x06, othertype, sizeof(othertype)) == 12 && got[10] == 0x05);
+    assert(sec_ask(5, 0x06, none, 1) == 12 && got[10] == 0x05);
+    assert(sec_ask(5, 0x04, badsize, sizeof(badsize)) == 12 && got[9] == 0x05 && got[10] == 0x03);
+    assert(sec_ask(5, 0x04, badname, sizeof(badname)) == 12 && got[10] == 0x03);
+    assert(sec_ask(5, 0x08, none, 0) == 12 && got[9] == 0x09 && got[10] == 0x03);
+    assert(!sec_ask(5, 0x1a, ack, sizeof(ack)));                    /* nothing left to send */
+    /* a wallet code request: the common "not supported", so the client fails instead of waiting */
+    assert(sec_ask(6, 0x00, ack, sizeof(ack)) == 12 && got[9] == 0xf0 && got[10] == 0x01 && got[11] == 0x00);
+}
+
+static void test_secstore_update_delete(void)
+{
+    static const uint8_t upd[] = { 2, 0, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 0, 12, 0, 0, 0, 4, 9, 9, 9, 9 };
+    static const uint8_t read1[] = { 2, 0, 0, 0, 0, 1 }, del[] = { 2, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+
+    assert(sec_ask(7, 0x0c, upd, sizeof(upd)) == 12 && got[9] == 0x0d && got[10] == 0);
+    assert(sec_ask(7, 0x06, read1, sizeof(read1)) == 44);           /* the name stays, the body is new */
+    assert(got[22] == 0 && got[24] == 'D' && got[32] == 2 && got[40] == 9);
+    assert(sec_ask(7, 0x0a, del, sizeof(del)) == 12 && got[9] == 0x0b && got[10] == 0);
+    assert(sec_ask(7, 0x0a, del, sizeof(del)) == 12 && got[10] == 0x05);
+    assert(sec_ask(7, 0x06, read1, sizeof(read1)) == 12 && got[10] == 0x05);
+}
+
+/* more items than one answer holds: the next fragment follows the phone's acknowledgement 1A {0} */
+static void test_secstore_fragments(void)
+{
+    static const uint8_t ok[] = { 0, 0 }, bad[] = { 1, 0 };
+    unsigned items, frags, k;
+
+    for (int i = 0; i < 90; i++) {
+        assert(sec_ask(8, 0x04, sec_drm_entry, sizeof(sec_drm_entry)) == 16 && got[10] == 0);
+    }
+    assert(sec_ask(9, 0x08, sec_list_all, sizeof(sec_list_all)));
+    frags = got[12];
+    items = got[18] << 8 | got[19];
+    assert(frags == 3 && gotlen <= 0x7f8);
+    for (k = 2; k <= frags; k++) {
+        assert(sec_ask(9, 0x1a, ok, 2) && got[9] == 0x09 && got[12] == frags && got[13] == k);
+        items += got[18] << 8 | got[19];
+    }
+    assert(items == 90 && !sec_ask(9, 0x1a, ok, 2));
+    assert(sec_ask(9, 0x08, sec_list_all, sizeof(sec_list_all)));
+    assert(!sec_ask(9, 0x1a, bad, 2) && !sec_ask(9, 0x1a, ok, 2));  /* refused: the rest is dropped */
+}
+
+/* kept next to the flash: there at the next boot, gone with a new flash; a foreign file is not overwritten */
+static void test_secstore_kept(void)
+{
+    char dir[] = "/tmp/ngage_secstoreXXXXXX";
+    g_autofree char *p = NULL, *t = NULL;
+
+    assert(mkdtemp(dir));
+    p = g_build_filename(dir, "phone.flash.secstore", NULL);
+    ngage_isi_secstore_open(p, true);
+    assert(sec_ask(1, 0x08, sec_list_all, sizeof(sec_list_all)) == 20);
+    assert(sec_ask(1, 0x04, sec_drm_entry, sizeof(sec_drm_entry)) == 16 && got[15] == 1);
+    ngage_isi_secstore_open(p, true);
+    assert(sec_ask(1, 0x08, sec_list_all, sizeof(sec_list_all)) == 44 && got[27] == 1);
+    assert(sec_ask(1, 0x04, sec_drm_entry, sizeof(sec_drm_entry)) == 16 && got[15] == 2);
+    ngage_isi_secstore_open(p, false);
+    assert(sec_ask(1, 0x08, sec_list_all, sizeof(sec_list_all)) == 20);
+    ngage_isi_secstore_open(p, true);
+    assert(sec_ask(1, 0x08, sec_list_all, sizeof(sec_list_all)) == 20);
+    /* a file cut short anywhere is refused, never read past its end */
+    assert(sec_ask(1, 0x04, sec_drm_entry, sizeof(sec_drm_entry)) == 16);
+    {
+        g_autofree char *whole = NULL;
+        gsize n;
+
+        assert(g_file_get_contents(p, &whole, &n, NULL) && n == 16 + 12 + 32);
+        for (gsize k = 0; k < n; k++) {
+            assert(g_file_set_contents(p, whole, k, NULL));
+            ngage_isi_secstore_open(p, true);
+            assert(sec_ask(1, 0x08, sec_list_all, sizeof(sec_list_all)) == 20);
+        }
+    }
+    assert(g_file_set_contents(p, "something else entirely", -1, NULL));
+    ngage_isi_secstore_open(p, true);
+    assert(sec_ask(1, 0x04, sec_drm_entry, sizeof(sec_drm_entry)) == 16 && got[10] == 0);
+    assert(g_file_get_contents(p, &t, NULL, NULL) && !strcmp(t, "something else entirely"));
+    unlink(p);
+    rmdir(dir);
+}
+
 int main(void)
 {
     shim_log = g_string_new(NULL);
@@ -481,6 +615,11 @@ int main(void)
     test_rtc_time_read();
     test_rtc_sends_utc();
     test_reply_data_byte_match();
+    test_rm1_drm_server_never_started();
+    test_secstore_errors();
+    test_secstore_update_delete();
+    test_secstore_fragments();
+    test_secstore_kept();
     test_ra2_table_startup();         /* last: it appends the real 9300 table */
     printf("ngage_isi_test: all passed\n");
     return 0;

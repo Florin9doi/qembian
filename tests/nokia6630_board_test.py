@@ -320,8 +320,7 @@ class DrmHelper(unittest.TestCase):
 
     def test_patch(self):
         b = BOARD.read_text()
-        self.assertIn('"H-rm1-drmhelper", 0x50abd41c, 0x4c19b510, 0x42402001', b)
-        self.assertIn('"H-rm1-drmhelper", 0x50abd420, 0x1c0444a5, 0x46c04770', b)
+        self.assertNotIn('-drmhelper"', b)      # the server starts since H-rm1-secstore: no patch
 
     def test_sim_service_table_subtypes(self):
         t = (REPO / 'src/qemu-ngage/isi-replies-rm1.txt').read_text()

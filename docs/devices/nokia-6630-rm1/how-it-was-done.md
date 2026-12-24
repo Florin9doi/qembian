@@ -16,7 +16,7 @@ variant, a BB5 flash file or an FP2-era S60.
 | Display | SoSSI + a DCS smart panel (176x208) + the 1610 LCD DMA channel | `nokia6630_lcd.h` |
 | Modem | SSI (32-bit control words on channel 0, ISI payloads by DMA on channel 3), not the 9500's byte XBUS; the ISI peer (`ngage_isi.c`) unchanged | `nokia6630_ssi.h`, `isi-replies-rm1.txt` |
 | Keys | ekeyp.dll's MPUIO matrix, 4 columns x 7 rows | `nokia6630_keys.h`, QEMU 0026 |
-| No DSP, no secure ROM | checked one-word core patches (`rm1_patch`, old word verified): DSP boot wait, DSP request timeout, Bal ords 19/22, two plug-in reply loops, SecEnvInit, DRMHelper; a 4-word "secure ROM" at 0x3C00 | `nokia9500.c` |
+| No DSP, no secure ROM | checked one-word core patches (`rm1_patch`, old word verified): DSP boot wait, DSP request timeout, Bal ords 19/22, two plug-in reply loops, SecEnvInit, DRMHelper (gone since H-rm1-secstore); a 4-word "secure ROM" at 0x3C00 | `nokia9500.c` |
 | S60 start-up | ISI replies read from the parsers (CheckCrc 0x1D, NET status sub-block, audio 1C 2D, SIM service table sub-types, self-test 59 42) | `isi-replies-rm1.txt` |
 
 ## 2. Techniques that paid off

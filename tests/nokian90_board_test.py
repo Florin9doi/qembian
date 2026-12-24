@@ -79,8 +79,8 @@ class Rm42CorePatches(unittest.TestCase):
     def test_all_hacks(self):
         self.assertEqual({p[0] for p in self.patches()},
                          {'H-rm42-dsp-boot', 'H-rm42-dsp-timeout', 'H-rm42-dsp-wait', 'H-rm42-bal-run', 'H-rm42-eapgwc',
-                          'H-rm42-secenvinit', 'H-rm42-drmhelper'})
-        self.assertEqual(len(self.patches()), 12)
+                          'H-rm42-secenvinit'})
+        self.assertEqual(len(self.patches()), 10)
 
     def test_same_new_words_as_the_n70(self):
         n70 = re.findall(r'rm1_patch\(core, len, "H-rm84-[a-z-]+", 0x[0-9a-f]+, (0x[0-9a-f]+), (0x[0-9a-f]+)\);',

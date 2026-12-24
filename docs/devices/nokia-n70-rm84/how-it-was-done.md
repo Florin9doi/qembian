@@ -11,7 +11,7 @@ S60 home screen and the Menu grid in one session (2026-11-20), 11 stalls, on the
   `port_exports.py`, `rm1_nand.py` (one new option).
 - The board: every 1610 device of `nokia6630_soc.c` (GP timer tick, GPIO, SoSSI panel, NAND, SSI link, watchdog) and
   QEMU patches 0021-0027. The bootstrap's and the kernel's register literals are the 6630's, page for page [V scan].
-- Six core patches (DSP boot, DSP timeout, Bal ords 19/22, EapGwc/MuMdrcGwc, SecEnvInit, DRMHelper), found at the N70's
+- Six core patches (DSP boot, DSP timeout, Bal ords 19/22, EapGwc/MuMdrcGwc, SecEnvInit, DRMHelper (gone since H-rm1-secstore)), found at the N70's
   addresses by code match with the old words identical; and most ISI replies.
 
 ## 2. What was new

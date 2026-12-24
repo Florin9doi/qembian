@@ -45,6 +45,8 @@
  * queued: YYYY (big-endian), month 1-12, day 1-31, hour, minute, second (the N70/N72/N90 RTC time read
  * 19 0A -> 0B, sub-block 01: the phone takes it as universal time and adds the home city's offset [V run];
  * docs/research/n70-rtc.md).
+ * `secstore RES`: requests to resource RES go to the secure record storage model (ngage_secstore.h) instead of the
+ * table; kept in a file when the board gives one (ngage_isi_secstore_open).
  * Indications (`ind UNIT OBJ RES MSG BYTES`, as for the N-Gage): UNIT is the subscribing object
  * (decimal); the indication goes to object OBJ when UNIT subscribes (resource 0, message 0, to
  * object 0x10: a list of resource/message pairs [I]), from object 0x10.
@@ -55,8 +57,10 @@
 #include "qemu/log.h"
 #include "hw/core/cpu.h"
 #include "qemu/cutils.h"
+#include "qemu/error-report.h"
 #include "system/rtc.h"
 #include "ngage_isi.h"
+#include "ngage_secstore.h"
 
 #define NGAGE_ISI_CHANS 32
 
@@ -100,8 +104,11 @@ typedef struct NgageIsiMsg {
     struct NgageIsiMsg *next;
     NgageIsiChan *c;
     uint32_t len;
-    uint8_t b[512];
+    uint8_t b[10 + SECSTORE_REPLY];
 } NgageIsiMsg;
+
+static SecStore secstore;
+static int secstore_res = -1;   /* "secstore RES"; -1 = none */
 
 static NgageIsiMsg *queue;
 static NgageIsiMsg fetched;     /* the delivery the stub is working on */
@@ -276,6 +283,10 @@ void ngage_isi_load(const char *path)
             *h = 0;
         }
         t = g_strsplit_set(g_strstrip(*l), " \t", -1);
+        if (t[0] && t[1] && !strcmp(t[0], "secstore")) {
+            secstore_res = strtoul(t[1], NULL, 16);
+            continue;
+        }
         if (t[0] && !strcmp(t[0], "ind")) {
             NgageIsiInd in = { .media = -1 };
             unsigned j = 0;
@@ -472,6 +483,33 @@ static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const 
     *q = m;
 }
 
+/* An answer of the secure storage model: the frame is a table reply's, its data may be longer than one. */
+static void enqueue_secstore(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen)
+{
+    NgageIsiReply r = { .len = 0, .media = -1, .sobj = -1, .robj = -1 };
+    g_autofree uint8_t *out = g_malloc(SECSTORE_REPLY);
+    uint32_t n = secstore_request(&secstore, req[8], req[9], req + 10, reqlen - 10, &r.resp, out);
+    NgageIsiMsg *m;
+
+    if (!n) {
+        return;
+    }
+    enqueue(c, req, reqlen, &r);
+    for (m = queue; m->next; m = m->next) {
+    }
+    memcpy(m->b + 10, out, n);
+    m->len = 10 + n;
+    m->b[4] = (4 + n) & 0xff;
+    m->b[5] = (4 + n) >> 8;
+}
+
+void ngage_isi_secstore_open(const char *path, bool keep)
+{
+    if (secstore_res >= 0 && !secstore_open(&secstore, path, keep)) {
+        warn_report("secure storage: cannot use %s; the phone's DRM and Wallet records are not kept", path);
+    }
+}
+
 static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t len)
 {
     GString *g = g_string_new(NULL);
@@ -480,6 +518,10 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
     if (len < 10) {
         qemu_log_mask(LOG_UNIMP, "ngage-isi: unit %u send (short, %u bytes): %s\n", unit, len,
                       g->str);
+    } else if (c && b[3] == secstore_res) {
+        qemu_log_mask(LOG_UNIMP, "ngage-isi: unit %u send res %02x msg %02x tid %02x obj %02x: "
+                      "%s  (secure storage)\n", unit, b[3], b[9], b[8], b[7], g->str);
+        enqueue_secstore(c, b, len);
     } else {
         const NgageIsiReply *r = NULL;
 

@@ -1538,15 +1538,6 @@ static void rm1_patches_6630(uint8_t *core, gsize len)
      * (`movs r0, #0; bx lr`): SecEnvInit exits normally, no secure storage (Ss.dat) observers.
      */
     rm1_patch(core, len, "H-rm1-secenvinit", 0x5030652c, 0x4657b5f0, 0x47702000);
-    /*
-     * H-rm1-drmhelper: DRMHelper.dll's start-server routine (0x50abd41c) starts DRMHELPERSERVER.EXE and waits
-     * on "DRMHelperServerSemaphore" with no timeout; with no secure environment the server panics
-     * ("CDRMHelperServe" 1) before it signals, so the Menu (its MenuDRMPlugin) waited for ever: an empty grid
-     * [V Ghidra + run]. The routine returns KErrNotFound at once (`movs r0, #1; negs r0, r0; bx lr`): DRM
-     * clients get an error instead of a hang; no DRM.
-     */
-    rm1_patch(core, len, "H-rm1-drmhelper", 0x50abd41c, 0x4c19b510, 0x42402001);
-    rm1_patch(core, len, "H-rm1-drmhelper", 0x50abd420, 0x1c0444a5, 0x46c04770);
 }
 
 /*
@@ -1702,9 +1693,6 @@ static void rm1_patches_n70(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm84-eapgwc", 0x5048a548, 0xd1282800, 0xe0282800);
     /* H-rm84-secenvinit (H-rm1-secenvinit): SecEnvInit's main work (module +0x10c, as on the 6630) returns 0 */
     rm1_patch(core, len, "H-rm84-secenvinit", 0x5047c4ac, 0x4657b5f0, 0x47702000);
-    /* H-rm84-drmhelper (H-rm1-drmhelper): DRMHelper's start-server routine returns KErrNotFound */
-    rm1_patch(core, len, "H-rm84-drmhelper", 0x508214e0, 0x4c19b510, 0x42402001);
-    rm1_patch(core, len, "H-rm84-drmhelper", 0x508214e4, 0x1c0444a5, 0x46c04770);
 }
 
 static void rm1_patches_6680(uint8_t *core, gsize len)
@@ -1720,8 +1708,6 @@ static void rm1_patches_6680(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm36-eapgwc", 0x50230384, 0x2600d12c, 0x2600e02c);
     rm1_patch(core, len, "H-rm36-eapgwc", 0x502312d8, 0xd1282800, 0xe0282800);
     rm1_patch(core, len, "H-rm36-secenvinit", 0x502f2cdc, 0x4657b5f0, 0x47702000);
-    rm1_patch(core, len, "H-rm36-drmhelper", 0x50ac14bc, 0x4c19b510, 0x42402001);
-    rm1_patch(core, len, "H-rm36-drmhelper", 0x50ac14c0, 0x1c0444a5, 0x46c04770);
 }
 
 /*
@@ -1741,8 +1727,6 @@ static void rm1_patches_n90(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm42-eapgwc", 0x5052ef48, 0x2600d12c, 0x2600e02c);
     rm1_patch(core, len, "H-rm42-eapgwc", 0x50520858, 0xd1282800, 0xe0282800);
     rm1_patch(core, len, "H-rm42-secenvinit", 0x5050d06c, 0x4657b5f0, 0x47702000);
-    rm1_patch(core, len, "H-rm42-drmhelper", 0x50ac0e4c, 0x4c19b510, 0x42402001);
-    rm1_patch(core, len, "H-rm42-drmhelper", 0x50ac0e50, 0x1c0444a5, 0x46c04770);
 }
 
 /*
@@ -1763,8 +1747,6 @@ static void rm1_patches_n72(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm180-eapgwc", 0x50492348, 0x2600d12c, 0x2600e02c);
     rm1_patch(core, len, "H-rm180-eapgwc", 0x504850a8, 0xd1282800, 0xe0282800);
     rm1_patch(core, len, "H-rm180-secenvinit", 0x5047700c, 0x4657b5f0, 0x47702000);
-    rm1_patch(core, len, "H-rm180-drmhelper", 0x50819bb0, 0x4c19b510, 0x42402001);
-    rm1_patch(core, len, "H-rm180-drmhelper", 0x50819bb4, 0x1c0444a5, 0x46c04770);
 }
 
 static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630, true };

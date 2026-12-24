@@ -78,3 +78,7 @@ reply 19 0A 0B 01 02 01 0C 01 00 rtc 00 04 04 01 00       # RTC time read (6630,
 reply 0B 14 15 00 00                                      # audio setup (object 0x78, the DMS), N95: replies-bb5.txt [I here]
 reply 77 01 09 00 00                                      # audio route request, N95: replies-bb5.txt [I here]
 reply 77 07 09 00 00                                      # audio route release, N95: replies-bb5.txt [I here]
+# The modem's secure record storage (Walletsecurestorage.dll, object 0x6B): UNIPERTAR.EXE, the DRM rights server, keeps
+# its database key there and did not start while `41 08` was unanswered; every DRM client then waited 15 s (10 tries,
+# 1.5 s apart). H-rm1-secstore, ngage_secstore.h, docs/research/rm1-secstore.md
+secstore 41
