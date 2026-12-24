@@ -103,12 +103,23 @@ class IsiReplies(unittest.TestCase):
 
     def test_rm51_devsound_sync_waits_answered(self):
         """Stall 8: keys stopped after the second key click: DevSound's play end and close wait synchronously on
-        object 0x56 for 0B 19 and 0B 04 (and Stop for E8 2A); each needs some reply. E8 20 needs 'started' then
-        'ended' (a reply+ line), or the key-sound server never finishes its tone."""
+        object 0x56 for 0B 19 and 0B 04 (and Stop for E8 2A); each needs some reply. E8 20 needs 'started',
+        and the last sound block 'ended', or the key-sound server never finishes its tone."""
         for head in (('0B', '19'), ('0B', '04'), ('E8', '2A'), ('E8', '20')):
             self.assertTrue(self.find('reply', *head), head)
         self.assertEqual([x.upper() for x in self.find('reply', 'E8', '20')[0][3:4]], ['21'])
-        self.assertEqual([x.upper() for x in self.find('reply+', 'E8', '20')[0][3:4]], ['2B'])
+        self.assertTrue([l for l in self.find('reply+', 'E8', '23') if l[3:5] == ['d1=01', '2B']])
+        self.assertTrue([l for l in self.find('reply', 'E8', '27') if l[3:5] == ['d1=01', '2B']])
+
+    def test_rm51_agentv_sound_loop(self):
+        """Regression: Agent V showed a blank screen: E8 20 was answered 'ended' at once, so the game started its
+        music again ~50 times a second. Every block's end is timed ("pcm"), and a stop drops the pending one."""
+        self.assertFalse(self.find('reply+', 'E8', '20'))
+        for l in self.find('reply+', 'E8', '23') + self.find('reply', 'E8', '27'):
+            self.assertEqual(l[-1], 'pcm', l)
+        self.assertTrue([l for l in self.find('reply+', 'E8', '23') if l[3:5] == ['d1=02', '26']])
+        self.assertTrue([l for l in self.find('reply', 'E8', '27') if l[3:5] == ['d1=02', '26']])
+        self.assertIn('cancel', self.find('reply', 'E8', '2A')[0])
 
     def test_rm51_video_stop_answered(self):
         """Regression "rm51_saving_video_hung": a video recording stayed on "Saving video clip" for ever: DevSound's

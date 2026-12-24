@@ -12,6 +12,7 @@ void ngage_isi_isa_send(const uint8_t *b, uint32_t len);   /* Nokia 6600: ISA fr
 uint32_t ngage_isi_isa_take(uint8_t *buf, uint32_t cap);   /* Nokia 9500: XBUS */
 void ngage_isi_secstore_open(const char *path, bool keep);  /* after ngage_isi_load; keep = the flash is not new */
 bool ngage_isi_ready(void);
+int64_t ngage_isi_next_due(void);   /* virtual ns of the next held-back frame; -1 = none */
 bool ngage_isi_fetch(uint32_t *dlc, uint32_t *a1, uint32_t *req, uint32_t *len);
 uint32_t ngage_isi_fetched_word(unsigned off);
 void ngage_isi_done(int32_t result);

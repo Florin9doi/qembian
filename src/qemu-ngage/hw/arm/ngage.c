@@ -1912,6 +1912,7 @@ typedef struct {
     bool rx_dfc_busy;           /* the stub's ISI delivery DFC is queued or running (Q50) */
     uint32_t rx[5];             /* +34..+44: the delivery being fetched */
     uint32_t rx_flag;           /* last value written to the stub's RX_FLAG */
+    QEMUTimer *rx_timer;        /* the next held-back ISI frame ("pcm" replies) */
 } NgageNos;
 
 
@@ -1923,10 +1924,15 @@ typedef struct {
 static void ngage_nos_rx_kick(NgageNos *n)
 {
     bool ready = ngage_isi_ready();
+    int64_t due;
     uint32_t flag;
 
     if (!ngm->nos_rx_dfc) {
         return;
+    }
+    due = ngage_isi_next_due();
+    if (due >= 0) {
+        timer_mod(n->rx_timer, due);
     }
     if (ready && !n->rx_dfc_busy && !n->dfc) {
         n->dfc = ngm->nos_rx_dfc;
@@ -1935,6 +1941,25 @@ static void ngage_nos_rx_kick(NgageNos *n)
     flag = cpu_to_le32(ready && !n->dfc);
     if (flag != n->rx_flag && current_cpu &&
         !cpu_memory_rw_debug(current_cpu, ngm->nos_rx_flag, &flag, 4, true)) {
+        n->rx_flag = flag;
+    }
+}
+
+/*
+ * A held-back frame is due: raise RX_FLAG only, the stub's next idle pass then comes to ngage_nos_rx_kick. n->dfc is
+ * not touched here: the guest may be between a call and its read of it.
+ */
+static void ngage_nos_rx_due(void *opaque)
+{
+    NgageNos *n = opaque;
+    uint32_t flag = cpu_to_le32(1);
+    int64_t due = ngage_isi_next_due();
+
+    if (due >= 0) {
+        timer_mod(n->rx_timer, due);
+    }
+    if (ngage_isi_ready() && !n->rx_dfc_busy && !n->dfc && n->rx_flag != flag &&
+        !cpu_memory_rw_debug(first_cpu, ngm->nos_rx_flag, &flag, 4, true)) {
         n->rx_flag = flag;
     }
 }
@@ -3005,6 +3030,8 @@ static void ngage_init(MachineState *machine)
 
     {
         NgageNos *n = g_new0(NgageNos, 1);
+
+        n->rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ngage_nos_rx_due, n);
         memory_region_init_io(&n->mr, NULL, &ngage_nos_ops, n, "ngage.nos", 0x400);
         ngage_isi_load(ngage_isi_file);                                    /* Q50 */
         memory_region_add_subregion(sys, NGAGE_NOS_BASE, &n->mr);          /* H-nos-standin */

@@ -30,6 +30,11 @@
  * `reply+ RES REQ RESP ...` lines add frames after a request's reply (the Nokia 3230's DevSound wants
  * "play started" 0x21 then "play ended" 0x2B for one E8 20; tests/ngage_isi_test.c reply_plus).
  *
+ * `pcm` on a reply line: the frame is a sound block's end. It is held back for the block's length, the
+ * request's data bytes 2..3 (16-bit words, big-endian) at 8000 words a second. `cancel`: the request drops
+ * the frames still held back for the same resource and object (a stop: a late "block done" would reach the next
+ * sound). The board asks ngage_isi_next_due when to look again. Regression rm51_agentv_sound_loop.
+ *
  * Indications the modem sends by itself: `ind UNIT OBJ RES MSG BYTES...`, queued when that
  * unit's channel opens (receiver object OBJ, transaction id 0).
  *
@@ -58,11 +63,13 @@
 #include "hw/core/cpu.h"
 #include "qemu/cutils.h"
 #include "qemu/error-report.h"
+#include "qemu/timer.h"
 #include "system/rtc.h"
 #include "ngage_isi.h"
 #include "ngage_secstore.h"
 
 #define NGAGE_ISI_CHANS 32
+#define NGAGE_ISI_PCM_HZ 8000    /* "pcm": words a second [I: the rate is not in the E8 frames seen] */
 
 typedef struct {
     uint32_t obj, dlc, unit;
@@ -84,6 +91,8 @@ typedef struct {
     uint8_t rq10[4];            /* "rq10": data positions that take the request's byte 10 (N70 ISC channel) */
     uint8_t nrq10;
     uint8_t rtc_at;             /* "rtc": 1 + data position of the 7 date/time bytes; 0 = none */
+    bool pcm;                   /* "pcm": held back for the sound block's length */
+    bool cancel;                /* "cancel": drops the held-back frames of this resource and object */
     int media, sobj;            /* "media=XX", "sobj=XX": override the media byte / sender object; -1 = mirror */
     int robj;                   /* "robj=XX": another receiver object (a reply+ to a third party); -1 = the requester */
 } NgageIsiReply;
@@ -103,6 +112,7 @@ static unsigned ninds;
 typedef struct NgageIsiMsg {
     struct NgageIsiMsg *next;
     NgageIsiChan *c;
+    int64_t due;                /* virtual time from which it can be delivered; 0 = at once ("pcm") */
     uint32_t len;
     uint8_t b[10 + SECSTORE_REPLY];
 } NgageIsiMsg;
@@ -331,6 +341,14 @@ void ngage_isi_load(const char *path)
                 r.echo = true;
                 continue;
             }
+            if (!strcmp(*w, "pcm")) {
+                r.pcm = true;
+                continue;
+            }
+            if (!strcmp(*w, "cancel")) {
+                r.cancel = true;
+                continue;
+            }
             if (**w == '@') {
                 r.sub = strtoul(*w + 1, NULL, 16);
                 continue;
@@ -414,6 +432,28 @@ static bool reply_specific(const NgageIsiReply *r)
     return r->sub >= 0 || r->nmatch;
 }
 
+static bool is_due(const NgageIsiMsg *m)
+{
+    return !m->due || m->due <= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+/* "cancel": forget the held-back frames for the requester (its resource and object) */
+static void drop_held(NgageIsiChan *c, const uint8_t *req)
+{
+    NgageIsiMsg **q = &queue;
+
+    while (*q) {
+        NgageIsiMsg *m = *q;
+
+        if (m->due && m->c == c && m->b[3] == req[3] && m->b[6] == req[7]) {
+            *q = m->next;
+            g_free(m);
+        } else {
+            q = &m->next;
+        }
+    }
+}
+
 static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const NgageIsiReply *r)
 {
     NgageIsiMsg *m = g_new0(NgageIsiMsg, 1), **q = &queue;
@@ -477,6 +517,10 @@ static void enqueue(NgageIsiChan *c, const uint8_t *req, uint32_t reqlen, const 
         t[6] = tm.tm_sec;
     }
     m->len = 10 + dlen;
+    if (r->pcm && reqlen >= 14) {
+        m->due = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                 (int64_t)((req[12] << 8) | req[13]) * NANOSECONDS_PER_SECOND / NGAGE_ISI_PCM_HZ;
+    }
     while (*q) {
         q = &(*q)->next;
     }
@@ -540,6 +584,9 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
                       "%s%s\n", unit, b[3], b[9], b[8], b[7], g->str,
                       r ? "" : "  UNANSWERED");
         if (r && c) {
+            if (r->cancel) {
+                drop_held(c, b);
+            }
             enqueue(c, b, len, r);
             /* reply+ RES REQ RESP ...: further frames for the same request, in table order */
             for (unsigned i = 0; i < nreplies; i++) {
@@ -579,7 +626,7 @@ uint32_t ngage_isi_isa_take(uint8_t *buf, uint32_t cap)
     for (NgageIsiMsg **q = &queue; *q; q = &(*q)->next) {
         NgageIsiMsg *m = *q;
 
-        if (m->c == &isa_chan) {
+        if (m->c == &isa_chan && is_due(m)) {
             GString *g = g_string_new(NULL);
             uint32_t n = MIN(m->len, cap);
 
@@ -598,11 +645,24 @@ uint32_t ngage_isi_isa_take(uint8_t *buf, uint32_t cap)
 bool ngage_isi_ready(void)
 {
     for (NgageIsiMsg *m = queue; m; m = m->next) {
-        if (m->c->rx_pending) {
+        if (m->c->rx_pending && is_due(m)) {
             return true;
         }
     }
     return false;
+}
+
+/* When the next held-back frame ("pcm") can be delivered, in virtual ns; -1 = none is held back. */
+int64_t ngage_isi_next_due(void)
+{
+    int64_t next = -1;
+
+    for (NgageIsiMsg *m = queue; m; m = m->next) {
+        if (!is_due(m) && (next < 0 || m->due < next)) {
+            next = m->due;
+        }
+    }
+    return next;
 }
 
 /* The stub's DFC asks for the next delivery: false = none left. */
@@ -611,7 +671,7 @@ bool ngage_isi_fetch(uint32_t *dlc, uint32_t *a1, uint32_t *req, uint32_t *len)
     for (NgageIsiMsg **q = &queue; *q; q = &(*q)->next) {
         NgageIsiMsg *m = *q;
 
-        if (m->c->rx_pending) {
+        if (m->c->rx_pending && is_due(m)) {
             GString *g = g_string_new(NULL);
 
             *q = m->next;

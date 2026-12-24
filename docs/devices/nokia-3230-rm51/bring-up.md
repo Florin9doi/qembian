@@ -74,7 +74,7 @@ Unanswered ISI at the time query: `02 1E`, `09 09`, `09 0F`, `09 1D`, `5A 00`, `
 ## State (2026-11-19)
 
 The 3230 boots to its **S60 home screen** and **Menu** on `-M nokia3230`: keys and joystick work, no sound (the
-modem side answers DevSound's 0xE8 protocol with "ended" at once), no network. First boot ~150 s (C: formatted
+modem side answers DevSound's 0xE8 protocol, each sound lasting its real length but silent), no network. First boot ~150 s (C: formatted
 twice); with a kept flash file about 30 s to the time query, which every boot asks (no RTC hand-over yet).
 
 ```sh
@@ -94,3 +94,5 @@ Backspace C, Left Shift edit, F6 the side key 0xAC [I].
 - Hardware not modelled: the BlueCore (only its UART ready bit), radio, sound.
 - Camera (2026-12-24): viewfinder, photo, video recording and playback work with the board's test pattern (H-rm51-camera,
   docs/devices/nokia-7650-nhl2/camera.md "Nokia 3230"); videos have no sound, digital zoom does not change the picture.
+- Games (2026-12-24): Agent V and Warrior start and play, silent; Rally Pro starts (tried up to its race menu). Agent V aims by the camera picture's motion [I];
+  the board's test pattern stands still, so its crosshair does not move and targets can't be aimed at.

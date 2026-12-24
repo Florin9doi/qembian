@@ -66,18 +66,25 @@ reply 09 0F 10 len=13 0B 00                               # 3230 SIM service 0B 
 # value 0 [I]. 0B 23 {00 00} has no reply handler (msg 0x24 is outside the receiver's 01..1B table): left unanswered [V]
 reply 0B 11 12 @01 01 01 02 08 00 00 00 00 00 00
 # 3230 audio: MMFDevSound.dll speaks resource 0xE8 to the modem's audio side itself (objects 0x55, 0x56;
-# docs/research/rm51-audio-e8.md, stall 7). E8 20 = play start: answered 0x2B "play ended" (handler 0x5078715A ->
-# KErrUnderflow, a normal end: every tone ends at once, no audio) [V handler, I that MMF treats it as normal];
+# docs/research/rm51-audio-e8.md, stall 7). E8 20 = play start: answered 0x21 started (handler 0x507870F2, reads nothing);
+# DevSound then sends the first sound block, below;
 # E8 2A = stop: DevSound's Stop waits synchronously on both objects and ignores the content [V 0x5078BD54/0x5078BCA4]
-reply E8 2A 2B 00 00
+reply E8 2A 2B 00 00 cancel
 # E8 1E = stop recording (E8 19 starts it, unanswered: no microphone data). DevSound waits synchronously for any message and
 # ignores its content [V 0x5078a520]; unanswered, a video recording hung on "Saving video clip" [V run]. Id 1F: [I]
 reply E8 1E 1F 00 00
-# Answered 0x2B alone, the tone ended before it started: Wserv's key-click call never completed. Now
-# 0x21 started (handler 0x507870F2, reads nothing) then 0x2B ended [I order]:
-reply E8 20 21
-reply+ E8 20 2B 00 00
-reply E8 23 24 00 00                                      # DevSound "data written" notice (0x5078AF60, sent without waiting); 0x24 only re-arms the receive [V 0x50787102]
+reply E8 20 21 cancel
+# A sound block: E8 23 {buffer, flag, words u16 BE} the first, E8 27 the later ones; flag 01 = the last, 02 = more follow
+# [V 0x5078AD98]. No sound comes out, but each block lasts as long as it would ("pcm"): then 0x26 "block done, next"
+# (0x5078710A) or, after the last, 0x2B "play ended" (0x5078715A -> KErrUnderflow, a normal end [I]). 0x2B right after 0x21
+# made the game Agent V, which streams its music, start again ~50 times a second and never draw (rm51_agentv_sound_loop).
+# 0x26's byte is the buffer just played [I]; it only picks the half DevSound fills [V], so a fixed value will do.
+# 0x24 only re-arms the receive [V 0x50787102].
+reply E8 23 24 00 00
+reply+ E8 23 d1=01 2B 00 00 pcm
+reply+ E8 23 d1=02 26 01 00 pcm
+reply E8 27 d1=01 2B 00 00 pcm
+reply E8 27 d1=02 26 00 00 pcm
 # Stall 8 (docs/research/rm51-keysound.md): at play end DevSound sends 0B 19 {h 06 01 00 00 00} and {h 01 00 00 00 00}
 # from object 0x56 and waits synchronously for each (0x5078BBAE, 0x5078BC70), content not parsed [V]: unanswered, the
 # key-sound server's thread hung there and Wserv's next key click (SendReceive 1) blocked every key.

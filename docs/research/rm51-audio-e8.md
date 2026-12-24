@@ -65,7 +65,20 @@ KeySoundServerThread is blocked here, not in a scheduler wait: look for return a
 - So `reply 0B 00 01 01 00` fits: msg 01 is accepted with no check; the byte (01) is only echoed [V];
   which frame byte field 0 is ([10] by the isimsg default) is [I].
 
-## Table lines
+## Sound blocks (streams) [V in the code and in runs, except where marked]
+
+- After `21` DevSound asks its client for data and sends the first block: `E8 23 {buffer, flag, words u16 BE}`
+  (0x5078AD98); later blocks go as `E8 27 {00, flag, words}`. Flag 01 = last block, 02 = more follow.
+- Msg `26 {buffer}` = block done: DevSound asks the client for the next one. The byte only picks the buffer half
+  that is filled next.
+- After the last block: `2B`.
+- Only the length matters without sound output: a block's `26` / `2B` must come after the block's play time. Answering
+  `E8 20` with `21` and `2B` at once (until 2026-12-24) ended every stream before its first block, and the game
+  Agent V restarted its music ~50 times a second and never drew.
+- [doubt] The rate: 8000 words/s is assumed; no rate was found in the E8 frames.
+
+## Table lines (first version; the table now times the blocks, see above)
+
 
 ```
 reply E8 2A 2B 00 00     # DevSound Stop: sync WaitForRequest on 0x55/0x56, content ignored [V 0x5078BD54]

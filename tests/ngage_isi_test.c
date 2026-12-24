@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include "../src/qemu-ngage/hw/arm/ngage_isi.h"
 #include "system/rtc.h"
+#include "qemu/timer.h"
 
 GString *shim_log;
 static CPUState cpu0;
@@ -241,7 +242,7 @@ static void test_reply_len_above_64(void)
 
 /*
  * reply_plus: "reply+" lines queue further frames after the request's reply, in table order, and never
- * answer a request on their own (the Nokia 3230's DevSound: E8 20 -> 21 started, then 2B ended).
+ * answer a request on their own (a DevSound play start: E8 20 -> 21 started, then 2B ended).
  */
 static void test_reply_plus(void)
 {
@@ -259,6 +260,45 @@ static void test_reply_plus(void)
     assert(!fetch());
     ngage_isi_isa_send(lone, sizeof(lone));       /* a reply+ alone answers nothing */
     assert(!fetch());
+}
+
+/*
+ * Regression rm51_agentv_sound_loop (Nokia 3230): the game Agent V never drew: each sound "ended" the moment it
+ * started, so it started its music again and again. A block's end ("pcm") now comes after the block's length,
+ * and a stop ("cancel") forgets the one still to come.
+ */
+static void test_rm51_agentv_sound_loop(void)
+{
+    static const uint8_t block[] = { 0, 0, 0, 0xe8, 0x0a, 0, 0, 0x55, 0, 0x73, 0x00, 0x02, 0x02, 0x00, 0, 0 };
+    static const uint8_t last[] = { 0, 0, 0, 0xe8, 0x0a, 0, 0, 0x55, 0, 0x73, 0x00, 0x01, 0x10, 0xb4, 0, 0 };
+    static const uint8_t stop[] = { 0, 0, 0, 0xe8, 0x06, 0, 0, 0x55, 0, 0x7a, 0x00, 0x00 };
+    static const uint8_t stop_other[] = { 0, 0, 0, 0xe8, 0x06, 0, 0, 0x56, 0, 0x7a, 0x00, 0x00 };
+    uint8_t out[64];
+
+    load("reply E8 73 24 00 00\n"
+         "reply+ E8 73 d1=01 2B 00 00 pcm\n"
+         "reply+ E8 73 d1=02 26 01 00 pcm\n"
+         "reply E8 7A 2B 00 00 cancel\n");
+    shim_now_ns = 1000;
+    assert(ngage_isi_next_due() == -1);
+    ngage_isi_isa_send(block, sizeof(block));
+    assert(fetch() && got[9] == 0x24);
+    assert(!ngage_isi_ready() && !fetch() && !ngage_isi_isa_take(out, sizeof(out)));
+    assert(ngage_isi_next_due() == 1000 + 64000000);    /* 0x200 words at 8000 a second */
+    shim_now_ns = 1000 + 64000000;
+    assert(ngage_isi_next_due() == -1 && ngage_isi_ready());
+    assert(fetch() && got[9] == 0x26 && got[10] == 0x01);
+    ngage_isi_isa_send(last, sizeof(last));
+    assert(fetch() && got[9] == 0x24);
+    assert(!fetch());
+    ngage_isi_isa_send(stop_other, sizeof(stop_other)); /* another object's stop: ours is still to come */
+    assert(fetch() && got[6] == 0x56);
+    assert(ngage_isi_next_due() > 0);
+    ngage_isi_isa_send(stop, sizeof(stop));             /* the stop is answered at once, the block's end is not sent */
+    assert(fetch() && got[9] == 0x2b && got[6] == 0x55);
+    shim_now_ns += 10 * NANOSECONDS_PER_SECOND;
+    assert(ngage_isi_next_due() == -1 && !fetch());
+    shim_now_ns = 0;
 }
 
 /*
@@ -675,6 +715,7 @@ int main(void)
     test_nhl10_als_line();
     test_reply_len_above_64();
     test_reply_plus();
+    test_rm51_agentv_sound_loop();
     test_isc_channel_open();
     test_isc_defaults_mirror();
     test_reply_plus_robj();
