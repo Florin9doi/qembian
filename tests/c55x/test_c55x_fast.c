@@ -211,6 +211,9 @@ static int slices = 3;
 static const char *both(int how, int insns)
 {
     static C55xRegs start;
+#ifdef C55X_X86
+    memset(jit.heat, 0, sizeof(jit.heat));
+#endif
     memcpy(&ma, &m0, sizeof(ma));
     memcpy(&mb, &m0, sizeof(mb));
     start = a.r;
@@ -260,6 +263,9 @@ static int run_programs(int first, int count, uint64_t seed)
         }
         random_state(&a, !pairs);
         a.stack_mode = (int)below(3);
+#ifdef C55X_X86
+        jit_cold = k % 5 == 4 ? 2 : 0;          /* mostly blocks from the start, or loops that change over on the way */
+#endif
         for (int how = 0; how < 2; how++) {
             C55xRegs start = a.r;
             const char *d = both(how, units + 8 + (int)(k % 5) * 20);
@@ -337,6 +343,43 @@ static int run_regressions(void)
             }
         }
     }
+    return bad;
+}
+
+/* ra2_dsp_cold_code: a block was made of all code at its first run.  That takes far longer than interpreting it, so the
+ * starting DSP program of the 9500 fell behind the ARM's messages and gave up ("no MSG frame available"), in 3 boots of
+ * 10.  Code that runs once is interpreted, a loop still becomes blocks */
+static int run_cold_code(void)
+{
+    int bad = 0;
+#ifdef C55X_X86
+    int was = jit_cold;
+    jit_cold = 16;
+    for (int loop = 0; loop < 2; loop++) {
+        memset(m0.m, 0, sizeof(m0.m));
+        for (int i = 0; i < 4096; i++) {
+            m0.m[(CODE + i) ^ 1] = 0x20;                /* NOPs */
+        }
+        if (loop) {                                     /* ADD #1,AC0 so that no round is like the last; B back to it */
+            static const uint8_t t[] = { 0x40, 0x10, 0x4A, 0x7C };
+            for (int i = 0; i < 4; i++) {
+                m0.m[(CODE + i) ^ 1] = t[i];
+            }
+        }
+        rnd_state = 5;
+        random_state(&a, 0);
+        a.stack_mode = 0;
+        a.r.st0 = a.r.st1 = a.r.st2 = a.r.st3 = 0;
+        uint64_t made = jit.made;
+        const char *d = both_once(0, 2000);
+        made = jit.made - made;
+        if (d || (loop ? !made : made)) {
+            printf("regression ra2_dsp_cold_code, %s: %s, %d blocks made\n", loop ? "a loop" : "code that runs once", d ? d : "same", (int)made);
+            bad++;
+        }
+    }
+    jit_cold = was;
+#endif
     return bad;
 }
 
@@ -459,7 +502,7 @@ int main(int argc, char **argv)
         m0.m[i] = (uint8_t)(rnd32() >> 8);
     }
     c55x_init(&a, &ba);
-    int bad = (argc > 3 ? 0 : run_regressions() + check_deps(300000)) + run_programs(argc > 3 ? atoi(argv[3]) : 0, count, seed);
+    int bad = (argc > 3 ? 0 : run_regressions() + run_cold_code() + check_deps(300000)) + run_programs(argc > 3 ? atoi(argv[3]) : 0, count, seed);
 #ifdef C55X_X86
     printf("%llu blocks recompiled\n", (unsigned long long)jit.made);
 #endif

@@ -57,7 +57,12 @@ static struct {
     uint32_t gen;                   /* jit_gen of the blocks */
     int off;                        /* no memory for code, or switched off */
     uint64_t made, flushed;
+    uint8_t heat[1 << 16];          /* how often the code at an address was wanted and not there */
 } jit;
+/* Code is interpreted this often before a block is made of it.  Making one takes as long as interpreting it some hundred
+ * times, and a program that starts runs most of its code once or twice: with a block for everything the 9500's DSP needed
+ * 500 us for 7 us of its time, and the ARM's messages came faster than it could take them [V ra2_dsp_cold_code]. */
+static int jit_cold = 16;
 enum { JIT_DATA = 64 << 20 };
 
 /* ---- the status bits a block is made for ---- */
@@ -2770,6 +2775,7 @@ static Block *translate(C55x *s, uint32_t start, uint32_t mode)
     return b;
 }
 
+/* NULL: not worth a block yet, the interpreter runs the unit */
 static __attribute__((noinline)) Block *find_block_slow(C55x *s, uint32_t pc, uint64_t key)
 {
     uint64_t flushed = jit.flushed;
@@ -2786,6 +2792,11 @@ static __attribute__((noinline)) Block *find_block_slow(C55x *s, uint32_t pc, ui
             jit.hash[pc % JIT_BLOCKS] = b;
             return b;
         }
+    }
+    uint8_t *heat = &jit.heat[pc % sizeof(jit.heat)];
+    if (*heat < jit_cold) {
+        ++*heat;
+        return NULL;
     }
     for (int tries = 0; tries < 3; tries++) {
         uint32_t g = jit_gen;

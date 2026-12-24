@@ -3531,7 +3531,7 @@ int c55x_run(C55x *s, int max_insns)
 #ifdef C55X_X86
         const Block *b;
         if (jit_on && !R.rpt_on && !s->xpart && !s->idle && (!irq_pending(s) || (R.st1 & ST1_INTM)) &&
-            (uint64_t)(b = find_block(s, pc))->n <= end - s->insns) {
+            (b = find_block(s, pc)) && (uint64_t)b->n <= end - s->insns) {
             s->brk = 0;
             s->trapped = 0;
             set_link(s, b);
