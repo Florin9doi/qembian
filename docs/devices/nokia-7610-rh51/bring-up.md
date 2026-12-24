@@ -55,6 +55,7 @@ python3 eka1/tools/ngage_phone.py --model nokia7610      # or nokia6670
 |---|---|---|---|
 | 1 | (slow, not a stall) first boot: ~3 min white screen while C: is formatted, as the 3230 | 3 processes for 60 s, then 44 and the time query [V run] | none; keep the flash (`--flash`) |
 | 2 | the time query takes no key: not the soft keys, not the joystick (with the 6600's keypad model) | ekeyb's read helper 0x5036A608: lines 0-4 from 0x0C150400, rows from 0x0C15040C (the 6600's matrix), **sense line 5 = GPIO 0x0C120C04 bit 18** (the 6600: 19) and the **joystick on GPIO bits 6, 3, 4, 5, 7** (active low; virtual bits 16-20 = left, up, right, down, select). The 6600 model left those GPIO bits at 0 = all joystick lines held. The lines are bound as IrqGPIO3Low..IrqGPIO7Low (ekeyb 0x50369FD4..), which the board does not model [V code] | `NGAGE_KPD_RH51`: GPIO bits 3-7 and 18 idle high, a joystick key pulls its bit low; **H-rh51-joy-ctsi**: a joystick edge raises the keypad's CTSI bit, whose ISR (0x50368F2C) scans with a read that covers the GPIO bits [V run: up/down change the time, right/down/left move in Menu, select opens Gallery]. Regression `test_rh51_keys_dead_with_6600_joystick` |
+| 3 | opening Settings: title only, blank for ever | `gs` blocked in sssettings -> etelmm (GetALSLine); the TSY's SIM `09 31 {3B}` had the N-Gage's 13-byte reply, MMGSMWCDMA 0x50798FD4 reads two fields into a 60-byte buffer [V code, V stack]; then `09 29 {37}` unanswered | `reply 09 31 32 len=70 3B 01` and `reply 09 29 2A @37 37 FF 00` (isi-replies-rh51.txt): the list shows after ~1 s [V run]. The 6670 shares the table and the core image [I: not run] |
 
 Everything after that came from the 3230's work: the BlueCore UART bit, the ALS read, the DSY audio and DevSound
 0xE8 replies. The 7610 reached the **S60 home screen** right after the time and date queries
@@ -67,7 +68,7 @@ once), no network, time and date asked at every boot. **Camera** (left softkey):
 and shown, on both phones (2026-11-26; H-rh51-camera, H-dct4-selftest-stop; docs/devices/nokia-7650-nhl2/camera.md).
 
 Unanswered ISI at the home screen (6670): TSY `43 07` (x4), `5A 00`, `31 30`, `31 11` (x4), `02 1E`, `02 16`;
-`41 10` (object 0x42), `54 0E` (object 0x59), DSY `09 29 {37}`.
+`41 10` (object 0x42), `54 0E` (object 0x59).
 
 ## Open
 

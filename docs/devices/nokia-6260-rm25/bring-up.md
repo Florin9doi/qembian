@@ -53,6 +53,7 @@ python3 eka1/tools/ngage_phone.py --model nokia6260
 |---|---|---|---|
 | 1 | (slow, not a stall) first boot: ~155 s white screen while C: is formatted (EStart, then RfsServer) | owner's run; a debug session paused repeatedly during the format can leave medint polling for an erase that already finished (0x50399730, DQ7 wait), so don't sample PCs during the first boot [V run] | none; keep the flash (`--flash`) |
 | 2 | with the 7610's keypad, **0, Clear and End** did nothing (owner's report) | ekeyb's own 6x6 table (0x503955D8, row * 6 + line): Clear at (1, 1), edit at (2, 1), 0xA2/0xA3 at (2, 2)/(2, 5), 0xAC at (3, 0); the read helper 0x50394854 takes **sense line 5 (0xA3, 0, Call, End) from GPIO 0x0C120C04 bit 19** (the 7610: 18), the joystick from GPIO bits 6, 3, 4, 5, 7 as the 7610, and five more lines from GPIO bits 22-26 (switch entries 0xB6-0xBB) [V code] | `NGAGE_KPD_RM25`: `rm25_keys`, line 5 on bit 19, bits 22-26 idle high [I]; [V run: 0 and Clear at the time query, End from Menu back to the home screen]. Regression `test_rm25_zero_clear_end_dead_with_7610_layout` |
+| 3 | opening Settings: title only, blank for ever | as the 7610's stall 3: the 13-byte reply to SIM `09 31 {3B}` is too short, then `09 29 {37}` unanswered [V run old/new table] | `reply 09 31 32 len=70 3B 01` and `reply 09 29 2A @37 37 FF 00` (isi-replies-rm25.txt): the list shows after 1.3 s [V run] |
 
 ## State (2026-11-26)
 

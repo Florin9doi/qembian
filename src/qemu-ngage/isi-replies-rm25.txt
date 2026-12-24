@@ -38,7 +38,7 @@ reply 09 33 34 len=52 3E 01                               # N-Gage: phonetsy SIM
 reply 1B 02 03 echo                                       # N-Gage: phonetsy product-profile read: [10] status 00, [11] sub-block count, value at sb+5 [V parser 0x5093dc2c]; the request's sub-block echoed [I]
 reply 1F 01 03 00 00                                      # N-Gage: SoundDevice.mda tone play: 1F 03 with [10] != 14 = finished [V receiver 0x505ae7f8; meaning I]
 reply 1F 04 06 0D 00                                      # N-Gage: SoundDevice.mda tone stop: 1F 06 with [10] = 0D = stopped [V receiver; meaning I]
-reply 09 31 32 len=13 3B 01                               # N-Gage: phonetsy ReadSimAlsLine {3B 00 00}: [11] status, Mid(13,10) for 01 (frame >= 23), data[5] bit 7 clear -> ALS value 3, KErrNone [V parser 0x5093e208]
+reply 09 31 32 len=70 3B 01                               # GetALSLine's SIM read {3B 00 00} (Settings, synchronous): [11] 01, then two fields into a 60-byte buffer [V 7610 MMGSMWCDMA 0x50798FD4]; with the N-Gage's len=13 Settings stayed blank for ever [V run]
 reply 09 13 14 len=7 11 01                                # N-Gage: phonetsy SIM service table {11}: [11] 01 OK (else MenuEng blocks), Mid(12,5) = GSM SST (frame >= 17) [V parser 0x5093ee54]; no services [I]
 reply 02 0B 0C 00 00                                      # N-Gage: phonetsy SMS (obj 4C) 02 0B: [10] cause 00 = OK [V handler 0x50947bbc]
 reply 02 14 15 00 00                                      # N-Gage: phonetsy SMS (obj 4C) 02 14 {01 00}: [10] = parameter set count; 0 [I, branch 0x509470ec not traced]
@@ -53,6 +53,7 @@ reply 0B 11 12 @05 05 01 02 08 08 00 00 00 00 00 00       # DSY audio query {05 
 # RMobilePhone::GetALSLine synchronously (sssettings 0x51032D44); unanswered, the view server killed Phone
 # (ViewSrv 11). docs/research/6600-tsy-sim-replies.md
 reply 09 29 2A @35 35 FF 00                               # GetALSLine: [10] 35, [11] FF = no error, line "not available" (SIM without ALS) [V parser MMGSMWCDMA 0x51433018]
+reply 09 29 2A @37 37 FF 00                               # Settings (gs) SIM 09 29 {37 00}, asked after {3B}: as the 6600 [I layout]
 reply 09 23 24 @25 25 01 00                               # MMCUSTOMTSY SIM list count: [11] 01 OK, [12] count 0 = done [V 0x5145D254]
 # 3230 TSY (object 0x45), from the 9500's table (the same 7.0s multimode TSY generation; parsers read there) [I for the 3230]:
 reply 09 09 0A 01 01                                      # SIM 09 09 {01 00}: 9500 handler reads [1]: 01 = OK [I here]
