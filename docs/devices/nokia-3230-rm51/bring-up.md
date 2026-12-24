@@ -68,6 +68,7 @@ Unanswered ISI at the time query: `02 1E`, `09 09`, `09 0F`, `09 1D`, `5A 00`, `
 `09 29 {37}`, `0B 11 {01}` (x2), `0B 23` (object 0x54, the DSY).
 
 | 8 | keys stop after the first key clicks: Menu (F5) never opens | Wserv's key-sound animation (AknAnimDll) calls the KeySoundServer synchronously for each key; the server plays a click through MMFDevSound, which talks to the modem on ISI resource **0xE8** (objects 0x55/0x56) and waits synchronously at play end and close: `E8 20` play needs `21` started then `2B` ended, `E8 2A` stop, `0B 19` (x2 at play end), `0B 04` close; any reply ends each wait (docs/research/rm51-audio-e8.md, rm51-keysound.md) [V]; found by a logging catch on the server's ServiceL (0x509E8C44): keys A4, A5 handled, B4 (Menu) never reached it | table lines for all of them, `reply+` (new: extra frames after a reply, ngage_isi.c, test reply_plus): **the Menu grid opens, the joystick navigates** (build/evidence/3230/03-menu.png) |
+| 9 | opening Settings: title only, blank for ever | as the 7610's stall 3: the N-Gage's 13-byte reply to SIM `09 31 {3B}` is too short, then `09 29 {37}` unanswered [V run old/new table] | `reply 09 31 32 len=70 3B 01` and `reply 09 29 2A @37 37 FF 00` (isi-replies-rm51.txt): the list shows after 1.3 s [V run] |
 
 ## State (2026-11-19)
 
@@ -84,9 +85,14 @@ Backspace C, Left Shift edit, F6 the side key 0xAC [I].
 
 ## Open
 
+- [doubt] A factory-fresh boot sometimes hangs on the white screen (2 of 5, 2026-12-24): medint.pdd polls the erased sector at
+  0x50394740 while DQ7 is 1, i.e. until the erase is seen running, but the flash already reads FFFF [V regs]. Likely
+  QEMU's pflash_cfi02 ends an erase after 512 us whether or not the guest polled it, so a longer pause of the emulator
+  between command and first poll is missed [I]. Screenshots do not cause it by themselves (2 boots with them passed).
+  Starting again helps.
 - RTC: the time and date queries at every boot (the 6600 has the same; the NOS's RTC hand-over passes no time).
 - Unanswered: `0B 14` (x3, object 0x56, DevSound volume/routing [I]), TSY `02 16`, `02 1E`, `31 11`, `31 06`,
-  `31 30`, `43 07`, `5A 00`, DSY `09 29 {37}`, `0B 23`, `1C 29`; `54 0E` (object 0x5B).
+  `31 30`, `43 07`, `5A 00`, DSY `0B 23`, `1C 29`; `54 0E` (object 0x5B).
 - Guessed replies [I]: `09 09`, `09 1D` (from the 9500's table), the DSY audio value 0, `0B 04 -> 05` (id),
   everything seeded from the 6600's table.
 - Hardware not modelled: the BlueCore (only its UART ready bit), MMC, radio, sound. Camera: the module behind a
