@@ -9,8 +9,8 @@ Run after every change to the ngage board (src/qemu-ngage/): the phones share it
     bring-up stalls (docs/devices/nokia-6600-nhl10/bring-up.md), e.g. regression isa_frame_heap
     (SelfTestServer faulted on a frame queued from another thread's heap): any fatal/abort catch
     fails the check.
-Boots a throw-away session (agent-<model>chk) on a copy of a kept flash file, so C: needs no
-format, takes a screenshot every 2 s and passes when the screen matches the model's reference
+Boots a throw-away session (agent-<model>chk) on a copy of a kept flash file (made by a first boot when it
+is missing), so C: needs no format, takes a screenshot every 2 s and passes when the screen matches the model's reference
 closely enough. References are firmware on screen: build/evidence/<type code>/boot-ref-timequery.png (rh29, nem4, nhl10, nhl2)
 (git-ignored); --save-ref writes it from this run.
 
@@ -135,6 +135,56 @@ def joystick(sess, tmp, idle_done=False):
     return diff(load(a), load(b))
 
 
+def query_up(p):
+    """the first boot's time query, on any of the models: the softkey "OK" at the bottom left, dark on a light screen (the
+    logo and the white screen before it have nothing there)"""
+    dark = sum(load(p).crop((0, 188, 40, 206)).convert('L').histogram()[:50])
+    return 20 < dark < 300
+
+
+def ensure_flash(a, sess, ref, secs=600):
+    """The kept flash of the model's test phone. Missing: a first boot on an empty flash makes it (it formats C:, minutes,
+    longer than the checks wait) and stops at the time query; a missing reference screen is saved from it too."""
+    kept = pathlib.Path(a.flash)
+    if kept.exists():
+        return
+    print('%s: no kept flash, making %s (first boot, minutes)' % (a.model, kept), flush=True)
+    # never deleted: an unfinished first boot stays as NAME.partial and the next run goes on with it
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    fl, shot = kept.with_name(kept.name + '.partial'), kept.with_suffix('.png')
+    subprocess.run(sess + ['stop'], capture_output=True)
+    subprocess.run(sess + ['start', '--model', a.model, '--flash', str(fl)], check=True, capture_output=True)
+    up, end = False, time.time() + secs
+    try:
+        while not up and time.time() < end:
+            time.sleep(3)
+            subprocess.run(sess + ['shot', str(shot)], capture_output=True)
+            up = shot.exists() and query_up(shot)
+        time.sleep(5)                   # the last flash writes
+        subprocess.run(sess + ['shot', str(shot)], capture_output=True)
+    finally:
+        stopped = time.time()
+        subprocess.run(sess + ['stop'], capture_output=True)
+    # QEMU writes the file as it exits, after "stop" has returned
+    size, end = -1, time.time() + 30
+    while time.time() < end:
+        st = fl.stat() if fl.exists() else None
+        if st and st.st_mtime >= stopped - 1 and st.st_size == size:
+            break
+        size = st.st_size if st else -1
+        time.sleep(1)
+    else:
+        sys.exit('%s: FAIL, QEMU did not write %s' % (a.model, fl))
+    if not up:
+        sys.exit('%s: FAIL, the first boot did not reach the time query in %d s; %s kept, the next run goes on with it'
+                 % (a.model, secs, fl))
+    fl.rename(kept)
+    if not ref.exists():
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(shot, ref)
+        print('reference saved:', ref, flush=True)
+
+
 VF_BARS = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
            (255, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 0)]
 
@@ -192,7 +242,9 @@ def main():
     SESS = [sys.executable, str(ROOT / 'eka1/tools/ngage_sess.py'), '-s',
             'agent-ngchk' if a.model == 'ngageqd' else 'agent-%schk' % a.model]
     REF = ROOT / 'build/evidence' / EVIDENCE[a.model] / 'boot-ref-timequery.png'
-    a.flash = a.flash or str(FLASH[a.model])
+    if not a.flash:
+        a.flash = str(FLASH[a.model])
+        ensure_flash(a, SESS, REF)
     if a.clock:
         return clock_main(a, SESS)
     if a.idle:
