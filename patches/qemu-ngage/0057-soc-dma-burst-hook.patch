@@ -1,0 +1,32 @@
+--- a/hw/dma/soc_dma.c
++++ b/hw/dma/soc_dma.c
+@@ -105,17 +105,26 @@
+     timer_mod(ch->timer, now + delay_bytes / dma->channel_freq);
+ }
+ 
++/* qembian: a board's bursts for a channel reading this device: transfers per timer run (default 1) */
++unsigned (*soc_dma_burst_hook)(hwaddr src);
++
+ static void soc_dma_ch_run(void *opaque)
+ {
+     struct soc_dma_ch_s *ch = (struct soc_dma_ch_s *) opaque;
++    unsigned n = soc_dma_burst_hook ? soc_dma_burst_hook(ch->vaddr[0]) : 1;
++    uint64_t moved = 0;
+ 
+     ch->running = 1;
+-    ch->dma->setup_fn(ch);
+-    ch->transfer_fn(ch);
++    do {
++        ch->bytes = 0;
++        ch->dma->setup_fn(ch);
++        ch->transfer_fn(ch);
++        moved += ch->bytes;
++    } while (n-- > 1 && ch->enable && ch->bytes);
+     ch->running = 0;
+ 
+     if (ch->enable)
+-        soc_dma_ch_schedule(ch, ch->bytes);
++        soc_dma_ch_schedule(ch, moved);
+     ch->bytes = 0;
+ }
+ 

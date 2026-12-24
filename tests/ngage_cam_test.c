@@ -800,6 +800,83 @@ static void test_rm1_drq(void)
     assert(rm1_dma_run(32156, rm1_drq_one_frame) != 32156);          /* the old rule */
 }
 
+/* the driver's 0x500c88a4: takes FF BE .. FF BF out of the stream, its byte n to pre[n ^ 3]; returns what is left */
+static uint32_t n90_split(uint8_t *s, uint32_t n, uint8_t *pre, uint32_t *npre)
+{
+    uint32_t o = 0;
+    bool in = false;
+
+    *npre = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (i + 1 < n && s[i] == 0xff && s[i + 1] == (in ? 0xbf : 0xbe)) {
+            in = !in;
+            i++;
+        } else if (in) {
+            assert(*npre < CAM_N90_PREVIEW);
+            pre[(*npre)++ ^ 3] = s[i];
+        } else {
+            s[o++] = s[i];
+        }
+    }
+    assert(!in);
+    return o;
+}
+
+/*
+ * Regression "rm42_viewfinder_distorted": the N90's 296 metadata bytes were sent in front of the picture and the picture
+ * in the 3230's byte order; campdd takes them from the end (0x500c7324, 0x500c79d8). Also "rm42_keypad_dead_after_hold":
+ * the picture is built once and repeated, only the marker's rows change.
+ */
+static void test_n90_viewfinder(void)
+{
+    static const unsigned sizes[][2] = { { 320, 240 }, { 352, 288 }, { 160, 120 }, { 320, 240 } };
+    static uint8_t f[800 * 600 * 2 + CAM_HDR_N90], want[800 * 600 * 2];
+
+    reset();
+    ngage_cam_n90_setup(&cam);
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        unsigned w = sizes[i][0], h = sizes[i][1], pic = w * h * 2;
+
+        for (cam.frames = 0; cam.frames < 200; cam.frames += 67) {
+            for (unsigned rev = 0; rev < 2; rev++) {        /* reversed words when the receiver's enable reads 1 */
+                cam.ccp[CAM_CCP_ENABLE / 4] = rev;
+                assert(ngage_cam_rm1_fill(&cam, f, pic + CAM_HDR_N90) == pic + CAM_HDR_N90);
+                ngage_cam_pattern_wh(want, w, h, cam.frames, CAM_FMT_YUV);
+                assert(!memcmp(f, want, pic));
+                assert(rm1_counter(f + pic, rev) == cam.frames);
+            }
+        }
+    }
+    cam.frames = 0;
+}
+
+/*
+ * The N90's still: exactly the JPEG after the driver's two decoders, its length and "good" in 0x280..0x283 (0x500c84f0).
+ * Regression "rm42_cover_review_green": without the preview the cover showed the taken picture as plain green.
+ */
+static void test_n90_still(void)
+{
+    static uint8_t f[CAM_N90_STILL], jpg[CAM_N90_STILL], pre[CAM_N90_PREVIEW], want[CAM_N90_PREVIEW];
+    uint32_t n = ngage_cam_jpeg(jpg, sizeof(jpg), CAM_N90_W, CAM_N90_H, 0), np;
+
+    reset();
+    ngage_cam_n90_setup(&cam);
+    for (unsigned round = 0; round < 2; round++) {          /* the second one is the kept copy */
+        uint32_t sent = ngage_cam_rm1_fill(&cam, f, CAM_N90_STILL), o;
+
+        assert(n && sent < CAM_N90_STILL && sent % 4 == 0);
+        o = n90_split(f, sent - CAM_HDR_N90, pre, &np);
+        assert(np == CAM_N90_PREVIEW);
+        ngage_cam_pattern_wh(want, 160, 120, 0, CAM_FMT_YUV);
+        for (unsigned i = 0; i < np; i++) {
+            assert(pre[i] == (want[i] == 0xff ? 0xfe : want[i]));
+        }
+        assert(camx_decode_order(f, o, false) == n);
+        const uint8_t *r = cam.regs + CAM_REG_N90_LEN;
+        assert((uint32_t)(r[0] << 16 | r[1] << 8 | r[2]) == n && (r[3] & 0xe0) == 0xe0);
+    }
+}
+
 int main(void)
 {
     test_identify();
@@ -824,6 +901,8 @@ int main(void)
     test_rm1_header();
     test_rm1_frame_counter();
     test_rm1_drq();
+    test_n90_viewfinder();
+    test_n90_still();
     printf("ngage_cam_test: ok\n");
     return 0;
 }

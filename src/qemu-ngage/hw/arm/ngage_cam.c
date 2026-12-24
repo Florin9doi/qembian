@@ -493,11 +493,12 @@ static void cam_pixel_at(unsigned x, unsigned y, unsigned w, unsigned h, uint32_
 
 /* w x h pixels of the pattern at dst (w * h * 2 bytes): little-endian 0x0RGB (4444) or RGB565 words, or YUV 4:2:2 in
    Csu.dll's byte order (YUV8: the 3650/3660's Cr Y1 Cb Y0; YUV: the 7650/6600's Y1 Cr Y0 Cb) */
-static void cam_pattern_wh(uint8_t *dst, unsigned w, unsigned h, uint32_t frame, int fmt, bool rot90)
+static void cam_pattern_rows(uint8_t *dst, unsigned w, unsigned h, unsigned from, unsigned to, uint32_t frame, int fmt,
+                             bool rot90)
 {
     bool yuv8 = fmt == CAM_FMT_YUV8;
 
-    for (unsigned y = 0; y < h; y++) {
+    for (unsigned y = from; y < to; y++) {
         uint8_t *row = dst + y * w * 2;
         if (fmt == CAM_FMT_RGB444 || fmt == CAM_FMT_RGB565) {
             for (unsigned x = 0; x < w; x++) {
@@ -531,6 +532,11 @@ static void cam_pattern_wh(uint8_t *dst, unsigned w, unsigned h, uint32_t frame,
             row[x * 2 + 3] = (cb0 + cb1) / 2;
         }
     }
+}
+
+static void cam_pattern_wh(uint8_t *dst, unsigned w, unsigned h, uint32_t frame, int fmt, bool rot90)
+{
+    cam_pattern_rows(dst, w, h, 0, h, frame, fmt, rot90);
 }
 
 void ngage_cam_pattern(uint8_t *dst, uint32_t bytes, uint32_t frame, bool rgb444)
@@ -934,10 +940,130 @@ static uint32_t cam_soc_still(NgageCam *c, uint8_t *dst, uint32_t bytes)
     return o;
 }
 
+/* the N90's raw modes (campdd mode table 0x500d0a88) [V] */
+static const unsigned cam_n90_sizes[][2] = { { 160, 120 }, { 320, 240 }, { 640, 480 }, { 800, 600 }, { 128, 96 },
+                                             { 176, 144 }, { 352, 288 } };
+
 /* the frame header of the camx layout: 44 bytes (7610, 6670, 6630) unless the phone sets another (N90: 296) */
 static unsigned cam_hdr(const NgageCam *c)
 {
     return c->no_hdr ? 0 : c->hdr ? c->hdr : CAM_HDR_CAMX;
+}
+
+/*
+ * The N90's pictures are built once and repeated: frames are made under QEMU's big lock, and the 0.8 ms of a 320x240
+ * frame (57 ms of a still) kept the CPU from its interrupts, long enough for ekeyp to lose its column scan and with it
+ * every key (rm42_keypad_dead_after_hold). A raw frame differs from the last one only in the marker's rows, which are
+ * all alike.
+ */
+static void cam_n90_raw(uint8_t *dst, unsigned w, unsigned h, uint32_t frame)
+{
+    static uint8_t pic[CAM_N90_RAW_MAX];
+    static unsigned pw, ph;
+    unsigned row = h * 3 / 4;
+
+    if (pw != w || ph != h) {
+        cam_pattern_wh(pic, w, h, 0, CAM_FMT_YUV, false);
+        pw = w;
+        ph = h;
+    }
+    memcpy(dst, pic, row * w * 2);
+    cam_pattern_rows(dst, w, h, row, row + 1, frame, CAM_FMT_YUV, false);
+    for (unsigned y = row + 1; y < h; y++) {
+        memcpy(dst + y * w * 2, dst + row * w * 2, w * 2);
+    }
+}
+
+/*
+ * The still in the sensor's transport: its bytes, 0 = no room; *len = the JPEG's length.  A 160x120 preview goes in front
+ * between the marks FF BE and FF BF: the driver takes it out (0x500c88a4, byte n of it to address n ^ 3) before it undoes
+ * the escapes, and the cover display shows it after a capture (rm42_cover_review_green: without it, all zero = green) [V
+ * run].  It must not hold FF BF itself.
+ */
+static uint32_t cam_n90_jpeg(const NgageCam *c, uint8_t *dst, uint32_t room, uint32_t *len)
+{
+    static uint8_t jpg[CAM_N90_STILL];
+    static uint32_t n, stream;
+
+    if (!n) {
+        static uint8_t pre[CAM_N90_PREVIEW];
+
+        cam_pattern_wh(pre, 160, 120, 0, CAM_FMT_YUV, false);
+        jpg[0] = 0xff;
+        jpg[1] = 0xbe;
+        for (unsigned i = 0; i < sizeof(pre); i++) {
+            uint8_t b = pre[i ^ 3];
+
+            jpg[2 + i] = b == 0xff ? 0xfe : b;
+        }
+        jpg[2 + sizeof(pre)] = 0xff;
+        jpg[3 + sizeof(pre)] = 0xbf;
+        n = ngage_cam_camx_jpeg_wh(jpg + 4 + sizeof(pre), sizeof(jpg) - CAM_HDR_N90 - 4 - sizeof(pre), c->still_w,
+                                   c->still_h, 0, false, &stream);
+        n = n ? n + 4 + sizeof(pre) : 0;
+    }
+    *len = stream;
+    if (!n || n > room) {
+        return 0;
+    }
+    memcpy(dst, jpg, n);
+    return n;
+}
+
+/*
+ * The N90's frame: the picture (YUV in the 7650's byte order) or the JPEG, then 296 metadata bytes (CAM_HDR_N90). The
+ * fields are the 6630's (frame counter +1..+3 0x500c84cc, exposure +4..+6 0x500c58f4) and gains as 7 + 3 bits at
+ * +8, +A, +C, +E (0x500c5928..) [V]; values [I]. campdd byte-reverses the metadata's words when CCP +0x60 reads 1
+ * (0x500c79d8: raw frames, not stills) [V], so they are sent reversed then.
+ * A still is exactly as long as its stream (the decoder 0x500c8a20 stops at the marks it puts at the end) [V].
+ */
+static uint32_t cam_n90_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
+{
+    uint32_t pic = bytes - CAM_HDR_N90, len;
+    bool still = bytes == c->still_bytes;
+    uint8_t m[CAM_HDR_N90];
+
+    if (still) {
+        uint32_t o = cam_n90_jpeg(c, dst, pic, &len);
+
+        if (o) {
+            pic = o;
+        } else {
+            cam_log(c, "n90 JPEG still: %u bytes, no room in %u", len, pic);
+            len = 0;
+        }
+        c->regs[CAM_REG_N90_LEN] = len >> 16;
+        c->regs[CAM_REG_N90_LEN + 1] = len >> 8;
+        c->regs[CAM_REG_N90_LEN + 2] = len;
+        c->regs[CAM_REG_N90_LEN + 3] = o ? 0xe0 : 0;
+        cam_log(c, "n90 JPEG still: %u bytes, %u sent", len, pic);
+    } else {
+        unsigned w = 0, h = 0;
+
+        for (unsigned i = 0; i < sizeof(cam_n90_sizes) / sizeof(cam_n90_sizes[0]); i++) {
+            if (pic == cam_n90_sizes[i][0] * cam_n90_sizes[i][1] * 2) {
+                w = cam_n90_sizes[i][0];
+                h = cam_n90_sizes[i][1];
+            }
+        }
+        if (w) {
+            cam_n90_raw(dst, w, h, c->frames);
+        } else {
+            cam_log(c, "n90 frame of an unknown size: %u bytes", bytes, 0);
+            memset(dst, 0x80, pic);
+        }
+    }
+    memset(m, 0x80, sizeof(m));
+    ngage_cam_rm1_header(m);
+    for (unsigned i = 8; i < 16; i += 2) {
+        m[i] = 0x98;
+        m[i + 1] = 0x81;
+    }
+    ngage_cam_rm1_counter(m, c->frames, false);
+    for (unsigned i = 0; i < sizeof(m); i++) {
+        dst[pic + i] = m[c->ccp[CAM_CCP_ENABLE / 4] == 1 ? i ^ 3 : i];
+    }
+    return pic + sizeof(m);
 }
 
 uint32_t ngage_cam_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
@@ -945,11 +1071,13 @@ uint32_t ngage_cam_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
     static const unsigned sizes[][2] = { { 160, 120 }, { 176, 144 }, { 640, 480 },
                                          /* 128 x 96: the 6260 viewfinder in swivel position 5 [V run] */
                                          { 128, 96 },
-                                         /* the N90's other raw modes (campdd mode table 0x500d0a88) [V] */
-                                         { 320, 240 }, { 352, 288 }, { 800, 600 },
                                          /* the N70's viewfinder (46464 bytes) [V run] */
                                          { 176, 132 } };
     unsigned hdr = cam_hdr(c);
+
+    if (c->meta_last && bytes > hdr) {
+        return cam_n90_fill(c, dst, bytes);
+    }
     bool rgb444 = ngage_cam_rgb444(c);
     int fmt = rgb444 ? CAM_FMT_RGB444
             : c->reg16 && c->regs[CAM_REG_MODE] == 7 ? CAM_FMT_RGB565
@@ -998,7 +1126,7 @@ uint32_t ngage_cam_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
             cam_pattern_wh(dst + w * 2, w, h, c->frames, fmt, c->rot90);
             return bytes;
         }
-        if (bytes == w * h * 2 + hdr) {             /* 7610/6670/6630: a 44-byte header (N90: 296), then the picture */
+        if (bytes == w * h * 2 + hdr) {             /* 7610/6670/6630: a 44-byte header then the picture */
             memset(dst, 0, hdr);
             cam_pattern_wh(dst + hdr, w, h, c->frames, fmt, c->rot90);
             return bytes;
@@ -1030,12 +1158,15 @@ void ngage_cam_rm1_setup(NgageCam *c)
 void ngage_cam_n90_setup(NgageCam *c)
 {
     uint8_t *adc;
+    uint32_t len;
 
     ngage_cam_rm1_setup(c);
     c->hdr = CAM_HDR_N90;
+    c->meta_last = true;
     c->still_bytes = CAM_N90_STILL;
     c->still_w = CAM_N90_W;
     c->still_h = CAM_N90_H;
+    cam_n90_jpeg(c, NULL, 0, &len);             /* encoded now, not at the first capture */
     ngage_cam_set_sensor(c, CAM_I2C_ADDR, true);    /* 0x78 / 0x79, register high byte first [V campdd 0x500c6240] */
     ngage_cam_add_aux(c, 0x3e, 1);                  /* 0x7C: one register byte [V 0x500c6290] */
     adc = ngage_cam_add_aux(c, 0x64, 0);            /* 0xC8: no register [V 0x500c629c] */
@@ -1206,12 +1337,10 @@ uint32_t ngage_cam_rm1_fill(NgageCam *c, uint8_t *dst, uint32_t dma)
 
     memset(dst, 0, n);
     n = ngage_cam_fill(c, dst, n);
-    if (!c->no_hdr && n > cam_hdr(c)) {
+    if (!c->no_hdr && !c->meta_last && n > cam_hdr(c)) {
         memset(dst, 0x80, cam_hdr(c));
         ngage_cam_rm1_header(dst);
-        if (!c->hdr) {                          /* the N90's (its own header size): its driver's order not read [doubt] */
-            ngage_cam_rm1_counter(dst, c->frames, !cam_rm1_dma_fits(c->still_bytes ? c->still_bytes : CAM_RM1_STILL, dma));
-        }
+        ngage_cam_rm1_counter(dst, c->frames, !cam_rm1_dma_fits(c->still_bytes ? c->still_bytes : CAM_RM1_STILL, dma));
     }
     return n;
 }

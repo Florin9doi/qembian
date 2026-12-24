@@ -20,7 +20,7 @@ class PhoneKeys(unittest.TestCase):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         for model, keys in [('nokia3230', (6,)), ('nokia6260', (6, 7, 8)),
                             ('nokian70', (9, 10, 11)), ('nokian72', (9, 10, 11)),
-                            ('nokian90', (9, 10, 11, 13, 14))]:
+                            ('nokian90', (9, 11, 13, 14))]:
             with self.subTest(model=model), patch.object(phone.ns, 'Qmp'):
                 window = phone.Phone('test', 1, model)
                 window.timer.stop()
@@ -31,6 +31,55 @@ class PhoneKeys(unittest.TestCase):
                     self.assertEqual([(e['key']['data'], e['down']) for e in events],
                                      [('f%d' % key, True), ('f%d' % key, False)])
                 window.deleteLater()
+
+    def n90(self):
+        import ngage_phone as phone
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with patch.object(phone.ns, 'Qmp'):
+            window = phone.Phone('test', 1, 'nokian90')
+        window.timer.stop()
+        window.qmp.cmd.reset_mock()
+        return phone, window
+
+    def test_rm42_capture_key_ignored(self):
+        """The camera takes a picture only with both contacts of the key closed, the half-press one first."""
+        _, window = self.n90()
+        QtTest.QTest.keyClick(window, QtCore.Qt.Key.Key_F10)
+        events = [c.kwargs['events'][0]['data'] for c in window.qmp.cmd.call_args_list]
+        self.assertEqual([(e['key']['data'], e['down']) for e in events],
+                         [('f14', True), ('f10', True), ('f10', False), ('f14', False)])
+
+    def test_n90_positions(self):
+        """One list, in the owner's order; every entry sets all three sensors, so no invalid mix is possible."""
+        phone, window = self.n90()
+        box = window.n90_mode
+        self.assertEqual([box.itemText(i) for i in range(box.count())],
+                         ['Fold open', 'Camera mode', 'Fold closed', 'Imaging mode'])
+        self.assertEqual(box.currentIndex(), 0)
+        want = [(False, False, 180), (True, False, 90), (True, False, 180), (False, True, 180)]
+        for i, sensors in enumerate(want):
+            window.qmp.cmd.reset_mock()
+            box.setCurrentIndex(i)
+            window.set_n90_mode(i)
+            got = {c.kwargs['property']: c.kwargs['value'] for c in window.qmp.cmd.call_args_list}
+            self.assertEqual((got['fold-closed'], got['twisted'], got['camera-angle']), sensors)
+
+    def test_n90_displays_upright(self):
+        """Main display landscape in Imaging mode, cover turned in Camera mode, colours untouched."""
+        from PyQt6 import QtGui
+        _, window = self.n90()
+        box = window.n90_mode
+        for i, (cover, main) in enumerate([(0, 0), (1, 0), (0, 0), (0, 1)]):
+            box.setCurrentIndex(i)
+            window.set_n90_mode(i)
+            for (name, _, (w, h), sc), label, turned in zip(window.views, window.labels, (cover, main)):
+                img = QtGui.QImage(w, h, QtGui.QImage.Format.Format_RGB32)
+                img.fill(QtGui.QColor(10, 20, 30))
+                img.setPixelColor(w - 1, 0, QtGui.QColor(200, 100, 50))      # the landscape picture's top left
+                out = window.n90_image(name, img)
+                self.assertEqual((out.width(), out.height()), (h, w) if turned else (w, h))
+                self.assertEqual((label.width(), label.height()), (out.width() * sc, out.height() * sc))
+                self.assertEqual(out.pixelColor(0 if turned else w - 1, 0), QtGui.QColor(200, 100, 50))
 
 
 if __name__ == '__main__':

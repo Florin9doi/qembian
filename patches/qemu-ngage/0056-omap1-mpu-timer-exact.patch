@@ -1,0 +1,103 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -63,10 +63,30 @@
+     uint32_t reset_val;
+ };
+ 
++/*
++ * qembian: a board sets this when its kernel queues work on these timers: a short one-shot keeps its time, and one that
++ * has run out before QEMU got to run its callback behaves as the device does: it reads 0 (not a wrapped count) and its
++ * interrupt comes even when the guest programs the timer again first.  A negative count is due at once: EKA1's millisecond
++ * queue reads what is left twice and programs the difference, below 0 if the host stalled the CPU in between for longer
++ * than the new wait (every millisecond timer then stood still for hours).
++ */
++bool omap_mpu_timer_exact;
++
++static inline bool omap_timer_overdue(struct omap_mpu_timer_s *timer)
++{
++    uint64_t distance = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - timer->time;
++
++    return omap_mpu_timer_exact && timer->st && timer->enable && timer->rate && !timer->ar &&
++           muldiv64(distance >> (timer->ptv + 1), timer->rate, NANOSECONDS_PER_SECOND) >= timer->val;
++}
++
+ static inline uint32_t omap_timer_read(struct omap_mpu_timer_s *timer)
+ {
+     uint64_t distance = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - timer->time;
+ 
++    if (omap_timer_overdue(timer)) {
++        return 0;
++    }
+     if (timer->st && timer->enable && timer->rate)
+         return timer->val - muldiv64(distance >> (timer->ptv + 1),
+                                      timer->rate, NANOSECONDS_PER_SECOND);
+@@ -80,12 +100,27 @@
+     timer->time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+ }
+ 
++/*
++ * qembian: a keypad driver that restarts its timer and only then looks whether the scan is over loses the scan when the
++ * host stalls the CPU between the two.  While the column register (KBC) holds this word, the one it writes after the last
++ * column, a timer that runs out waits, for at most OMAP_HOLD_NS (-1: never).
++ */
++int omap_mpu_timer_hold_cols = -1;
++static uint8_t omap_kbc_now;
++static int64_t omap_kbc_time;
++#define OMAP_HOLD_NS (50 * SCALE_MS)
++#define OMAP_HOLD_STEP_NS (100 * SCALE_US)
++
+ static inline void omap_timer_update(struct omap_mpu_timer_s *timer)
+ {
+     int64_t expires;
+ 
+     if (timer->enable && timer->st && timer->rate) {
+         timer->val = timer->reset_val;  /* Should skip this on clk enable */
++        if (omap_mpu_timer_exact && !timer->ar && (int32_t)timer->val < 0) {
++            qemu_log_mask(LOG_UNIMP, "omap-timer: %d ticks, due at once\n", (int32_t)timer->val);
++            timer->val = 0;
++        }
+         expires = muldiv64((uint64_t) timer->val << (timer->ptv + 1),
+                            NANOSECONDS_PER_SECOND, timer->rate);
+ 
+@@ -95,7 +130,7 @@
+          * sets the interval to a very low value and polls the status bit
+          * in a busy loop when it wants to sleep just a couple of CPU
+          * ticks.  */
+-        if (expires > (NANOSECONDS_PER_SECOND >> 10) || timer->ar) {
++        if (omap_mpu_timer_exact || expires > (NANOSECONDS_PER_SECOND >> 10) || timer->ar) {
+             timer_mod(timer->timer, timer->time + expires);
+         } else {
+             qemu_bh_schedule(timer->tick);
+@@ -121,7 +156,12 @@
+ static void omap_timer_tick(void *opaque)
+ {
+     struct omap_mpu_timer_s *timer = opaque;
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+ 
++    if (omap_kbc_now == omap_mpu_timer_hold_cols && now - omap_kbc_time < OMAP_HOLD_NS) {
++        timer_mod(timer->timer, now + OMAP_HOLD_STEP_NS);
++        return;
++    }
+     omap_timer_sync(timer);
+     omap_timer_fire(timer);
+     omap_timer_update(timer);
+@@ -182,6 +222,10 @@
+ 
+     switch (addr) {
+     case 0x00:  /* CNTL_TIMER */
++        if (omap_timer_overdue(s)) {
++            timer_del(s->timer);
++            omap_timer_fire(s);
++        }
+         omap_timer_sync(s);
+         s->enable = (value >> 5) & 1;
+         s->ptv = (value >> 2) & 7;
+@@ -2165,6 +2209,8 @@
+ 
+     case 0x14:  /* KBC_REG */
+         s->cols = value;
++        omap_kbc_now = value;
++        omap_kbc_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+         omap_mpuio_kbd_update(s);
+         break;
+ 

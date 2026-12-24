@@ -37,7 +37,7 @@ class Machine(unittest.TestCase):
         s = BOARD.read_text()
         self.assertIn('MACHINE_TYPE_NAME("nokian90")', s)
         self.assertIn('type_register_static(&nokian90_type);', s)
-        self.assertRegex(s, r'rm1_phone_n90 = \{ "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90, RM1_KEYS_N90 \}')
+        self.assertRegex(s, r'rm1_phone_n90 = \{ "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90, RM1_KEYS_N90, true \}')
 
     def test_ram_covers_the_bank(self):
         """the bootstrap's memory table (ROM +0xD04): 64 MB at 0x10100000, as the N70's"""
@@ -91,6 +91,43 @@ class Rm42CorePatches(unittest.TestCase):
     def test_old_words_in_rom(self):
         for hack, va, old, new in self.patches():
             self.assertEqual(rom_word(va), old, '%s %08x' % (hack, va))
+
+
+class Keypad(unittest.TestCase):
+    """rm42_keypad_dead_after_hold: no key of the matrix worked any more after a key was held while the camera ran, until
+    the next boot. The host stalled the CPU inside ekeyp's scan or inside the kernel's millisecond queue."""
+    PATCH = REPO / 'patches/qemu-ngage/0056-omap1-mpu-timer-exact.patch'
+
+    def test_board_uses_the_exact_timer(self):
+        self.assertIn('omap_mpu_timer_exact = true;', func(BOARD, 'static void rm1_board_init('))
+        p = self.PATCH.read_text()
+        self.assertIn('omap_mpu_timer_exact || expires', p)             # a short one-shot keeps its time
+        self.assertIn('(int32_t)timer->val < 0', p)                     # a wait that is already over fires at once
+        self.assertRegex(p, r'if \(omap_timer_overdue\(s\)\) \{\n\+\s+timer_del')   # its interrupt is not dropped
+
+    def test_timer_waits_for_the_end_of_the_scan(self):
+        s = SOC.read_text()
+        self.assertIn('#define RM42_KBC_SCAN_END 0x04', s)
+        self.assertRegex(s, r'if \(variant == RM1_KEYS_N90\) \{\s+omap_mpu_timer_hold_cols = RM42_KBC_SCAN_END;')
+
+    @NEED_ROM
+    def test_rom_word_after_the_columns(self):
+        """ekeyp's column words (0x500982B4) and the one behind them, which no column uses"""
+        w = struct.unpack_from('<7H', ROM.read_bytes(), 0x982b4)
+        self.assertEqual(w, (0x7e, 0x7d, 0x7b, 0x77, 0x6f, 0x5f, 0x04))
+
+    def test_camera_moves_its_frame_in_bursts(self):
+        cam = (REPO / 'src/qemu-ngage/hw/arm/nokia6630_cam.c').read_text()
+        self.assertIn('soc_dma_burst_hook = rm1_cam_burst;', cam)
+        self.assertIn('ch->enable && ch->bytes', (REPO / 'patches/qemu-ngage/0057-soc-dma-burst-hook.patch').read_text())
+
+
+class Video(unittest.TestCase):
+    def test_rm42_video_second_page(self):
+        """A recording stayed at 00:00 and "Saving video clip" never ended: the DSP's copy of a 352x288 macroblock spans
+        pages, the second miss came with the interrupt line still up, and the controller takes its edge."""
+        ack = func(REPO / 'src/qemu-ngage/hw/arm/nokia770_dsp.c', 'static void dsp_fault_ack(void)\n{')
+        self.assertLess(ack.index('qemu_set_irq(dsp_fault.irq, 0);'), ack.index('c55_dma_copy('))
 
 
 class SPI(unittest.TestCase):

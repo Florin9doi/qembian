@@ -106,7 +106,9 @@ To show it: a second graphic console fed from `spi_send` dev 1 (split each trans
 into the 9500 cover's DCS parser, which already handles 132x132 RAM, CASET/PASET, RAMWR, COLMOD 5; add NOP, IDMON
 (8 colours) and the 27-bit packing; `ngage_phone.py` gets a 'cover' view as for the Communicators.
 
-## 5. What a board change needs (not done)
+## 5. What a board change needs
+
+Done: 1, 2 and 5 (bring-up.md "Positions and camera"). The list as it was:
 
 1. N90 machine properties `fold-closed` and `twisted` (+ a camera angle) driving GPIO 61 / 42 / 54 / 43 with the
    levels above; **default GPIO 42 high** (normal open phone). Buttons in `ngage_phone.py` (as the 6260's swivel).

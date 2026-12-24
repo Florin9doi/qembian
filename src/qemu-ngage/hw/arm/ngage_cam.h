@@ -90,6 +90,7 @@ typedef struct NgageCam {
                                        44-byte header, 0x500a0934), not byte-reversed as for camxpdd */
     uint16_t hdr;                   /* camx: the frame header's length, 0 = CAM_HDR_CAMX (44); the N90: CAM_HDR_N90 */
     bool no_hdr;                    /* camx: frames carry no header (the N70) */
+    bool meta_last;                 /* the N90: the header's bytes come after the picture or the JPEG (cam_n90_fill) */
     bool rot90;                     /* the sensor lies on its side (6260): frames carry the picture turned 90 degrees
                                        clockwise (set by the board after init; ngage_cam_fill) */
     uint8_t regs[CAM_NREGS];
@@ -176,10 +177,14 @@ uint32_t ngage_cam_camx_jpeg_wh(uint8_t *dst, uint32_t cap, unsigned w, unsigned
 #define CAM_RM1_STILL     0xc802c   /* the still's transfer, header + 0xC8000: DMA CFN 0xC802 x 16 = 0xC8020 [V run] */
 #define CAM_RM1_W         1280      /* the 6630's still: 1.3 megapixels [I] */
 #define CAM_RM1_H         960
-#define CAM_HDR_N90       296       /* N90 campdd: frames start with 0x128 bytes; ISR 0x500c7324 wants more than that and
-                                       hands out count - 0x128 [V] */
+#define CAM_HDR_N90       296       /* N90 campdd: frames END with 0x128 metadata bytes: the ISR (0x500c7324) hands out
+                                       count - 0x128 and reads them at buffer + count - 0x128 (0x500c79d8) [V] */
+#define CAM_REG_N90_LEN   0x280     /* N90: 0x280-0x282 the still's JPEG length (high byte first), 0x283 status: bits
+                                       7, 6 and 5 set = good (campdd 0x500c84f0) [V] */
 #define CAM_N90_STILL     0xe1128   /* the N90's JPEG still modes: expected size 0 (any), DMA 0xE1128 (mode table
                                        0x500d0a88, 0x2C-byte entries: +0x24 expected, +0x28 DMA) [V] */
+#define CAM_N90_PREVIEW   (160 * 120 * 2)   /* in every still, cam_n90_jpeg */
+#define CAM_N90_RAW_MAX   (800 * 600 * 2)   /* the largest raw mode */
 #define CAM_N90_W         1600      /* 2 megapixels [I: the phone's still size] */
 #define CAM_N90_H         1200
 #define CAM_I2C_ADDR_N70  0x5d      /* N70 campdd: 0xBA / 0xBB, else 0x90 (0x500b9160) [V] */

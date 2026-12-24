@@ -1105,6 +1105,17 @@ static const QemuInputHandler rm1_key_handler = {
     .event = rm1_key_event,
 };
 
+/*
+ * The N90's ekeyp.dll scans its six columns from a millisecond callback (0x50096A68): read the row, count the step, write
+ * the next column's word. After the last one it writes the word behind its table, 04, and the DFC (0x50096AD0) restarts the
+ * timer BEFORE it looks whether the step is 6 [V]. A callback in between counts on, past the buffers and over the DFC's
+ * own queue link at step 22, and the matrix is dead until the next boot (step 23, KBC 2E [V run]). The device is always in
+ * time; here the host may stall the CPU for some ms. Patch 0056 holds the timers while KBC is 04. The 6630 and the N70
+ * have 0 there, which is also the idle value, so they have no such guard [doubt: the same race with their four columns].
+ */
+#define RM42_KBC_SCAN_END 0x04
+extern int omap_mpu_timer_hold_cols;
+
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
 {
     static const struct {
@@ -1127,5 +1138,8 @@ void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
         rm1_gpio_set_input(rm1_gpio_keys[i].module, rm1_gpio_keys[i].line, true);  /* released = high */
     }
     rm1_mpuio = mpu->mpuio;
+    if (variant == RM1_KEYS_N90) {
+        omap_mpu_timer_hold_cols = RM42_KBC_SCAN_END;
+    }
     qemu_input_handler_activate(qemu_input_handler_register(NULL, &rm1_key_handler));
 }

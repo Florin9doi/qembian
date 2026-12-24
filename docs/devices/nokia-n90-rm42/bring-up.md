@@ -23,8 +23,42 @@ shows the host's date in the home city's zone [V run 2026-11-26]. Evidence: buil
     python3 eka1/tools/ngage_phone.py --model nokian90 --phone NAME [--fresh]   # the window (352x416 at scale 1)
     python3 eka1/tools/ngage_sess.py -s NAME --model nokian90 --flash build/ngage/NAME.flash --catch fatal,pabt,dabt,undef start
 
-Keys: the N70's list for now (Enter select, F1/F2 softkeys, F5 Menu, arrows) [V: wake, select, Menu, Exit worked];
-the N90's ekeyp.dll is twice the N70's size, so its matrix may differ [I] (not read yet).
+Keys: the N70's (Enter select, F1/F2 softkeys, F5 Menu, arrows) and the N90's own (`nokia6630_keys.h` RM42_KEYS) [V run
+unless marked]:
+
+| Host key | Scan code | Key |
+|---|---|---|
+| F11 / Page Down | E0 | the display half's softkey beside "Options" (also selects in the landscape menus) |
+| F13 / Page Up | E1 | the display half's other softkey ("Gallery", "Cancel", "Stop") |
+| F14 | E2 | capture key, half pressed (focus) |
+| F10 | E2 + E3 | capture key, fully pressed: the camera ignores E3 unless E2 is down first (CamMojave.app 0x506b2394) |
+| I J K L M | F3..F7 | the side joystick (GPIO lines) |
+| F9 | AA | the voice key [I]: nothing visible on the home screen, short or held [doubt] |
+
+## Positions and camera (2026-12-24)
+
+The window's Position list sets fold, twist and camera angle together (`N90_MODES`); it turns the displays the phone draws
+sideways upright (main in Imaging mode, cover in Camera mode) and changes no colour. With `--dsp c55x` [V run]:
+
+| Position | Sensors | Phone |
+|---|---|---|
+| Fold open | open, 180 | home screen; cover: idle pattern |
+| Camera mode | closed, 90 | camera viewfinder on the cover, sideways; main display white |
+| Fold closed | closed, 180 | cover home screen; main display white |
+| Imaging mode | twisted, 180 | camera on the main display in landscape; cover: camera drawing |
+
+Angle 0 gave the same screens as 180 in every position; only 90 with the fold closed does something. (The phone tells 0
+and 180 apart, displays.md: position 2/3/4; no visible use was found.)
+
+Photos (2 megapixels) and video (352x288 MPEG-4) are taken and saved. Four faults were in the way:
+
+- distorted viewfinder: metadata in front of the picture instead of behind it, wrong byte order
+  (../nokia-7650-nhl2/camera.md "Nokia N90"). Test rm42_viewfinder_distorted.
+- all matrix keys dead after a key was held in the camera, until the next boot: the host stalled the CPU for some ms at a
+  place where the phone is never late (H-rm42-keypad-timer). Test rm42_keypad_dead_after_hold.
+- a recording stayed at 00:00, "Saving video clip" for ever: the DSP's DMA missed a second page of the same block while the
+  first one's interrupt line was still up. Test rm42_video_second_page.
+- the taken picture was plain green on the cover: the still carries a raw preview. Test rm42_cover_review_green.
 
 Prepare the images once (all git-ignored):
 
@@ -84,8 +118,7 @@ other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); th
 
 ## Next
 
-1. The N90's own keypad (ekeyp.dll 10.8 KB vs the N70's 5.9 KB): read its matrix and scan-code table; the N90's
-   extra keys (camera, the hinge/fold switches).
+1. The voice key: is it 0xAA, and what should it start (voiceUiRecognition.dll is in the ROM)?
 2. The cover display, the fold/twist/camera-angle switches and the main display's rotation: analysed in
    [displays.md](displays.md) (GPIO 61/42/54/43, cover = 130x130 RGB565 DCS on SPI device 1, landscape = controller
    register 34 = 3). Note: all GPIO inputs at 0 mean "display twisted", so the phone may boot into landscape + the

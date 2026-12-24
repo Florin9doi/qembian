@@ -207,6 +207,19 @@ static uint32_t rm1_cam_count(hwaddr src, uint32_t elements)
 }
 
 /*
+ * QEMU's soc_dma (patch 0057) moves one DMA frame (64 bytes here) per main-loop wake-up: over 3000 wake-ups for one
+ * viewfinder picture, each taking the big lock from the CPU. The camera's channel moves this many at a time.
+ */
+#define N90_CAM_BURST 64
+
+extern unsigned (*soc_dma_burst_hook)(hwaddr src);
+
+static unsigned rm1_cam_burst(hwaddr src)
+{
+    return src == RM1_CAM_FIFO ? N90_CAM_BURST : 1;
+}
+
+/*
  * DMA port 2 is the OMAP16xx's OCP-T1 (QEMU: "imif", IMIF RAM only); the N90's camera channel reads the FIFO through it
  * (CSDP 0x800A) [V run: "Bus time-out in DMA4"]. The port also reaches the receiver's window.
  */
@@ -302,6 +315,7 @@ void rm1_cam_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, int variant)
     if (variant == RM1_CAM_N90) {
         rm1_cam_counted = s;
         omap_dma_count_hook = rm1_cam_count;
+        soc_dma_burst_hook = rm1_cam_burst;
     }
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rm1_cam_frame, s);
     memory_region_init_io(&s->mr, NULL, &rm1_ccp_ops, s, "omap1610.ccp", RM1_CAM_CCP_SIZE);

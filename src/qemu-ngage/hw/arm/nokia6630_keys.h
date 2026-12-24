@@ -47,8 +47,9 @@ typedef struct {
 /*
  * The Nokia N90's ekeyp.dll (0x50095A10) scans 6 steps (column words 0x7E 0x7D 0x7B 0x77 0x6F 0x5F, 0x500982B4) x
  * 7 rows: scan code = table[step + row * 6] (0x5009828A; FUN_50096B60) [V Ghidra]. Steps 0-3 are the N70's
- * without 0xE3 / 0xBA; steps 4-5 add 0xE1 0xE0 (row 0) and 0xE2 0xE3 (row 1); which physical keys [I]
- * (F10 = 0xE3 as the N70's camera key, F11 0xE0, F13 0xE1, F14 0xE2 here).
+ * without 0xE3 / 0xBA; steps 4-5 add 0xE1 0xE0 (row 0) and 0xE2 0xE3 (row 1) [V run]: 0xE0 (F11) and 0xE1 (F13) the
+ * display half's softkeys, "Options" and the other one, for the twisted display; 0xE2 (F14) the capture key half pressed
+ * and 0xE3 (F10) fully, taken only while 0xE2 is down (CamMojave.app 0x506b2394).
  */
 #define RM42_KEYS(Q) { \
     { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, { Q(4), 5, 3, 0x34 }, \

@@ -57,6 +57,10 @@ The phone keeps its flash (C:, settings) in build/ngage/phones/NAME.flash betwee
   docs/devices/nokia-9110/bring-up.md): one 640x200 screen, the host keyboard is the QWERTY as on the 9000.
   A new phone is formatted on its first boot (the board holds Shift+Tab+F and presses F1 = Format; ~40 s
   until the start-up wizard). Hold keys at least ~0.1 s: the BIOS debounces.
+- Nokia N90: the cover (130x130) and the main 352x416 display; a Position list sets fold, display twist and camera angle
+  together: Fold open, Camera mode (closed, camera at 90 degrees: viewfinder on the cover), Fold closed, Imaging mode
+  (twisted: the main display is shown in landscape). F10 = capture key fully pressed, F14 = half (focus), Page Down / F11
+  and Page Up / F13 = the display half's two softkeys, I J K L M = the side joystick, F9 = voice key [I].
 - Nokia 7710: one 640x320 touch screen; the mouse is the pen (pressed = touching). Keys
   (nokia7710_input.c, names partly [I]): arrows + Enter = the 5-way key, F1 = Menu, F2 or Home = Desk,
   F3 = call, F4 = end, Esc or Backspace = back, F5-F7 = the other hardware keys. C: is kept in
@@ -80,6 +84,17 @@ SWIVEL_6260 = [
     (4, 'Imaging mode: Normal (4)'),
     (5, 'Browse mode (5)'),
 ]
+
+# Nokia N90: the positions the phone's hinges allow, (label, fold closed, display twisted, camera angle); the sensors are
+# in docs/devices/nokia-n90-rm42/displays.md. The first is the power-on state.
+N90_MODES = [
+    ('Fold open', False, False, 180),
+    ('Camera mode', True, False, 90),
+    ('Fold closed', True, False, 180),
+    ('Imaging mode', False, True, 180),
+]
+# The displays the phone draws sideways because it is held on its side then, turned back here: (position, view)
+N90_TURNED = {('Camera mode', 'cover'), ('Imaging mode', 'screen')}
 
 # (label, QEMU qcode) rows: the N-Gage QD's keys; the board maps each qcode (ngage.c NGAGE_KEYS)
 KEY_ROWS = [
@@ -251,14 +266,19 @@ RM1_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Voice', 'f9')]]
 RM84_KEYS = {**RM1_KEYS, Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'}
 RM84_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Camera', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
 
-# Nokia N90 (nokia6630_keys.h RM42_KEYS)
-RM42_KEYS = {**BB5_KEYS, Qt.Key.Key_F9: 'f9', Qt.Key.Key_F10: 'f10',
+# Nokia N90 (nokia6630_keys.h RM42_KEYS). The capture key has two contacts: half pressed (f14) focuses, fully pressed
+# both are closed; the camera ignores the second without the first. The two softkeys on the display half (f11 = left /
+# Options, f13 = right) are the ones to use in imaging mode, where the display's labels are next to them.
+N90_CAPTURE = 'f14+f10'
+RM42_KEYS = {**BB5_KEYS, Qt.Key.Key_F9: 'f9', Qt.Key.Key_F10: N90_CAPTURE,
              Qt.Key.Key_F11: 'f11', Qt.Key.Key_F13: 'f13', Qt.Key.Key_F14: 'f14',
+             Qt.Key.Key_PageUp: 'f13', Qt.Key.Key_PageDown: 'f11',
              Qt.Key.Key_I: 'i', Qt.Key.Key_J: 'j', Qt.Key.Key_K: 'k', Qt.Key.Key_L: 'l', Qt.Key.Key_M: 'm'}
 RM42_BUTTONS = [row[:] for row in BB5_BUTTONS] + [
-    [('Voice/Cam', 'f9'), ('Side ▲', 'i')],
+    [('Display soft (Options)', 'f11'), ('Side ▲', 'i'), ('Display soft (right)', 'f13')],
     [('Side ◀', 'j'), ('Side press', 'k'), ('Side ▶', 'l')],
-    [('Voice/Cam', 'f10'), ('Side ▼', 'm')]]
+    [('Capture: half', 'f14'), ('Side ▼', 'm'), ('Capture: full', N90_CAPTURE)],
+    [('Voice', 'f9')]]
 
 # Nokia 9210 (nokia9210_keys.h RAE3_KEYS maps the qcodes to EKeyb's matrix): the QWERTY as typed, F1-F4 the
 # command buttons beside the screen (F1 = the top one, OK), F9 Menu, F10 Help, F5-F8 / F11 / F12 / Insert /
@@ -433,22 +453,13 @@ class Phone(QtWidgets.QWidget):
             lay.addLayout(row)
         if model == 'nokian90':
             row = QtWidgets.QHBoxLayout()
-            self.n90_fold = QtWidgets.QPushButton('Close fold')
-            self.n90_fold.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.n90_fold.clicked.connect(self.toggle_n90_fold)
-            row.addWidget(self.n90_fold)
-            self.n90_twist = QtWidgets.QPushButton('Twist display')
-            self.n90_twist.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.n90_twist.clicked.connect(self.toggle_n90_twist)
-            row.addWidget(self.n90_twist)
-            row.addWidget(QtWidgets.QLabel('Cam:'))
-            self.n90_cam = QtWidgets.QComboBox()
-            self.n90_cam.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            for deg in (0, 90, 180):
-                self.n90_cam.addItem('%d°' % deg, deg)
-            self.n90_cam.setCurrentIndex(2)
-            self.n90_cam.activated.connect(self.set_n90_cam_angle)
-            row.addWidget(self.n90_cam)
+            row.addWidget(QtWidgets.QLabel('Position:'))
+            self.n90_mode = QtWidgets.QComboBox()
+            self.n90_mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            for mode in N90_MODES:
+                self.n90_mode.addItem(mode[0], mode[1:])
+            self.n90_mode.activated.connect(self.set_n90_mode)
+            row.addWidget(self.n90_mode, 1)
             lay.addLayout(row)
         self.t0 = time.time()
         self.timer = QtCore.QTimer(self)
@@ -519,9 +530,11 @@ class Phone(QtWidgets.QWidget):
         return img
 
     def key(self, code, down):
+        codes = code.split('+')                     # 'a+b': b is pressed after a and released before it
         try:
-            self.qmp.cmd('input-send-event', events=[
-                {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': code}}}])
+            for c in codes if down else reversed(codes):
+                self.qmp.cmd('input-send-event', events=[
+                    {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': c}}}])
         except OSError as e:
             self.status.setText('key: %s' % e)
 
@@ -607,30 +620,24 @@ class Phone(QtWidgets.QWidget):
         except OSError as err:
             self.status.setText('swivel: %s' % err)
 
-    def toggle_n90_fold(self):
-        """The N90's clamshell fold: GPIO 61 (nokia9500.c fold-closed)."""
+    def set_n90_mode(self, index):
+        """The N90's fold, display twist and camera angle together (nokia9500.c n90_apply_switches)."""
+        closed, twisted, angle = N90_MODES[index][1:]
         try:
-            closed = bool(self.qmp.cmd('qom-get', path='/machine', property='fold-closed').get('return'))
-            self.qmp.cmd('qom-set', path='/machine', property='fold-closed', value=not closed)
-            self.n90_fold.setText('Open fold' if not closed else 'Close fold')
+            for prop, value in (('fold-closed', closed), ('twisted', twisted), ('camera-angle', angle)):
+                self.qmp.cmd('qom-set', path='/machine', property=prop, value=value)
         except OSError as err:
-            self.status.setText('fold: %s' % err)
+            self.status.setText('position: %s' % err)
+        for (name, _, (w, h), sc), label in zip(self.views, self.labels):
+            turned = (N90_MODES[index][0], name) in N90_TURNED
+            label.setFixedSize(*((h * sc, w * sc) if turned else (w * sc, h * sc)))
+        QtCore.QTimer.singleShot(0, self.adjustSize)
 
-    def toggle_n90_twist(self):
-        """The N90's display twist: GPIO 42 (nokia9500.c twisted)."""
-        try:
-            twisted = bool(self.qmp.cmd('qom-get', path='/machine', property='twisted').get('return'))
-            self.qmp.cmd('qom-set', path='/machine', property='twisted', value=not twisted)
-            self.n90_twist.setText('Untwist display' if not twisted else 'Twist display')
-        except OSError as err:
-            self.status.setText('twist: %s' % err)
-
-    def set_n90_cam_angle(self, index):
-        """The N90's camera-angle switches: GPIO 54 / 43 (nokia9500.c camera-angle)."""
-        try:
-            self.qmp.cmd('qom-set', path='/machine', property='camera-angle', value=self.n90_cam.itemData(index))
-        except OSError as err:
-            self.status.setText('camera-angle: %s' % err)
+    def n90_image(self, name, img):
+        """Upright as the phone is held: its landscape pictures run down the panel. Pixels and colours as they are."""
+        if (self.n90_mode.currentText(), name) in N90_TURNED:
+            img = img.transformed(QtGui.QTransform().rotate(-90))
+        return img
 
     def toggle_slide(self):
         """The 7650's keypad slide (ngage_keys.c, H-nhl2-slide); the 6680/N70/N72 lens cover (nokia9500.c)."""
@@ -666,6 +673,9 @@ class Phone(QtWidgets.QWidget):
             img = QtGui.QImage(self.shot)
             if not img.isNull() and self.model == 'r380':
                 img = self.r380_image(img)
+                w, h = img.width(), img.height()
+            if not img.isNull() and self.model == 'nokian90':
+                img = self.n90_image(name, img)
                 w, h = img.width(), img.height()
             if not img.isNull():
                 label.setPixmap(QtGui.QPixmap.fromImage(img).scaled(

@@ -255,7 +255,7 @@ registers. Result [V run, fresh boot]: viewfinder, capture ("01012007", 56 kB) s
 Gallery (the Menu stayed blank after leaving Camera in that run), video, the front camera (camparifpdd.pdd, as the
 6680's), the night mode and other sizes.
 
-## Nokia N90 (2026-11-27, viewfinder not working yet)
+## Nokia N90 (2026-11-27; working since 2026-12-24)
 
 `-M nokian90` (`RM1_CAM_N90`: `ngage_cam_n90_setup`, `nokia6630_cam.c`). campdd.pdd (0x500C2AE0, 60 KB) has the 6630's
 receiver and pins, but [V static + runs]:
@@ -263,9 +263,13 @@ receiver and pins, but [V static + runs]:
 | What | N90 |
 |---|---|
 | I2C | four parts on the bus (0x500c6098 write / 0x500c615c read, device 0..3): 0x78 the sensor, **16-bit register numbers** high byte first; 0x7C one register byte (a 256-byte table written at power-up); 0xC8 no register (written 2 bytes, read 4, their rounded mean must not be 0, 0x500c4ec4); 0xA0..0xA6 an EEPROM paged by register >> 8 (table 0x500cd380: calibration reads 0x000, 0x010, 0x111, 0x020, 0x122, 0x126). A missing 0x7C gave "Hardware failure: Restart Camera" |
-| frames | a **296-byte header** (0x128; ISR 0x500c7324: count > 0x128, picture = count - 0x128); mode table 0x500d0a88 (0x2C-byte entries, +0x24 expected, +0x28 DMA): 160x120 (0x9728), 320x240, 640x480, 800x600, 128x96, 176x144, 352x288; JPEG stills expected 0, DMA 0xE1128 |
+| frames | the picture in the 7650's byte order (Y1 Cr Y0 Cb), **then 296 metadata bytes** (0x128; ISR 0x500c7324: count > 0x128, picture = count - 0x128; read at buffer + length 0x500c79d8, words byte-reversed when CCP +0x60 reads 1); mode table 0x500d0a88 (0x2C-byte entries, +0x24 expected, +0x28 DMA): 160x120 (0x9728), 320x240, 640x480, 800x600, 128x96, 176x144, 352x288; JPEG stills expected 0, DMA 0xE1128 |
 | DMA | channel 4, CSDP 0x800A (source port 2 = OCP-T1, QEMU's "imif": the board accepts the receiver window there), CCR 0x40E5 (**request 5**, frame-synchronised), CCR2 BS, 16 x 32-bit frames; armed for 0x9740 (frame rounded up) |
 | count | 4 x (DMA +0x34 \| +0x36 << 16) after the channel stops (0x500cc6c8, through ekern 0x5000E79C) plus up to 4 FIFO words; must equal the expected size. Frames end inside a 64-byte DMA frame (0x9728 = 604 x 64 + 40), which the real DMA counts partly; QEMU patch 0029 decodes +0x34/+0x36 and lets the board clamp it to the words the FIFO gave (`omap_dma_count_hook`); the N90's DMA drains the whole frame |
+
+| still | FF BE, a raw 160x120 preview (0x9600 bytes, byte n stored at n ^ 3), FF BF (0x500c88a4), then the JPEG in stream order with 0xA5 escapes (0x500c8a20), exactly as long as it is, then the metadata; sensor registers 0x280..0x282 = the JPEG's length, 0x283 bits 7-5 set (0x500c84f0). The cover shows the preview after a capture; the driver looks for it only when attribute 0x10011 is 2, which it was with the display twisted and with the fold closed [V run: both accept it] |
+
+Working with `--dsp c55x`: viewfinder, photo and video [V run]. The notes of 2026-11-27, before the DSP program ran:
 
 With that, ~20 frames/s land in the buffer and the ISR's error paths (0x500c73f8, 0x500c743c, 0x500c7458) are never
 taken [V breakpoints]. Still blank: twisting the display starts Camera with the video recorder loaded

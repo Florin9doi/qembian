@@ -1594,6 +1594,14 @@ static void rm1_set_lens(Object *obj, bool value, Error **errp)
     rm1_gpio_set_input(3, 5, value);
 }
 
+/*
+ * QEMU's OMAP MPU timer fires a one-shot of less than 1 ms at once (a shortcut for PalmOS).  The EKA1 kernel runs its
+ * millisecond queue (TTickLink) on this timer, 0xFFFEC500, and programs what is left until the next entry [V N90
+ * 0x50010cc0, 0x5001a6e8]: with two users of the queue an entry came due the moment it was queued.  One way into the N90's
+ * lost key scan (RM42_KBC_SCAN_END, nokia6630_soc.c; "rm42_keypad_dead_after_hold") [V run].  Patch 0056.
+ */
+extern bool omap_mpu_timer_exact;
+
 static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *sys = get_system_memory();
@@ -1604,6 +1612,7 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     gsize len;
 
     rm1_phone = ph;
+    omap_mpu_timer_exact = true;
 
     if (!ra2_images) {
         error_report("%s: give the images with -M %s,ppm=%s (ROM.bin, nand.img)[,flash=FILE]", ph->name, ph->name,
