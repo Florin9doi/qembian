@@ -102,6 +102,29 @@ class Models(unittest.TestCase):
         o = 0x503e7c64 - ent['rom_virtual_address'] + 1 * 40
         self.assertEqual(struct.unpack_from('<2I', b, o + 0x20), (0x962c, 0x962c))     # 44 + 160x120x2
 
+    def test_rm51_frame_interval_over_driver_delay(self):
+        """Regression "rm51_frames_cancel_each_other" (3230: no viewfinder): campdd hands a frame out 5 kernel ticks
+        (1/64 s) after its end, on a timer the next frame end cancels (0x504093e0); at 50 ms nothing came out."""
+        t = (HW / 'ngage.c').read_text()
+        a, b, c = map(int, re.search(r'#define NGAGE_CAM_FRAME_NS_RM51\s+\((\d+) \* (\d+) \* (\d+)\)', t).groups())
+        self.assertGreater(a * b * c, 5 * 1000000000 // 64)
+        rm51 = t.split('    case NGAGE_CAM_RM51:\n', 1)[1].split('break;', 1)[0]
+        self.assertIn('ngage_cam_frame_ns = NGAGE_CAM_FRAME_NS_RM51;', rm51)
+
+    def test_rm51_mode_table_in_rom(self):
+        """campdd's mode table (0x5040f7b0, 9 entries of 40 bytes): the raw modes are w x h x 2 without a header; the JPEG
+        still (0x52300000) takes any length up to 0x96000."""
+        man = REPO / 'eka1/rm51/output/rom/manifest.json'
+        if not man.exists():
+            self.skipTest('3230 firmware not extracted')
+        ent = [e for e in json.loads(man.read_text())['files'] if e['name'] == 'campdd.pdd'][0]
+        b = (REPO / 'eka1/rm51/output/rom/files' / ent['path']).read_bytes()
+        o = 0x5040f7b0 - ent['rom_virtual_address']
+        sizes = [struct.unpack_from('<2I', b, o + i * 40 + 0x20) for i in range(9)]
+        raw = [w * h * 2 for w, h in ((160, 120), (320, 240), (640, 480), (128, 96), (176, 144), (352, 288))]
+        self.assertEqual(sizes[:6], [(n, n) for n in raw])
+        self.assertEqual(sizes[6], (0, 0x96000))
+
 
 if __name__ == '__main__':
     unittest.main()

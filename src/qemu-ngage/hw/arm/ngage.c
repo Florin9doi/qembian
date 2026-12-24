@@ -1025,7 +1025,15 @@ static const MemoryRegionOps ngage_cbus_ops = {
                                                       restarts the receiver after two ticks without a frame [V] */
 #define NGAGE_CAM_START_NS  (30 * 1000 * 1000)     /* frame start to frame end: room for the arming DFC [I] */
 
+/*
+ * The 3230's campdd handles a frame 5 kernel ticks (up to 78 ms) after its end, on a timer that the next frame end cancels
+ * (0x504093e0 -> 0x504094d0 -> 0x504094e4 -> 0x504094f8) [V run]: at 20 frames/s no frame was ever handed out.
+ * The module's real rate is not known [I]
+ */
+#define NGAGE_CAM_FRAME_NS_RM51  (100 * 1000 * 1000)
+
 static NgageCam ngage_cam;
+static int64_t ngage_cam_frame_ns = NGAGE_CAM_FRAME_NS;
 static QEMUTimer *ngage_cam_timer;
 static qemu_irq ngage_cam_irq_line;
 static int ngage_cam_dma_ch = -1;
@@ -1041,7 +1049,7 @@ static void ngage_cam_update(void)
         ngage_cam_in_frame = false;
     } else if (!timer_pending(ngage_cam_timer)) {
         timer_mod(ngage_cam_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  (ngage_cam_in_frame ? NGAGE_CAM_START_NS : NGAGE_CAM_FRAME_NS - NGAGE_CAM_START_NS));
+                  (ngage_cam_in_frame ? NGAGE_CAM_START_NS : ngage_cam_frame_ns - NGAGE_CAM_START_NS));
     }
 }
 
@@ -1139,7 +1147,12 @@ static uint16_t ngage_cam_lines(void *opaque)
 
 static void ngage_cam_drive(void *opaque, uint16_t drive)
 {
+    bool was = ngage_cam_streaming(&ngage_cam);
+
     ngage_cam_gpio_drive(&ngage_cam, drive);
+    if (ngage_cam_streaming(&ngage_cam) != was) {       /* 3230: a module command started or stopped the frames */
+        ngage_cam_update();
+    }
 }
 
 static void ngage_cam_log(void *opaque, const char *msg)
@@ -1171,6 +1184,7 @@ static void ngage_cam_setup(MemoryRegion *sys, qemu_irq irq)
     case NGAGE_CAM_RM51:
         ngage_cam_set_sensor(&ngage_cam, CAM_I2C_ADDR_RM51, false);
         ngage_cam.cmdport = true;
+        ngage_cam_frame_ns = NGAGE_CAM_FRAME_NS_RM51;
         break;
     default:
         break;

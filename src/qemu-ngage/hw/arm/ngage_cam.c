@@ -82,10 +82,19 @@ static uint16_t cam_reg_mask(const NgageCam *c)
 
 /* ---- 3230 camera module commands ------------------------------------------------------------- */
 
-/* the answer to a command (resp[0] = cmd[0] already, the rest 0) [I: learnt command by command] */
 void ngage_cam_cmd(NgageCam *c, const uint8_t *cmd, unsigned n, uint8_t resp[8])
 {
-    (void)c; (void)cmd; (void)n; (void)resp;
+    (void)resp;                                 /* every answer so far is "done" and zeros */
+    if (n < 3) {
+        return;                                 /* the end of the firmware upload: F0 02 */
+    }
+    if (cmd[0] == 0x06) {
+        c->mod_stream = cmd[1] == 0;
+        c->mod_cap = CAM_CAP_NONE;
+    } else if (cmd[0] == 0x07) {
+        c->mod_stream = false;
+        c->mod_cap = cmd[1] ? CAM_CAP_JPEG : CAM_CAP_RAW;
+    }
 }
 
 /* ---- I2C slave -------------------------------------------------------------------------------- */
@@ -204,6 +213,9 @@ static void cam_i2c_load(NgageCam *c)
     }
     if (c->cmdport && c->ptr == CAM_CMD_PORT) {
         c->shift = c->resp[c->nresp & 7];
+        if (!(c->nresp & 7) && c->mod_cap != CAM_CAP_NONE) {
+            c->shift |= 0x80;                   /* busy: the captured frame is still going out [V 0x5040af2c] */
+        }
         c->nresp++;
         c->nbits = 0;
         c->s_sda_low = !(c->shift & 0x80);
@@ -332,6 +344,8 @@ void ngage_cam_ccp_write(NgageCam *c, unsigned off, uint32_t val)
     }
     if (off == CAM_CCP_ENABLE && (val & 1) != (c->ccp[off / 4] & 1)) {
         cam_log(c, (val & 1) ? "receiver on" : "receiver off", 0, 0);
+        c->mod_stream = false;                  /* 3230: the module is powered with it, and starts silent */
+        c->mod_cap = CAM_CAP_NONE;
     }
     c->ccp[off / 4] = val;
 }
@@ -343,7 +357,7 @@ bool ngage_cam_rgb444(const NgageCam *c)
 
 bool ngage_cam_streaming(const NgageCam *c)
 {
-    return c->ccp[CAM_CCP_ENABLE / 4] & 1;
+    return (c->ccp[CAM_CCP_ENABLE / 4] & 1) && (!c->cmdport || c->mod_stream || c->mod_cap != CAM_CAP_NONE);
 }
 
 bool ngage_cam_irq(const NgageCam *c)
@@ -364,6 +378,7 @@ void ngage_cam_frame_end(NgageCam *c)
 {
     soc_still_done(c);
     c->status |= CAM_ST_FRAME_END;
+    c->mod_cap = CAM_CAP_NONE;
     c->frames++;
 }
 
@@ -1071,6 +1086,8 @@ uint32_t ngage_cam_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
     static const unsigned sizes[][2] = { { 160, 120 }, { 176, 144 }, { 640, 480 },
                                          /* 128 x 96: the 6260 viewfinder in swivel position 5 [V run] */
                                          { 128, 96 },
+                                         /* 3230, 7610: QVGA and CIF [V mode tables] */
+                                         { 320, 240 }, { 352, 288 },
                                          /* the N70's viewfinder (46464 bytes) [V run] */
                                          { 176, 132 } };
     unsigned hdr = cam_hdr(c);
@@ -1114,6 +1131,12 @@ uint32_t ngage_cam_fill(NgageCam *c, uint8_t *dst, uint32_t bytes)
         c->regs[CAM_REG_CAMX_LEN + 4] = 0xc0;
         cam_log(c, "camx JPEG still: %u bytes, %u sent", len, o);
         return o ? hdr + o : bytes;
+    }
+    if (c->mod_cap == CAM_CAP_JPEG) {           /* the 3230's still */
+        uint32_t len, o = ngage_cam_camx_jpeg_wh(dst, bytes, CAM_RM51_W, CAM_RM51_H, c->frames, true, &len);
+
+        cam_log(c, "module JPEG still: %u bytes, %u sent", len, o);
+        return o;
     }
     memset(dst, fmt <= CAM_FMT_RGB565 ? 0 : 0x80, bytes);
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {

@@ -110,6 +110,11 @@ class IsiReplies(unittest.TestCase):
         self.assertEqual([x.upper() for x in self.find('reply', 'E8', '20')[0][3:4]], ['21'])
         self.assertEqual([x.upper() for x in self.find('reply+', 'E8', '20')[0][3:4]], ['2B'])
 
+    def test_rm51_video_stop_answered(self):
+        """Regression "rm51_saving_video_hung": a video recording stayed on "Saving video clip" for ever: DevSound's
+        stop-recording E8 1E waits synchronously for any message (0x5078a520), and it was unanswered."""
+        self.assertTrue(self.find('reply', 'E8', '1E'))
+
 
 class BtUart(unittest.TestCase):
     def test_rm51_bt_uart_ready(self):

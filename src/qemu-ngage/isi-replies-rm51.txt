@@ -70,6 +70,9 @@ reply 0B 11 12 @01 01 01 02 08 00 00 00 00 00 00
 # KErrUnderflow, a normal end: every tone ends at once, no audio) [V handler, I that MMF treats it as normal];
 # E8 2A = stop: DevSound's Stop waits synchronously on both objects and ignores the content [V 0x5078BD54/0x5078BCA4]
 reply E8 2A 2B 00 00
+# E8 1E = stop recording (E8 19 starts it, unanswered: no microphone data). DevSound waits synchronously for any message and
+# ignores its content [V 0x5078a520]; unanswered, a video recording hung on "Saving video clip" [V run]. Id 1F: [I]
+reply E8 1E 1F 00 00
 # Answered 0x2B alone, the tone ended before it started: Wserv's key-click call never completed. Now
 # 0x21 started (handler 0x507870F2, reads nothing) then 0x2B ended [I order]:
 reply E8 20 21

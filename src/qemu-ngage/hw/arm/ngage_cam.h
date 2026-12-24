@@ -81,6 +81,8 @@ typedef struct NgageCam {
     bool cmdport;                   /* 3230: a camera module behind a command port (register 0xFE): 8-byte commands
                                        in, 8-byte answers out (ngage_cam_cmd) */
     uint8_t cmd[8], ncmd, resp[8], nresp;
+    bool mod_stream;                /* 3230: the module sends frames (command 06 00 SIZE; 06 01 stops) */
+    uint8_t mod_cap;                /* 3230: a capture under way (CAM_CAP_*): busy until its frame has gone out */
     bool camx;                      /* 7610/6670 camxpdd: frames carry a 44-byte header; stills are a JPEG in the
                                        sensor's transport (ngage_cam_camx_jpeg), its length in registers 0xF6-0xF8 */
     uint32_t still_bytes;           /* camx: the JPEG still's whole transfer (header + stream room), 0 = the 7610's
@@ -116,7 +118,21 @@ typedef struct NgageCam {
 
 /* addr / reg16: the sensor's I2C address and register width (set again after init by the board) */
 void ngage_cam_init(NgageCam *c);
-/* 3230: the answer to a module command */
+/*
+ * 3230: a module command (campdd 0x50408670) [V code + run]:
+ *   06 01 03     stop sending frames
+ *   06 00 SIZE   viewfinder / video frames, raw YUV without a header: 2 = 128x96, 3 = 160x120, 4 = 176x144,
+ *                5 = 320x240, 6 = 352x288, 7 = 640x480 (the mode table 0x5040f7b0 gives the byte counts)
+ *   07 07 10 QQ  one JPEG still (QQ = quality); 07 00 07 one raw 640x480 frame
+ * After a 07 command the answer reads busy (byte 0 bit 7) until the frame has gone out; the driver polls it
+ * (0x5040af2c) and then takes what the DMA moved. The still's first bytes must be FF D8 FF E0; the driver drops the
+ * first 18 bytes (the JFIF header) and undoes the 7610's transport (word swap 0x50409cec, A5 escapes 0x50409d7c).
+ * The other commands (04 identify, 0A, 10, 11, 13, 14, 17, 18, 1B, 1D: settings) are answered "done" with zeros.
+ * resp[0] = cmd[0] already, the rest 0.
+ */
+enum { CAM_CAP_NONE, CAM_CAP_RAW, CAM_CAP_JPEG };
+#define CAM_RM51_W        1280      /* the 3230's still: 1.23 megapixels [I] */
+#define CAM_RM51_H        960
 void ngage_cam_cmd(NgageCam *c, const uint8_t *cmd, unsigned n, uint8_t resp[8]);
 void ngage_cam_set_sensor(NgageCam *c, uint8_t addr, bool reg16);
 /* another device on the bus (7-bit addr, regw register bytes 0/1); returns its memory or NULL (full) */
@@ -127,7 +143,7 @@ void ngage_cam_gpio_drive(NgageCam *c, uint16_t drive);
 uint16_t ngage_cam_gpio_lines(const NgageCam *c);
 uint32_t ngage_cam_ccp_read(NgageCam *c, unsigned off);
 void ngage_cam_ccp_write(NgageCam *c, unsigned off, uint32_t val);
-/* the receiver is on: frames arrive */
+/* frames arrive: the receiver is on (and the 3230's module was told to send) */
 bool ngage_cam_streaming(const NgageCam *c);
 /* the CCP interrupt line (an unmasked event waits) */
 bool ngage_cam_irq(const NgageCam *c);

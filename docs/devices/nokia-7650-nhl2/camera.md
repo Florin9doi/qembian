@@ -171,16 +171,42 @@ The viewfinder is YUV in the 7650's byte order (bars right first time). Header c
 Regressions in `tests/ngage_cam_test.c`: `camx_no_frame_start`, `camx_header_shift` (the bars 22 pixels left),
 `camx_still_rejected` (a port of the driver's decoder checks the stream), `camx_raw_vga_as_jpeg`.
 
-## Nokia 3230 (2026-11-26, not working yet)
+## Nokia 3230 (2026-11-26; working since 2026-12-24)
+
+`-M nokia3230` (`.camera = NGAGE_CAM_RM51`): viewfinder, photo and review, video recording and playback [V run]. No
+recorded sound (no microphone data). Camera = left softkey.
 
 campdd.pdd (0x50408670) drives a camera **module** with its own controller: I2C address 0x30 (0x60/0x61), the 7650's
-pins (now mapped on the 3230: `rm51.gpio2`), commands of 8 bytes written to register 0xFE and 8-byte answers read
-from it, byte 0 bit 7 = busy (polled up to 200 times, 0x5040b9c0) [V]. At power-up the driver uploads 0x1FDC bytes of
-module firmware (0x5040d620) through the port, then sends `04` (identify: answer bytes 2-3 -> +0x54, 4-5 -> +0x58),
-`06 01 03`, `06 00 03`, `06 00 07`, `10`, `14 00 01`, `17`, `18 00 00 0d`, `1d 01`; a table of `07 07 10 NN` commands
-(parameter reads, 0x5040d0c6..) follows. Frames: raw, no header (0x9600, 0x25800, 0x96000, 0xC600, 0x31800), the
-7610's frame-start/frame-end ISR design (0x50409688). The model (`cmdport`) answers every command "done" with zeros:
-Camera opens (Image mode) and closes the module again without a viewfinder. Next: the answers the driver checks.
+pins (`rm51.gpio2`), commands of 8 bytes written to register 0xFE and 8-byte answers read from it, byte 0 bit 7 = busy
+(polled up to 200 times, 0x5040b9c0) [V]. The CCP receiver, interrupt 86, DMA source and buffer are the 7650's.
+
+| Command | Meaning |
+|---|---|
+| F0 C0 .. (0x1FDC bytes, 0x5040d620), F0 02 06 | the module's firmware, at power-up [V] |
+| 04 | identify: answer bytes 2-3 -> +0x54, 4-5 -> +0x58 [V]; the model answers 0 and nothing refuses it [V run] |
+| 06 01 03 | stop sending frames [I: sent before every size change] |
+| 06 00 NN | send frames: 2 = 128x96, 3 = 160x120, 4 = 176x144, 5 = 320x240, 6 = 352x288, 7 = 640x480 [V mode table 0x5040f7b0, 9 entries of 0x28: +0 modes, +0x18 function, +0x20 expected size, +0x24 DMA size] |
+| 07 07 10 QQ | take a JPEG still, QQ from the quality setting (0x5040b318..) [V code; meaning of 07 10: I] |
+| 07 00 07 | one raw 640x480 frame [I: mode 0x42200200, whose data the driver overwrites with A5] |
+| 10, 14 00 01, 17, 18 00 00 0D, 1D 01 | after the size, for mode 0x42200100 only [I: calibration] |
+| 11 00 NN | digital zoom, 1.1x-3.2x (parameter 4 = 110..320) [I]; accepted, the picture does not change |
+| 13 00 NN, 0A NN | parameters 3 and 6 [I: night mode, a picture setting] |
+| 1B 00 06 / 07 | sent when a still starts, and on other changes, if GPIO 0x0C15020A bit 0 is set [V; meaning I] |
+
+- **Frames:** raw YUV in the 7650's byte order, no header, the 7610's frame-start / frame-end ISR (0x50409688). The
+  frame is handed out 5 kernel ticks (up to 78 ms) after its end, on a timer that the **next frame end cancels**
+  (0x504093e0 -> DFC 0x504094d0 -> timer 0x504094e4 -> DFC 0x504094f8) [V run]: at the other phones' 50 ms no frame
+  ever came out. The model sends one every 100 ms; the module's real rate is not known [I].
+- **Still** (mode 0x52300000, 0x5040af2c, a poll loop, not the ISR): the driver arms a DMA of up to 0x96000 bytes, sends
+  07 07 10 QQ and polls the answer; when it is no longer busy it takes what the DMA moved. The first word must be
+  0xFFD8FFE0, at most 0x8D9A0 bytes [V]. Then the 7610's transport is undone: words byte-swapped (0x50409cec), A5
+  escapes dropped (0x50409d7c); the first 18 bytes (the JFIF header) are cut and FF D8 written before the rest [V].
+  The camera server takes one such still each time it starts, which is why the viewfinder needed this too: answered
+  "done" at once with no data, the camera closed after 10 s.
+- The model's still is 1280x960 [I: the phone's 1.23 megapixels].
+- **Video:** 176x144 frames, encoded on the ARM side. Stopping hung on "Saving video clip" until the modem table answered
+  DevSound's stop-recording request `E8 1E` (any reply ends its wait, 0x5078a520 [V]).
+- `3A 03` (set brightness, sent on the twist) is answered; it is not related to the camera.
 
 ## Nokia 6630 (2026-11-27)
 
@@ -280,7 +306,8 @@ softkey: the 6630's video wall, likely the DSP [I: not proven]. Imaging has no C
 ## Open
 
 - Host camera as a source (a later step; the owner asked for a pattern only).
-- 3230: the module's command protocol (above).
+- 3230: digital zoom does not change the picture; the module's real frame rate and identity; sound in videos (the `E8 19`
+  recording data).
 - 6630: the real embedded-data header.
 - Sensor type 2 (the other module) is not exercised; neither are the night mode and the QCIF still size.
 - 3650/3660: the camcorder (176x144 video, mode state 6 with control 0 on the 3650 [I]) is untried; the 3660's sensor

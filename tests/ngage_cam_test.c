@@ -877,6 +877,107 @@ static void test_n90_still(void)
     }
 }
 
+/* ---- Nokia 3230 (campdd.pdd, a module behind a command port) ------------------------------------------------------ */
+
+static void rm51_reset(void)
+{
+    reset();
+    ngage_cam_set_sensor(&cam, CAM_I2C_ADDR_RM51, false);
+    cam.cmdport = true;
+    ngage_cam_ccp_write(&cam, CAM_CCP_ENABLE, 1);
+}
+
+/* campdd 0x504087b0: START 0x60 0xFE, the command, STOP */
+static void rm51_cmd(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+    const uint8_t cmd[8] = { a, b, c, d, 0, 0, 0xff, 0xff };
+
+    assert(start() == 0 && put(CAM_I2C_ADDR_RM51 << 1) == 0 && put(CAM_CMD_PORT) == 0);
+    for (int i = 0; i < 8; i++) {
+        assert(put(cmd[i]) == 0);
+    }
+    assert(stop() == 0);
+}
+
+/* the first byte of the answer as the driver polls it (0x504088b8) */
+static uint8_t rm51_answer(void)
+{
+    uint8_t b[8];
+
+    assert(start() == 0 && put(CAM_I2C_ADDR_RM51 << 1) == 0 && put(CAM_CMD_PORT) == 0 && stop() == 0);
+    assert(start() == 0 && put(CAM_I2C_ADDR_RM51 << 1 | 1) == 0);
+    for (int i = 0; i < 8; i++) {
+        b[i] = get(i == 7);
+    }
+    assert(stop() == 0);
+    return b[0];
+}
+
+/*
+ * Regression "rm51_frames_before_command" (3230: no viewfinder): frames came whenever the receiver was on. The module
+ * sends them only after 06 00 SIZE, and stops at 06 01 and at power-down.
+ */
+static void test_rm51_stream(void)
+{
+    static const struct { uint8_t size; unsigned w, h; } m[] = {        /* the mode table 0x5040f7b0 */
+        { 2, 128, 96 }, { 3, 160, 120 }, { 4, 176, 144 }, { 5, 320, 240 }, { 6, 352, 288 }, { 7, 640, 480 } };
+    static uint8_t f[640 * 480 * 2], want[640 * 480 * 2];
+
+    rm51_reset();
+    assert(!ngage_cam_streaming(&cam));
+    rm51_cmd(0x04, 0, 0, 0);
+    assert(!ngage_cam_streaming(&cam) && rm51_answer() == 0x04);
+    for (unsigned i = 0; i < sizeof(m) / sizeof(m[0]); i++) {
+        uint32_t n = m[i].w * m[i].h * 2;
+
+        rm51_cmd(0x06, 1, 3, 0);
+        assert(!ngage_cam_streaming(&cam));
+        rm51_cmd(0x06, 0, m[i].size, 0);
+        assert(ngage_cam_streaming(&cam) && !(rm51_answer() & 0x80));
+        ngage_cam_pattern_wh(want, m[i].w, m[i].h, cam.frames, CAM_FMT_YUV);
+        assert(ngage_cam_fill(&cam, f, n) == n && !memcmp(f, want, n));
+        ngage_cam_frame_end(&cam);
+        assert(ngage_cam_streaming(&cam));                              /* it goes on */
+    }
+    ngage_cam_ccp_write(&cam, CAM_CCP_ENABLE, 0);
+    ngage_cam_ccp_write(&cam, CAM_CCP_ENABLE, 1);
+    assert(!ngage_cam_streaming(&cam));
+}
+
+/*
+ * Regression "rm51_still_never_busy" (3230: the camera closed 10 s after it opened): the answer to a capture command said
+ * "done" at once, so the driver took an empty transfer each time (0x5040af2c). Busy until the frame is out; the still is
+ * a JPEG that starts FF D8 FF E0 and survives the driver's decoder.
+ */
+static void test_rm51_still(void)
+{
+    static uint8_t f[0x96000 + 4], jpg[0x96000];
+
+    rm51_reset();
+    rm51_cmd(0x07, 7, 0x10, 8);
+    assert(ngage_cam_streaming(&cam) && (rm51_answer() & 0x80) && (rm51_answer() & 0x80));
+    uint32_t n = ngage_cam_jpeg(jpg, sizeof(jpg), CAM_RM51_W, CAM_RM51_H, cam.frames);
+    uint32_t sent = ngage_cam_fill(&cam, f, 0x96000);
+    ngage_cam_frame_end(&cam);
+    assert(!ngage_cam_streaming(&cam) && rm51_answer() == 0x07);        /* one frame, then idle */
+    assert(n && sent % 4 == 0 && sent < 0x8d9a0);                       /* the driver's limit (0x5040b0d8) */
+    assert(f[3] == 0xff && f[2] == 0xd8 && f[1] == 0xff && f[0] == 0xe0);       /* the word 0xFFD8FFE0 (0x5040b0e0) */
+    assert(camx_decode(f, sent) == n && !memcmp(f, jpg, n));
+    assert(jpg[0x14] == 0xff && jpg[0x15] == 0xdb);     /* what follows the 18 dropped bytes + FF D8 is a marker */
+    /* 07 00 07: one raw VGA frame */
+    rm51_cmd(0x07, 0, 7, 0);
+    assert(rm51_answer() & 0x80);
+    assert(ngage_cam_fill(&cam, f, 0x96000) == 0x96000);
+    ngage_cam_pattern_wh(jpg, 640, 480, cam.frames, CAM_FMT_YUV);
+    assert(!memcmp(f, jpg, 0x96000));
+    ngage_cam_frame_end(&cam);
+    assert(!(rm51_answer() & 0x80));
+    /* a stop command ends a capture that never got its frame */
+    rm51_cmd(0x07, 7, 0x10, 8);
+    rm51_cmd(0x06, 1, 3, 0);
+    assert(!ngage_cam_streaming(&cam) && !(rm51_answer() & 0x80));
+}
+
 int main(void)
 {
     test_identify();
@@ -903,6 +1004,8 @@ int main(void)
     test_rm1_drq();
     test_n90_viewfinder();
     test_n90_still();
+    test_rm51_stream();
+    test_rm51_still();
     printf("ngage_cam_test: ok\n");
     return 0;
 }
