@@ -12,7 +12,7 @@ Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 stalls: first boot ~45 s since 2026-12-23 (../nokia-6630-rm1/bring-up.md "Boot time"; NOKIA logo while C: is formatted), then "Select current city", the Time and Date queries,
 the Active Standby home screen (clock, shortcut bar, "No calendar entries for today", Messag./Music softkeys), the Menu
 (F5) with its grid (Messaging, Contacts, Calendar, Radio, Gallery, Imaging, Clock, Web, My own), folders open (Imaging:
-Camera, Movie, RealPlayer, Img. print). Sound ("Sound" below). No network, SIM, DRM, secure environment or memory card. Clock: the RTC
+Camera, Movie, RealPlayer, Img. print). Sound ("Sound" below). No network, SIM, DRM, secure environment. Memory card: `--mmc` (the 6630's bring-up.md "Memory card"). Clock: the RTC
 time read `19 0A` is answered with QEMU's clock in UTC (H-rm84-rtc, [docs/research/n70-rtc.md](../../research/n70-rtc.md));
 later boots skip the Time and Date queries. **Camera** (2026-11-28, test pattern, fresh boot): Imaging > Camera or
 hold F10 (0xE3) shows the viewfinder; F10 takes a 1600x1200 picture ("01012007", 56 kB, shown after the capture)
@@ -117,4 +117,4 @@ other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); th
    `23 04` item 0x133 and the MTC state change); check the N70 the same way.
 2. Unanswered modem requests (`02 06`, `02 16`, `09 BA`, `09 DE`, `08 01`, `31 11`, `31 30`, `43 07`, `5A 0D`, `54 0D`,
    `DB 01/05`, `17 2F`, `19 0A`, `D7 09`; the `38 0E` panic/trace reports): each only when something waits on it.
-3. Network/SIM, DRM/secure environment, the memory card (medmmc.pdd), the camera cover switch (GPIO4 bit 5).
+3. Network/SIM, DRM/secure environment, the camera cover switch (GPIO4 bit 5).

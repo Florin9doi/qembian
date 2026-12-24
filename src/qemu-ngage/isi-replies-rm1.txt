@@ -12,6 +12,10 @@ ind 119 77 08 10 02 01                                    # PN_SECURITY 0x10 {02
 reply 00 00 01 00 00 00                                   # isa_if_driver channel open (EStart RIsaApi::Open 0x38) {00 00 00}: EXPERIMENT [I]
 reply 17 08 09 01 01 13 04 01 00                          # N-Gage: BB5: EM op 0x08
 reply 17 0A 0B 01 02 16 04 07 07 15 04 01 00              # N-Gage: BB5: EM battery info
+# Memory card supply (ecust.dll, object 0x7F): 17 2D {01, 00 off / 01 on}, sent again every second until answered. Read of the
+# answer: resource 17 and message 2E, nothing else [V 0x500373AC]; the payload is [I]. The first message on that channel also
+# clears the slot's "no card" flag (0x50039924), so unanswered a card is never looked for [V run]
+reply 17 2D 2E echo
 reply 35 02 03 00 00                                      # N-Gage: BB5: self-test run, status 0 = passed
 reply 35 00 01 00 00                                      # N-Gage: BB5: self-test status 0
 reply 59 01 02 00 00                                      # N-Gage: self-test last step (N95: 59 42 -> 43, any payload) [I]

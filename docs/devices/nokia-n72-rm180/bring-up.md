@@ -18,7 +18,7 @@ folders open (Imaging: Camera, Movie, RealPlayer, Img. print). **A second boot f
 screen (the city kept). Since 2026-11-26 the board answers the RTC time read `19 0A` with QEMU's clock in UTC
 (H-rm84-rtc, docs/research/n70-rtc.md): the second boot asks no Time or Date and shows the host's time in the home
 city's zone [V run]; a factory-fresh boot still asks (the queries' defaults then win until the next boot). No catches (fatal, pabt, dabt,
-undef) in either boot. Sound ("Sound" below). No network, SIM, DRM, secure environment or memory card. Evidence:
+undef) in either boot. Sound ("Sound" below). No network, SIM, DRM, secure environment. Memory card: `--mmc` (the 6630's bring-up.md "Memory card"). Evidence:
 build/evidence/rm180-*.png.
 
     python3 eka1/tools/ngage_phone.py --model nokian72 --phone NAME [--fresh]   # the window
@@ -86,4 +86,4 @@ other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); th
 ## Next
 
 1. The `38 0E` reports and the unanswered requests, each only when something waits on it.
-2. Network/SIM, DRM/secure environment, the memory card (medmmc.pdd).
+2. Network/SIM, DRM/secure environment.

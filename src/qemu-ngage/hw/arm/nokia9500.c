@@ -60,6 +60,7 @@ static char *ra2_images;            /* -M nokia9500,ppm=DIR */
 static char *ra2_isi;               /* -M nokia9500,isi=FILE */
 static char *ra2_flash;             /* -M nokia9500,flash=FILE: C: kept across boots */
 static char *ra2_irda;              /* -M nokia9500,irda=udp:HOST:PORT@[LHOST]:LPORT: the IR link */
+static char *rm1_mmc;               /* -M nokia6630,mmc=FILE: the memory card */
 static int ra2_flash_fd = -1;
 static char *ra2_dsp;               /* dsp=, then ra2_dsp_init's decision: src/c55x runs the phone's program, or NULL: no DSP */
 static char *ra2_dsp_rom;           /* dsp-rom=FILE: the DSP's mask ROM (the BB5 phones' video, AAC and AMR tables) */
@@ -1636,6 +1637,7 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
         rm1_cam_init(sys, mpu, ph->camera);
     }
     rm1_wdt_init(sys);
+    rm1_mmc_init(mpu, rm1_mmc);
     rm1_ssi_init(sys, mpu, ra2_isi);
     ra2_dsp_init(machine, mpu, ph->name, ph->dsp, true);
     rm1_keys_init(mpu, ph->keys);
@@ -1902,6 +1904,17 @@ static void ra2_set_dsp_rom(Object *obj, const char *value, Error **errp)
     ra2_dsp_rom = *value ? g_strdup(value) : NULL;
 }
 
+static char *rm1_get_mmc(Object *obj, Error **errp)
+{
+    return g_strdup(rm1_mmc ? rm1_mmc : "");
+}
+
+static void rm1_set_mmc(Object *obj, const char *value, Error **errp)
+{
+    g_free(rm1_mmc);
+    rm1_mmc = *value ? g_strdup(value) : NULL;
+}
+
 static void ra2_class_props(ObjectClass *oc)
 {
     object_class_property_add_str(oc, "irda", ra2_get_irda, ra2_set_irda);
@@ -1999,11 +2012,19 @@ static const TypeInfo nokia7710_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+/* the phones of the 6630's board */
+static void rm1_class_props(ObjectClass *oc)
+{
+    object_class_property_add_str(oc, "mmc", rm1_get_mmc, rm1_set_mmc);
+    object_class_property_set_description(oc, "mmc", "the memory card image (E:), eka1/tools/ngage_card.py");
+}
+
 static void nokia6630_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ra2_class_props(oc);
+    rm1_class_props(oc);
     mc->desc = "Nokia 6630 (RM-1, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
     mc->init = nokia6630_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2024,6 +2045,7 @@ static void nokia6680_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ra2_class_props(oc);
+    rm1_class_props(oc);
     mc->desc = "Nokia 6680 (RM-36, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
     mc->init = nokia6680_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2044,6 +2066,7 @@ static void nokian70_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ra2_class_props(oc);
+    rm1_class_props(oc);
     mc->desc = "Nokia N70 (RM-84, BB5 OMAP1610, S60 2nd FP3, Symbian 8.1a EKA1) bring-up board";
     mc->init = nokian70_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2066,6 +2089,7 @@ static void nokian72_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ra2_class_props(oc);
+    rm1_class_props(oc);
     mc->desc = "Nokia N72 (RM-180, BB5 OMAP1710, S60 2nd FP3, Symbian 8.1a EKA1) bring-up board";
     mc->init = nokian72_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2137,6 +2161,7 @@ static void nokian90_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     ra2_class_props(oc);
+    rm1_class_props(oc);
     object_class_property_add_bool(oc, "fold-closed", n90_get_fold, n90_set_fold);
     object_class_property_set_description(oc, "fold-closed", "clamshell fold closed (GPIO 61 high)");
     object_class_property_add_bool(oc, "twisted", n90_get_twisted, n90_set_twisted);

@@ -1,0 +1,26 @@
+OMAP MMC controller, DMA writes (found with the Nokia 6630 memory card):
+- almost-empty level 0 means "ask while one word is free" (the driver then moves one word a request): level 0
+  never asked.
+- the request falls when the transfer is over; it stayed high after the last word of a write.
+
+--- a/hw/sd/omap_mmc.c
++++ b/hw/sd/omap_mmc.c
+@@ -81,6 +81,9 @@
+ {
+     if (!host->transfer && !host->fifo_len) {
+         host->status &= 0xf3ff;
++        /* qembian: no data left to ask for; a write's request stayed high after its last word */
++        qemu_irq_lower(host->dma_rx_gpio);
++        qemu_irq_lower(host->dma_tx_gpio);
+         return;
+     }
+ 
+@@ -95,7 +98,7 @@
+         qemu_irq_lower(host->dma_rx_gpio);
+     }
+ 
+-    if (host->fifo_len < host->ae_level && !host->ddir) {
++    if (host->fifo_len <= host->ae_level && !host->ddir) {
+         if (host->tx_dma) {
+             host->status &= 0xf7ff;
+             qemu_irq_raise(host->dma_tx_gpio);

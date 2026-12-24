@@ -68,6 +68,8 @@ Related documents:
   identified, mounted and read (multi-block reads, the phone scans the game's files). Run:
   `python3 eka1/tools/ngage_phone.py --mmc build/ngage/games/snakes-card.img` (or
   `ngage_sess.py start --mmc IMG`). Writes are modelled but untested.
+  The Nokia 6630, 6680, N70, N72 and N90 take the same images and option (another controller, read and written:
+  docs/devices/nokia-6630-rm1/bring-up.md "Memory card").
 
 - **Bluetooth (2026-11-12).** The BT module (LPRF on CBus device 5) is a minimal HCI controller
   (`ngage_lprf.c`, H-ngage-bt): the phone's stack starts, Bluetooth is "off" by the phone's own
@@ -181,7 +183,7 @@ The link code (the UDP socket) is shared: `ngage_irlink.c`.
 | NOS stand-in | `src/qemu-ngage/nos-standin/nos_standin.S` | copied over the NOS entry; registers the variant interfaces as trap objects; each call goes to the board's NOS device (0x0C1F0000); also the RTC hand-over and the ISI delivery DFC |
 | ISI / PhoNet | `src/qemu-ngage/hw/arm/ngage_isi.c` | decodes NOSDRIVER sends; answers from `src/qemu-ngage/isi-replies.txt` (`reply RES REQ RESP BYTES`, `len=`, `echo`, `ind UNIT OBJ ...`) |
 | Keypad | `src/qemu-ngage/hw/arm/ngage_keys.c` | the matrix ekeyb scans; QEMU input → matrix |
-| Machine options | `-M ngageqd,ppm=DIR,isi=FILE,flash=FILE,mmc=FILE,irda=udp:HOST:PORT@[LHOST]:LPORT` (every machine of the board) | `irda=`: the IR link on the board's own UDP socket (models with IrDA; also `-M nokia9210`, `-M nokia9500`) |
+| Machine options | `-M ngageqd,ppm=DIR,isi=FILE,flash=FILE,mmc=FILE,irda=udp:HOST:PORT@[LHOST]:LPORT` (every machine of the board; `mmc=` also `-M nokia6630`, `nokia6680`, `nokian70`, `nokian72`, `nokian90`) | `irda=`: the IR link on the board's own UDP socket (models with IrDA; also `-M nokia9210`, `-M nokia9500`) |
 
 Environment knobs (experiments):
 

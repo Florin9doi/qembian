@@ -42,6 +42,10 @@ The phone's own DSP program runs on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom 
 src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
+## Memory card (2026-12-24)
+
+`--mmc CARD.img`: as the 6630 (its bring-up.md "Memory card"; the same slot, code and reply).
+
 ## Next
 
 As the 6630's "Next": a second boot from a kept NAND (`--flash`), network/SIM, DRM. Whether a `.v27`

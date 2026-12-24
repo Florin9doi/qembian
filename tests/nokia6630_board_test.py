@@ -1,7 +1,7 @@
 """Checks on the Nokia 6630 board (-M nokia6630: src/qemu-ngage/hw/arm/nokia9500.c rm1_board_init + rm1_patches_6630,
 nokia6630_soc.c, patches/qemu-ngage/0021-0022) that need no emulator run.
 
-Run: python3 tests/nokia6630_board_test.py   (the GP timer counting: tests/nokia6630_gpt_test.c)
+Run: python3 tests/nokia6630_board_test.py   (the GP timer counting: tests/nokia6630_gpt_test.c; the memory card: tests/nokia6630_mmc_test.c)
 The ROM checks are skipped when the (git-ignored) inflated core ROM is not there.
 """
 import re
@@ -326,6 +326,51 @@ class DrmHelper(unittest.TestCase):
         t = (REPO / 'src/qemu-ngage/isi-replies-rm1.txt').read_text()
         self.assertIn('reply 09 13 14 @28 28 01', t)
         self.assertIn('reply 09 13 14 @74 74 01', t)
+
+
+class MemoryCard(unittest.TestCase):
+    """The memory card of the 6630 family (-M ...,mmc=FILE: nokia6630_mmc.c; the CSD and the DMA multiplexer:
+    tests/nokia6630_mmc_test.c)."""
+    MMC = REPO / 'src/qemu-ngage/hw/arm/nokia6630_mmc.c'
+    ROMS = {'rm1': 0x5003983c, 'rm36': 0x50039870, 'rm84': 0x5003b960, 'rm180': 0x5003b960, 'rm42': 0x5003b3a0}
+
+    def test_every_phone_has_the_option(self):
+        for name in ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90'):
+            self.assertIn('rm1_class_props(oc);', func(BOARD, f'static void {name}_class_init('), name)
+        self.assertIn('"mmc"', func(BOARD, 'static void rm1_class_props('))
+
+    def test_cover_switch_is_the_same_in_every_rom(self):
+        """GPIO2 line 6, high = closed: ecust's media-change routine reads DATAIN (0x580BEC00) >> 6."""
+        self.assertIn('rm1_gpio_set_input(RM1_MMC_DOOR_MODULE, RM1_MMC_DOOR_LINE, true)', self.MMC.read_text())
+        for rom, va in self.ROMS.items():
+            path = REPO / 'eka1' / rom / 'core/ROM.bin'
+            if not path.exists():
+                continue
+            w = struct.unpack_from('<14I', path.read_bytes(), va - 0x50000000)
+            self.assertEqual((w[0], w[4], w[7], w[13]), (0xe92d4010, 0xe1a03320, 0x02030001, 0x580bec00), rom)
+
+    def test_supply_request_is_answered(self):
+        """Regression rm1_mmc_no_supply: ISI 17 2D (card supply) unanswered, the slot counted as empty."""
+        for table in ('rm1', 'rm84'):
+            text = (REPO / f'src/qemu-ngage/isi-replies-{table}.txt').read_text()
+            self.assertRegex(text, r'(?m)^reply 17 2D 2E echo$', table)
+
+    def test_card_offers_the_low_voltage(self):
+        """Regression rm1_mmc_cmd1_voltage: the phone offers only OCR bit 7; QEMU's eMMC lacked it and stayed idle."""
+        self.assertIn('qdev_prop_set_bit(card, "dual-voltage", true)', self.MMC.read_text())
+        self.assertIn('R_OCR_DUAL_VOLTAGE_CARD_MASK', (PATCHES / '0058-emmc-rs-mmc.patch').read_text())
+
+    def test_request_rises_after_the_register_access(self):
+        """Regression rm1_mmc_reentrant_dma: raised inside the MMC_CMD write, the DMA's reads were blocked."""
+        body = func(self.MMC, 'static void mux_mmc_request(')
+        self.assertIn('timer_mod_ns(', body)
+        self.assertNotIn('mux_set(n, true)', body)
+
+    def test_write_requests(self):
+        """Regression rm1_mmc_write_dma: almost-empty level 0 never asked; the request stayed high at the end."""
+        p = (PATCHES / '0059-omap-mmc-dma-write.patch').read_text()
+        self.assertIn('+    if (host->fifo_len <= host->ae_level && !host->ddir) {', p)
+        self.assertIn('+        qemu_irq_lower(host->dma_tx_gpio);', p)
 
 
 class Build(unittest.TestCase):

@@ -28,6 +28,9 @@ void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *
 void rm1_spi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
 void rm1_spi_attach(unsigned dev, void (*tx)(void *opaque, uint16_t w, int nbits), void *opaque);
 
+/* memory card slot: FILE (or NULL: empty) in the chip's own MMC/SD controller 1 (0xFFFB7800) */
+void rm1_mmc_init(struct omap_mpu_state_s *mpu, const char *file);
+
 /* 32 kHz watchdog (0xFFFEB000): a register file that never expires */
 void rm1_wdt_init(MemoryRegion *sys);
 

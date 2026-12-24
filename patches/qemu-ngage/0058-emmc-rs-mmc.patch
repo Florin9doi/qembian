@@ -1,0 +1,53 @@
+eMMC card, for the Nokia 6630 RS-MMC slot (hw/arm/nokia6630_mmc.c); both parts are off by default:
+- property "dual-voltage": OCR bit 7. The phone offers only that bit in CMD1; a card without it stays idle.
+- emmc_csd_hook: the board gives the CSD. The media driver refuses the block and erase sizes of the stock one.
+
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -145,6 +145,7 @@
+ 
+     /* SD Memory Card Registers */
+     uint32_t ocr;
++    bool dual_voltage;
+     uint8_t scr[8];
+     uint8_t cid[16];
+     uint8_t csd[16];
+@@ -420,6 +421,9 @@
+ {
+     /* All voltages OK */
+     sd->ocr = R_OCR_VDD_VOLTAGE_WIN_HI_MASK;
++    if (sd->dual_voltage) {
++        sd->ocr |= R_OCR_DUAL_VOLTAGE_CARD_MASK;
++    }
+ 
+     if (sd_is_spi(sd)) {
+         /*
+@@ -545,6 +549,9 @@
+     sd->ext_csd[EXT_CSD_PART_CONFIG] = sd->boot_config;
+ }
+ 
++/* qembian: a board's own CSD for its eMMC card (bytes 0..14) */
++void (*emmc_csd_hook)(uint8_t *csd, uint64_t size);
++
+ static void emmc_set_csd(SDState *sd, uint64_t size)
+ {
+     int hwblock_shift = HWBLOCK_SHIFT;
+@@ -580,6 +587,9 @@
+     sd->csd[13] = 0x20 |    /* Max. write data block length */
+         ((hwblock_shift << 6) & 0xc0);
+     sd->csd[14] = 0x00;
++    if (emmc_csd_hook) {
++        emmc_csd_hook(sd->csd, size);
++    }
+     sd->csd[15] = (sd_crc7(sd->csd, 15) << 1) | 1;
+     emmc_set_ext_csd(sd, size);
+ }
+@@ -3213,6 +3223,8 @@
+ };
+ 
+ static const Property emmc_properties[] = {
++    /* OCR bit 7: the card also runs at 1.65-1.95 V (RS-MMC, MMCmobile) */
++    DEFINE_PROP_BOOL("dual-voltage", SDState, dual_voltage, false),
+     DEFINE_PROP_UINT64("boot-partition-size", SDState, boot_part_size, 0),
+     DEFINE_PROP_UINT8("boot-config", SDState, boot_config, 0x0),
+     DEFINE_PROP_UINT64("rpmb-partition-size", SDState, rpmb_part_size, 0),

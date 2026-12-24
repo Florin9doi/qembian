@@ -116,6 +116,10 @@ of its 32 to 48 kHz resampler is taken out]. The tone list used to hang in most 
 (H-rm1-gpt-late), fixed. The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
+## Memory card (2026-12-24)
+
+`--mmc CARD.img`: as the 6630 (its bring-up.md "Memory card"; the same slot, code and reply).
+
 ## Next
 
 1. The voice key: is it 0xAA, and what should it start (voiceUiRecognition.dll is in the ROM)?

@@ -150,6 +150,32 @@ secure record storage (`41 08`), and each DRM client tried it 10 times, 1.5 s ap
 docs/research/rm1-secstore.md): Menu 1.6 s, tone list 0.7 s after the key [V]; the H-rm1-drmhelper patch (stall 25) is gone. Protected content
 and the Wallet application are not tested.
 
+## Memory card (2026-12-24; the 6680, N70, N72 and N90 too)
+
+`-M ...,mmc=CARD.img` (`--mmc` of `ngage_phone.py` and `ngage_sess.py`) fits an MMC card in the RS-MMC slot, E:. Make one
+with `eka1/tools/ngage_card.py CARD.img DIR... --mb 64`; a power of two in size, at most 1 GB. The image is written in place.
+`nokia6630_mmc.c`; the card is QEMU's eMMC. What each step needed, in the order the phone met it:
+
+| What the phone does | What it needed |
+|---|---|
+| reads the cover switch, GPIO2 line 6, high = closed (ecust 0x5003983C; the same code in all five ROMs) [V] | the line high while a card is fitted. An empty slot reads open [I: a real one reads closed] |
+| asks the modem for the card's supply: ISI `17 2D {01, 00 off / 01 on}`, every second until answered [V] | `reply 17 2D 2E echo`; the first message on that channel clears the slot's "no card" flag (0x50039924) |
+| CMD1 with OCR bit 7 only (1.65-1.95 V) [V run] | the card's bit 7 (patch 0058, property `dual-voltage`) |
+| medmmc.pdd (0x50073990) wants READ_BL_LEN = WRITE_BL_LEN and an erase group that is a power of two [V] | the board's own CSD (`nokia6630_mmc_csd.h`) |
+| its DMA channel waits on request line 1, which it routed to device 22 through FUNC_MUX_ARM_DMA_A (0xFFFE10EC) [V run] | the request multiplexer (`nokia6630_dmamux.h`), for the card only |
+| the MMC_CMD write starts the DMA | the request rises from a timer, else QEMU blocks the DMA's nested accesses to the controller |
+| writes with the almost-empty level 0, one word a request | patch 0059 |
+
+[V run] on all five: the Memory application shows the card's name and size, and "Backup phone mem." writes to it (single and
+multi-block). On the 6630 also: a text file put there by the host opens in File manager, a 1 GB card, no card = "no memory
+card inserted". Tests: `nokia6630_mmc_test.c`, `nokia6630_board_test.py` MemoryCard.
+
+[doubt] One N72 stopped with a kernel fault in EFile::FileServer (EUSER 0x500E7540: a TDeltaQue::Remove on a link whose
+memory had been freed and reused) at the remount after "Remove mem. card" and OK with the card still fitted. Repeated ejects
+on the N70, N72 and N90, with a minute's wait before OK too, did not show it again; cause open: the firmware's own race, or ours.
+
+Not modelled: taking the card out or changing it while the phone runs.
+
 ## Next
 
 1. Stall 26: the second boot (kept NAND): read Nokia.dsy's parsers for `23 04` (item 0x133) and the MTC state change
