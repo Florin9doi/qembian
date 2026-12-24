@@ -10,6 +10,7 @@
 #include "hw/core/cpu.h"
 #include <assert.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include "../src/qemu-ngage/hw/arm/ngage_isi.h"
 #include "system/rtc.h"
 
@@ -584,9 +585,44 @@ static void test_secstore_kept(void)
     rmdir(dir);
 }
 
+/*
+ * Regression rm1_settings_kills_ctelserver (owner, 2026-12-24): opening Settings on the 6680 and 6630 sends SIM
+ * 09 31 {3B}; the table still had the N-Gage's 23-byte reply, NOKIATSY reads Mid(16,60) of the frame and
+ * CTelServer died. Both BB5 tables, each in a child process: loading appends, and the first match wins.
+ */
+static void test_rm1_settings_kills_ctelserver(void)
+{
+    static const char *const tables[] = { "src/qemu-ngage/isi-replies-rm1.txt", "src/qemu-ngage/isi-replies-rm84.txt" };
+    static const uint8_t req[] = { 0x00, 0x00, 0x00, 0x09, 0x07, 0x00, 0x00, 0x56, 0x06, 0x31, 0x3b, 0x00, 0x00, 0x00,
+                                   0x00, 0x03 };
+
+    for (int i = 0; i < 2; i++) {
+        int st;
+        pid_t pid = fork();
+
+        assert(pid >= 0);
+        if (pid == 0) {
+            ngage_isi_load(tables[i]);
+            ngage_isi_isa_send(req, sizeof(req));
+            while (fetch()) {
+                if (got[3] == 0x09 && got[9] == 0x32) {
+                    assert(got[8] == 0x06 && got[10] == 0x3b && got[11] == 0x01);
+                    /* the ISI length (after byte 5) and the bytes delivered both cover Mid(16,60) */
+                    assert(6 + (got[4] | got[5] << 8) >= 76 && gotlen >= 76);
+                    _exit(0);
+                }
+            }
+            _exit(1);
+        }
+        assert(waitpid(pid, &st, 0) == pid);
+        assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+}
+
 int main(void)
 {
     shim_log = g_string_new(NULL);
+    test_rm1_settings_kills_ctelserver();   /* first: no table loaded yet */
     load("reply 00 01 02 00 82   # comment\n"
          "reply 00 00 01 00 00 00\n"
          "ind 84 54 15 C0 01 03\n"

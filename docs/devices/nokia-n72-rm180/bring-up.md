@@ -71,7 +71,7 @@ N70's sizes but most are relinked at other addresses.
 | # | Stall | Evidence | Fix |
 |---|---|---|---|
 | 1 | (board) the N72 machine | the inventory above | `-M nokian72` (128 MB, OMAP1710 IDs, the N70's display and keys, `rm1_patches_n72`), `ngage_run.py` MODELS `nokian72`, `isi-replies-rm84.txt` (the N70's table, unchanged) |
-| 2 | Settings blank for ~10 s after it is opened | SIM request `09 29 {37 00}` unanswered until a timeout [V log] | `reply 09 29 2A @37 37 FF 00` in isi-replies-rm84.txt: the list shows after 1.3 s instead of 10.6 s [V run]. Parser NOKIATSY 0x50409440 [V]; status FF = no line information [I]. Also in isi-replies-rm1.txt (6630, 6680 send the same request) [doubt: not run there] |
+| 2 | Settings blank for ~10 s after it is opened | SIM request `09 29 {37 00}` unanswered until a timeout [V log] | `reply 09 29 2A @37 37 FF 00` in isi-replies-rm84.txt: the list shows after 1.3 s instead of 10.6 s [V run]. Parser NOKIATSY 0x50409440 [V]; status FF = no line information [I]. Also in isi-replies-rm1.txt (6630, 6680 send the same request) [V run 2026-12-24, with their `09 31` reply fixed: 6630 stall 27] |
 
 Nothing else stopped the boot. The unanswered modem requests are the N70's (`02 06`, `09 1F`, `09 DE`, `17 2F`,
 `19 0A`, `31 30`, `54 0D`, `D7 09`, `DB 01/05`, ...) and so are the three `38 0E` reports (`61 01 01 5A..5C`)

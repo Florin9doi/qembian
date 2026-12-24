@@ -44,7 +44,7 @@ reply 09 33 34 len=52 3E 01                               # N-Gage: phonetsy SIM
 reply 1B 02 03 echo                                       # N-Gage: phonetsy product-profile read: [10] status 00, [11] sub-block count, value at sb+5 [V parser 0x5093dc2c]; the request's sub-block echoed [I]
 reply 1F 01 03 00 00                                      # N-Gage: SoundDevice.mda tone play: 1F 03 with [10] != 14 = finished [V receiver 0x505ae7f8; meaning I]
 reply 1F 04 06 0D 00                                      # N-Gage: SoundDevice.mda tone stop: 1F 06 with [10] = 0D = stopped [V receiver; meaning I]
-reply 09 31 32 len=13 3B 01                               # N-Gage: phonetsy ReadSimAlsLine {3B 00 00}: [11] status, Mid(13,10) for 01 (frame >= 23), data[5] bit 7 clear -> ALS value 3, KErrNone [V parser 0x5093e208]
+reply 09 31 32 len=70 3B 01                               # SIM 09 31 {3B 00 00 00 00}, sent when Settings opens: NOKIATSY (6630 0x501aed04, 6680 0x501b4f74, the N70's 0x5042288C) wants status 01, then Mid(12,4) and Mid(16,60) of the frame: frame >= 76 bytes [V code]; the N-Gage form (23 bytes) killed CTelServer [V run 6680]. Zero contents [I]
 reply 09 13 14 @28 28 01 00 00 00 00 00                   # the 6630's TSY asks the SIM service table with sub-types 28 and 74 [V log]: the 11-form answer did not match them (Menu's grid stayed empty: MenuEng waits, N-Gage note) [I]; [11] 01 OK, no services [I]
 reply 09 13 14 @74 74 01 00 00 00 00 00
 reply 09 13 14 len=7 11 01                                # N-Gage: phonetsy SIM service table {11}: [11] 01 OK (else MenuEng blocks), Mid(12,5) = GSM SST (frame >= 17) [V parser 0x5093ee54]; no services [I]

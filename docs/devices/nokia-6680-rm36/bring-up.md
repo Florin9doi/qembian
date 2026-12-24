@@ -34,6 +34,7 @@ EUser RThread::Panic (ordinal 812) is 0x500CEB60 [V catch: FSCLIENT 25 below].
 |---|---|---|---|
 | 1-3 | boot logo (earlier sessions) | the 6630's core patches at the 6630's addresses | H-rm36-* core patches at RM-36's (commit "6680 - boot logo") |
 | 4 | logo, then `38 0E` panic reports: `EComServer:ecom` USER 22 twenty times, then `EikSrvs:AppArcS` USER 21 | catch on RThread::Panic: first death at 44 s is EFile's loader thread, FSCLIENT 25 (efsrv 0x5010ADB4: TParse::Set of the name failed) on `"<7 garbage chars>Z:\System\Libs\phonetsy.tsy"`, the first line of `Z:\System\Data\Dll Preload list` (EFile InitCompleteThread, TFileText at 0x500F9A68) [V]. The TFileText buffer began 12 bytes before the file: the ROFx's entry for it says 0x324494, the core's 0x3244A0; the variant was built against another core (all core references 4..288 bytes short past 0x17E6D4, from compressed executables of other sizes) [V] | H-rm36-rofx-rebase (`rm1_nand.py` `rebase_rofx`): home city list, home screen, Menu grid |
+| 5 | opening Settings kills CTelServer, Settings stays blank | the N-Gage's short reply to SIM `09 31 {3B ..}`; the 6630's stall 27 | `isi-replies-rm1.txt`: `len=70`; the Settings list shows [V run] |
 
 ## Sound: the phone's own DSP program (2026-12-24)
 
