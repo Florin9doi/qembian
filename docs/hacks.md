@@ -553,6 +553,23 @@ ISI reply table are the 6630's (every H-rm1-* that is not a core patch applies u
 Not modelled / not working (6680): as the 6630 (sound, network and SIM, DRM and the secure environment, Bluetooth,
 the front camera, camera video, USB, the boot-loader chain); the files the variant meant for the other core's executables are those of this core.
 
+## Nokia 5500 (RM-86, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, RAPGSM) on its own board (-M nokia5500, src/qemu-ngage/hw/arm/nokia5500.c)
+
+Evidence: [devices/nokia-5500-rm86/bring-up.md](devices/nokia-5500-rm86/bring-up.md). The flash runs unmodified: no patched
+word, no replaced driver. What the board makes up:
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-5500-bootrom (2026-12-24):** the chip's mask ROM is in no firmware file: a small ROM of ours answers its two services; every image counts as authentic | `nokia5500.c` `nokia5500_bootrom` | the RAPGSM's boot ROM, signature check included |
+| **H-5500-dsp (2026-12-24):** no DSP program runs. A peer at message level (device 0x7C over the MDI rings) does the start handshake, reports itself after 50 ms and passes the self-tests (E6/03, E6/0D, EB/00, EB/02) with the N95's answers | `nokia5500.c` `dsp_replies`, `dsp_ready` | the C55x with the phone's own program (as src/c55x for the 6630) |
+| **H-5500-dsp-audio (2026-12-24):** the audio server's streams (F3/xx) are accepted and played to nowhere: position reports every 20 ms = half a ring at 48 kHz, whatever the rate; four 15 KB buffers at SDRAM offset 0 [I: the place] | `nokia5500.c` `dsp_played`, `dsp_replies` | as above, plus the codec |
+| **H-5500-loops (2026-12-24):** the wires and echoes the modem's self-tests look for (GPIO 15-18 through Retu, MBUS) are modelled as just that | `nokia5500.c` `pin_in`, 0x2003200c | Retu's audio, SIM and MBUS paths |
+| **H-5500-retu (2026-12-24):** Retu's type, status word (SIM card present, started by the power key) and ADC values (battery 3954 mV) are the N95's constants [I]; the SIM timer always runs out (no card) | `nokia5500.c` `retu_read`, `nokia5500_init` | a battery model, a SIM card, the power key |
+| **H-5500-retu-keep (2026-12-24):** what the backup battery keeps (registers 5, 6, the first day) is a file, FLASH.retu; the clock is the host's | `nokia5500.c` `retu_keep_load` | - |
+| **H-5500-radio (2026-12-24):** the FM radio (I2C 0x10, 0x11) acknowledges and reads zero; ISASW waits for ever without it. No camera answers on the other I2C bus | `nokia5500.c` `th_i2c` | the radio and camera chips |
+| **H-5500-panel (2026-12-24):** the panel identifies itself as 00 83 00 00 [I]; only the window and memory-write commands act, no backlight | `nokia5500.c` LCD block | the panel controller |
+| **H-5500-catchall (2026-12-24):** registers with no model keep what is written; five PLL lock bits always read as set | `nokia5500.c` `other`, `th_ready` | the RAPGSM's clock and power blocks |
+
 ## Nokia 9210 Communicator (RAE-3, Series 80 1st, Symbian 6.0, EKA1) on its own board (-M nokia9210, src/qemu-ngage/hw/arm/nokia9210.c)
 
 Evidence: [devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md). An undocumented Nokia ASIC

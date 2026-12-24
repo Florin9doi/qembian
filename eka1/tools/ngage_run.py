@@ -348,6 +348,14 @@ MODELS = {
         vectors=0xffff0000,
         sdram=(0x10000000, 0x02000000),     # 32 MB (bootstrap table) [V]
         ttb=0),
+    'nokia5500': dict(
+        # Nokia 5500 Sport (RM-86, S60 3rd Edition, Symbian 9.1 on a RAPGSM): docs/devices/nokia-5500-rm86/bring-up.md.
+        # nor.img is made by eka1/tools/rm86_nor.py; -bios is ignored. arch: Nokia's own EKA2 kernel, so no EKA1
+        # catches and no EKA1 object lists.
+        machine='nokia5500', opts='nor=%s' % (ROOT / 'eka1/rm86/core/nor.img'), root=ROOT / 'eka1/rm86/core',
+        rom=ROOT / 'eka1/rm86/core/ROM.bin', ppm=None, isi=None,
+        arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        sdram=(0x10000000, 0x04000000)),    # 64 MB
     'nokia770_2005': dict(
         # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
         # docs/devices/nokia-770/bring-up.md. Everything is in nand.img (eka1/tools/n770_flash.py); -bios is ignored.

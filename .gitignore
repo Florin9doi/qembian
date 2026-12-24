@@ -109,6 +109,9 @@ models/**/*.exe
 # Nokia 9210i Communicator (RAE-5)
 /eka1/rae5_rom/
 /eka1/rae5/
+# Nokia 5500 (eka1/tools/rm86_nor.py)
+/eka1/rm86_rom/
+/eka1/rm86/
 
 # local material that must never be committed (firmware archives and extractions, games, perf data, scratch,
 # personal lists): 2026-11-28

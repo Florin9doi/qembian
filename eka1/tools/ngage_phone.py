@@ -122,7 +122,7 @@ for i in range(10):
 TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'Nokia 3660',
           'ngageqd': 'N-Gage QD', 'ngage': 'N-Gage', 'nokia6600': 'Nokia 6600',
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
-          'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
+          'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90',
           'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
@@ -280,6 +280,10 @@ RM42_BUTTONS = [row[:] for row in BB5_BUTTONS] + [
     [('Capture: half', 'f14'), ('Side ▼', 'm'), ('Capture: full', N90_CAPTURE)],
     [('Voice', 'f9')]]
 
+# Nokia 5500 (nokia5500.c th_keys): the BB5 rows; the four other keys of the matrix by their scan codes [I which]
+RM86_KEYS = {**RM84_KEYS, Qt.Key.Key_F12: 'f12'}
+RM86_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key A3', 'f9'), ('Key B6', 'f10'), ('Key B5', 'f11'), ('Key A2', 'f12')]]
+
 # Nokia 9210 (nokia9210_keys.h RAE3_KEYS maps the qcodes to EKeyb's matrix): the QWERTY as typed, F1-F4 the
 # command buttons beside the screen (F1 = the top one, OK), F9 Menu, F10 Help, F5-F8 / F11 / F12 / Insert /
 # Delete the application keys (Desk, Telephone, ... [I order])
@@ -376,6 +380,9 @@ class Phone(QtWidgets.QWidget):
         elif model == 'ngage':
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = NGAGE_KEYS
+        elif model == 'nokia5500':
+            self.views = [('screen', {}, (208, 208), scale)]
+            self.host_keys = RM86_KEYS
         elif model in ('nokia6630', 'nokia6680'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
@@ -422,7 +429,7 @@ class Phone(QtWidgets.QWidget):
                 'p800': P800_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
                 'nokia7650': N7650_BUTTONS, 'ngage': NGAGE_BUTTONS,
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
-                'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
+                'nokia5500': RM86_BUTTONS, 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
