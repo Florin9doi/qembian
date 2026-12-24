@@ -43,7 +43,40 @@ typedef struct {
     void *opaque;
     uint16_t (*rd)(void *opaque, int port, uint32_t byte_addr);         /* port: CSDP's code; 3 = peripherals */
     void (*wr)(void *opaque, int port, uint32_t byte_addr, uint16_t v);
+    /* optional: the host memory of the 4 KB at this byte address, little-endian words; NULL: a device, or a page whose
+     * writes somebody has to see */
+    uint8_t *(*page)(void *opaque, uint32_t byte_addr, int write);
 } C55DmaBus;
+
+/* one side of a transfer, the page it is in looked up once */
+typedef struct { const C55DmaBus *bus; int port, write; uint32_t page; uint8_t *p; } C55DmaSide;
+
+static inline uint8_t *c55_dma_at(C55DmaSide *s, uint32_t a)
+{
+    a &= 0xfffffe;
+    if (s->page != a >> 12) {
+        s->page = a >> 12;
+        s->p = s->port != 3 && s->bus->page ? s->bus->page(s->bus->opaque, a & 0xfff000, s->write) : NULL;
+    }
+    return s->p ? s->p + (a & 0xffe) : NULL;
+}
+
+static inline uint16_t c55_dma_get(C55DmaSide *s, uint32_t a)
+{
+    const uint8_t *p = c55_dma_at(s, a);
+    return p ? (uint16_t)(p[0] | p[1] << 8) : s->bus->rd(s->bus->opaque, s->port, a);
+}
+
+static inline void c55_dma_put(C55DmaSide *s, uint32_t a, uint16_t v)
+{
+    uint8_t *p = c55_dma_at(s, a);
+    if (p) {
+        p[0] = (uint8_t)v;
+        p[1] = v >> 8;
+    } else {
+        s->bus->wr(s->bus->opaque, s->port, a, v);
+    }
+}
 
 /* the CPU vector of each channel's interrupt [V channel 1: _dma_output's set-up enables IER0 bit 9; channels 2-5: the
  * running program's vectors 20, 21, 14, 15 lead to the handlers that read CSR of channels 2, 3, 4, 5; channel 0 is the
@@ -114,14 +147,16 @@ static inline uint32_t c55_dma_next(uint32_t a, int mode, int size, int16_t ei, 
 
 /* an 8-bit element: the byte at an even address is the word's high one [V 770 program: the video scaler loads a line
  * of pixels to odd addresses, two apart, and reads words 00xx] */
-static inline void c55_dma_byte(const C55DmaBus *bus, int from, uint32_t src, int to, uint32_t dst)
+static inline void c55_dma_byte(C55DmaSide *from, uint32_t src, C55DmaSide *to, uint32_t dst)
 {
-    uint16_t v = bus->rd(bus->opaque, from, src & ~1u), old = bus->rd(bus->opaque, to, dst & ~1u);
+    uint16_t v = c55_dma_get(from, src & ~1u), old = c55_dma_get(to, dst & ~1u);
     v = src & 1 ? v & 0xff : v >> 8;
-    bus->wr(bus->opaque, to, dst & ~1u, (uint16_t)(dst & 1 ? (old & 0xff00) | v : (old & 0xff) | v << 8));
+    c55_dma_put(to, dst & ~1u, (uint16_t)(dst & 1 ? (old & 0xff00) | v : (old & 0xff) | v << 8));
 }
 
-/* one synchronisation event; returns the channels (bit n) whose interrupt it raises */
+#define C55_EVT_NONE    0                       /* CCR: no event, the transfer starts with the enable bit */
+
+/* one synchronisation event (C55_EVT_NONE: a frame); returns the channels (bit n) whose interrupt it raises */
 static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
 {
     unsigned irq = 0;
@@ -133,16 +168,16 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
         uint16_t st = 0;
         int size = 1 << (r[DMA_CSDP] & 3);      /* 1, 2 or 4 bytes */
         size = size > 4 ? 4 : size;
-        int from = r[DMA_CSDP] >> 2 & 15, to = r[DMA_CSDP] >> 9 & 15;
+        C55DmaSide from = { bus, r[DMA_CSDP] >> 2 & 15, 0, ~0u, NULL }, to = { bus, r[DMA_CSDP] >> 9 & 15, 1, ~0u, NULL };
         if (!d->w[ch].el && d->w[ch].fr == d->w[ch].cfn - 1u) {
             st |= C55_DMA_LAST;
         }
         do {
             if (size == 1) {
-                c55_dma_byte(bus, from, d->w[ch].src, to, d->w[ch].dst);
+                c55_dma_byte(&from, d->w[ch].src, &to, d->w[ch].dst);
             }
             for (int k = 0; k + 1 < size; k += 2) {
-                bus->wr(bus->opaque, to, d->w[ch].dst + k, bus->rd(bus->opaque, from, d->w[ch].src + k));
+                c55_dma_put(&to, d->w[ch].dst + k, c55_dma_get(&from, d->w[ch].src + k));
             }
             int eof = ++d->w[ch].el >= d->w[ch].cen;
             d->w[ch].src = c55_dma_next(d->w[ch].src, r[DMA_CCR] >> 12 & 3, size, d->w[ch].sei, d->w[ch].sfi, eof);
@@ -152,7 +187,7 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
                 d->w[ch].fr++;
                 st |= C55_DMA_FRAME | (d->w[ch].fr == (d->w[ch].cfn + 1u) / 2 ? C55_DMA_HALF : 0);
             }
-        } while ((r[DMA_CCR] & C55_DMA_FS) && d->w[ch].el);
+        } while (((r[DMA_CCR] & C55_DMA_FS) || event == C55_EVT_NONE) && d->w[ch].el);
         if (d->w[ch].fr >= d->w[ch].cfn) {
             st |= C55_DMA_BLOCK;
             /* auto-initialisation: with REPEAT at once, else when the program has set ENDPROG, before or after this */
@@ -171,8 +206,6 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
     }
     return irq;
 }
-
-#define C55_EVT_NONE    0                       /* CCR: no event, the transfer starts with the enable bit */
 
 /* after a write to a CCR: a channel without an event copies its block at once [V 770 program: ACPY2_start writes CCR
  * last, D0C0h, and _ACPY2_wait polls until the block interrupt has come; the MPEG-4 decoder moves its macroblocks so].

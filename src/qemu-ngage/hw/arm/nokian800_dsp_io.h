@@ -232,6 +232,13 @@ static inline uint32_t n8_dma_next(uint32_t a, int mode, int size, int32_t ei, i
     }
 }
 
+/* the 16-bit samples of the running block that are through: the next one is a left one when this is even */
+static inline uint32_t n8_dma_samples(const N8Dma *d, int ch)
+{
+    int size = 1 << (d->r[ch][N8D_CSDP] & 3);
+    return (d->w[ch].fr * (d->r[ch][N8D_CEN] & 0xffffff) + d->w[ch].el) * (size > 2 ? 2 : 1);
+}
+
 /* one element of a running channel; true at the end of the block */
 static inline int n8_dma_element(N8Dma *d, int ch, const N8DmaBus *bus)
 {

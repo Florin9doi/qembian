@@ -4,11 +4,17 @@ CFLAGS ?= -std=c11 -Wall -Wextra -O2
 CORE = ../../src/c55x/c55x.c ../../src/c55x/c55x_ops.c ../../src/c55x/c55x_fused.c ../../src/c55x/c55x_hwe.c
 HDR = $(wildcard ../../src/c55x/*.h ../../src/qemu-ngage/hw/arm/nokia770_dsp_*.h)
 OUT ?= .
+SEED ?= 1
 
-all: $(OUT)/test_c55x $(OUT)/test_bb5_dsp $(OUT)/c55x_scan
+all: $(OUT)/test_c55x $(OUT)/test_c55x_fast $(OUT)/test_bb5_dsp $(OUT)/c55x_scan
 
 $(OUT)/test_c55x: test_c55x.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -I../../src/c55x -o $@ test_c55x.c $(CORE)
+
+# includes c55x.c itself; C55X_NO_JIT: also the build for hosts without the recompiler
+$(OUT)/test_c55x_fast: test_c55x_fast.c $(CORE) $(HDR)
+	$(CC) $(CFLAGS) -std=gnu11 -I../../src/c55x -o $@ test_c55x_fast.c $(filter-out %/c55x.c,$(CORE))
+	$(CC) $(CFLAGS) -std=gnu11 -DC55X_NO_JIT -I../../src/c55x -c -o /dev/null ../../src/c55x/c55x.c
 
 $(OUT)/test_bb5_dsp: test_bb5_dsp.c $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_bb5_dsp.c
@@ -16,8 +22,9 @@ $(OUT)/test_bb5_dsp: test_bb5_dsp.c $(HDR)
 $(OUT)/c55x_scan: ../../tools/c55x/c55x_scan.c $(CORE) $(HDR)
 	$(CC) $(CFLAGS) -o $@ ../../tools/c55x/c55x_scan.c $(CORE)
 
-check: $(OUT)/test_c55x $(OUT)/test_bb5_dsp
+check: $(OUT)/test_c55x $(OUT)/test_c55x_fast $(OUT)/test_bb5_dsp
 	$(OUT)/test_c55x
+	$(OUT)/test_c55x_fast 20000 $(SEED)
 	$(OUT)/test_bb5_dsp
 
 # dis55 oracle (needs TI's C5500 CGT, never in the repo; skipped without it): every instruction length of the
@@ -49,4 +56,4 @@ examples: $(OUT)/c55x_vec
 	else C55X_CGT="$(C55X_CGT)" python3 ../../tools/c55x/spru374_check.py "$(SPRU374_TXT)" $(OUT)/c55x_vec; fi
 
 clean:
-	rm -f $(OUT)/test_c55x $(OUT)/test_bb5_dsp $(OUT)/c55x_scan
+	rm -f $(OUT)/test_c55x $(OUT)/test_c55x_fast $(OUT)/test_bb5_dsp $(OUT)/c55x_scan

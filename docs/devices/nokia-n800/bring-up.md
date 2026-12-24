@@ -100,7 +100,7 @@ on the console = SysRq, every task's kernel stack.
 
 `--dsp c55x` (`-M nokian800,dsp=c55x,dsp-rom=FILE`) runs the firmware's own DSP program on `src/c55x` instead of the stand-in
 described below. State: all three versions start it once and play the start-up tune without a trap; on OS 2008 the Media
-player's bundled MP3 plays in order and without gaps at about 0.33 of real time, and the decoder's output equals ffmpeg's
+player's bundled MP3 plays in order and without gaps in real time (0.33 until the recompiler, 2026-12-24), and the decoder's output equals ffmpeg's
 (0.08 LSB rms) [V runs]. Not tried: AAC, AMR, G.711/729, iLBC, recording. What the program needs of the chip [V runs, listings]:
 
 | What | How |

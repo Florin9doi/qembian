@@ -176,6 +176,7 @@ static void dsp_mmu_flush(bool one)             /* the entry CAM names, or all b
 
 static void c55_lock(void);      /* the C55x core's thread reads the MMU; no-ops without dsp=c55x */
 static void c55_unlock(void);
+static void c55_remap(void);
 
 static uint64_t dsp_mmu_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -216,6 +217,7 @@ static void dsp_mmu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
     case 0x3c: dsp_mmu_flush(false); break;
     case 0x40: dsp_mmu_flush(true); break;
     }
+    c55_remap();
     c55_unlock();
 }
 
@@ -257,6 +259,7 @@ static void dsp_mmu2_write(void *opaque, hwaddr addr, uint64_t val, unsigned siz
     case 0x60: dsp_mmu_flush(false); break;
     case 0x64: dsp_mmu_flush(true); break;
     }
+    c55_remap();
     c55_unlock();
 }
 
@@ -984,7 +987,9 @@ static void dsp_command(uint16_t w, uint16_t data)
 #include "c55x_boot.h"
 
 #define C55_SLICE_US    100                     /* a slice of DSP time every 100 us of virtual time */
-#define C55_CATCHUP     20                      /* late slices run at once, at most */
+#define C55_REMAP_SLICES 10                     /* see c55_page */
+#define C55_CATCHUP     500                     /* late slices run at once, at most: 50 ms.  With 20 (2 ms) a DSP that is
+                                                 * fast enough still lost time at every hiccup of a busy host */
 /* instructions per slice: the DSP at 192 MHz [V the phone's ARM_CKCTL 050Dh: DSPDIV /1, DPLL1 192 MHz], one instruction
  * or parallel pair a cycle [inferred: memory stalls and the pipeline are not counted].  With 50 MIPS, as it was, the
  * MPEG-4 decoder never met the audio clock and _VPDN_SyncClockTimer dropped every frame: a black video player. */
@@ -1070,11 +1075,18 @@ static void c55_unlock(void)
     }
 }
 
-/* The core's memory: host pointers to the DSP's 4 KB pages, looked up again for every slice (the ARM may change the MMU
- * or remap memory in between).  Only RAM: a device access would need QEMU's lock.  The first write of a slice marks the
- * whole page dirty; translated ARM code is not looked for, the DSP writes only data [inferred]. */
-static struct { uint32_t gen; bool dirty; uint8_t *p; MemoryRegion *mr; hwaddr off, dev; } c55_page[0x1000];
-static uint32_t c55_gen = 1;
+/* The core's memory: host pointers to the DSP's 4 KB pages, looked up again when the ARM writes to the MMU and every
+ * C55_REMAP_SLICES for the rest (page tables, remapped memory); a page that was not there, in the next slice.  At each
+ * slice for all pages it took a tenth of the thread's time.  Only RAM: a device access would need QEMU's lock.  The
+ * first write of a slice marks the whole page dirty; translated ARM code is not looked for, the DSP writes only data [inferred]. */
+static struct { uint32_t gen, dirty, miss; uint8_t *p; MemoryRegion *mr; hwaddr off, dev; } c55_page[0x1000];
+static uint32_t c55_gen = 1, c55_slice_gen = 1;         /* .dirty, .miss: the slice of the last write, of a miss */
+
+static void c55_remap(void)                     /* look all pages up again: ours, and the core's pointers to them */
+{
+    c55_gen++;
+    c55x_pages_changed(&c55);
+}
 
 static bool b5_ssi_page(hwaddr pa)              /* the BB5 phones: the SSI to the modem */
 {
@@ -1084,12 +1096,13 @@ static bool b5_ssi_page(hwaddr pa)              /* the BB5 phones: the SSI to th
 static uint8_t *c55_ram(uint32_t a)
 {
     uint32_t n = a >> 12;
-    if (c55_page[n].gen != c55_gen) {
+    if (c55_page[n].gen != c55_gen || (!c55_page[n].p && c55_page[n].miss != c55_slice_gen)) {
         hwaddr pa = dsp_mmu.omap2 && n == N8_INTC >> 12 ? HWADDR_MAX : dsp_phys(a & ~0xfffu), off, len = 0x1000;
         c55_page[n].gen = c55_gen;
         c55_page[n].p = NULL;
         c55_page[n].dev = pa;
-        c55_page[n].dirty = false;
+        c55_page[n].dirty = 0;
+        c55_page[n].miss = c55_slice_gen;
         if (pa == HWADDR_MAX && c55_bridge && !dsp_probing && !dsp_fault.dma) {
             qemu_log_mask(LOG_GUEST_ERROR, "n770-c55x: no MMU entry for DSP %06x at pc %06x, called from %06x\n", a,
                           c55.r.pc, c55.r.reta & 0xffffff);
@@ -1161,8 +1174,8 @@ static void c55_wr(uint32_t a, uint16_t v)
     uint8_t *p = c55_ram(a);
     if (p) {
         stw_le_p(p, v);
-        if (!c55_page[a >> 12].dirty) {
-            c55_page[a >> 12].dirty = true;
+        if (c55_page[a >> 12].dirty != c55_slice_gen) {
+            c55_page[a >> 12].dirty = c55_slice_gen;
             memory_region_set_dirty(c55_page[a >> 12].mr, c55_page[a >> 12].off, 0x1000);
         }
     } else if (dsp_mmu.omap2) {
@@ -1181,6 +1194,25 @@ static uint8_t c55_pfetch(void *o, uint32_t b)
 static uint16_t c55_dread(void *o, uint32_t w) { return c55_rd((w * 2) & 0xffffff); }
 
 static void c55_dwrite(void *o, uint32_t w, uint16_t v) { c55_wr((w * 2) & 0xffffff, v); }
+
+/* 4 KB for the core's own accesses until the next c55_remap: RAM, or the mask ROM in front of it for reading (the core
+ * asks again when ST3_MPNMC changes).  A page it writes to is dirty from here on */
+static uint8_t *c55_host_page(void *o, uint32_t b, int write)
+{
+    b &= 0xfff000;
+    if (HOST_BIG_ENDIAN) {
+        return NULL;                            /* the core reads the words as they are */
+    }
+    if (!write && b >= N8_ROM && n8_rom && !(c55.r.st3 & ST3_MPNMC)) {
+        return n8_rom + (b - N8_ROM);
+    }
+    uint8_t *p = c55_ram(b);
+    if (p && write && c55_page[b >> 12].dirty != c55_slice_gen) {
+        c55_page[b >> 12].dirty = c55_slice_gen;
+        memory_region_set_dirty(c55_page[b >> 12].mr, c55_page[b >> 12].off, 0x1000);
+    }
+    return p;
+}
 
 static void c55_log_io(uint16_t a, const char *what, uint16_t v)
 {
@@ -1214,6 +1246,7 @@ static struct {
     struct { hwaddr base; uint16_t r[0x800]; } page[16];
     uint64_t slice_insns;                       /* c55.insns at the slice's start */
     int64_t acc;                                /* samples due, in 1/1000000 */
+    unsigned sample;                            /* the next one's place in its DMA block: even = left */
 } n8;
 static bool n8_held = true;                     /* RM_RSTCTRL_DSP bit 0 */
 
@@ -1533,6 +1566,7 @@ static void n8_slice(void)
         while (n > 0) {
             int words = MAX(1 << (n8.dma.r[c][N8D_CSDP] & 3), 2) / 2;
 
+            n8.sample = n8_dma_samples(&n8.dma, c);
             if (n8_dma_element(&n8.dma, c, &n8_dma_bus)) {
                 irq = true;
                 c = (n8.dma.r[c][N8D_CLNK] & 0x8000) ? n8.dma.r[c][N8D_CLNK] & 0x1f : N8_DMA_CH;
@@ -1787,8 +1821,11 @@ static void dsp_fault_ack(void)
     uint8_t waiting = dsp_fault.waiting;
 
     dsp_fault.st = 0;
+    /* down first: a block over several pages misses the next one below, and the ARM's controller takes this line on its
+     * edge (rm42_video_second_page: the N90's 352x288 recording waited for that page for ever) */
+    qemu_set_irq(dsp_fault.irq, 0);
     if (c55_mode) {
-        c55_gen++;
+        c55_remap();
         for (int ch = 0; ch < C55_DMA_CH; ch++) {
             if (waiting & 1u << ch) {
                 c55_dma_copy(C55_DMA_BASE + 0x20 * ch + DMA_CCR);
@@ -1916,6 +1953,7 @@ static void c55_ring_dump(void)
 
 static const C55xBus c55_bus = {
     NULL, c55_pfetch, c55_dread, c55_dwrite, c55_ioread, c55_iowrite, c55_trap, c55_trace,
+    c55_host_page,
 };
 
 static int c55_tlb_valid(void)
@@ -2067,7 +2105,12 @@ static void c55_dma_wr(void *o, int port, uint32_t a, uint16_t v)
     }
 }
 
-static const C55DmaBus c55_dma_bus = { NULL, c55_dma_rd, c55_dma_wr };
+static uint8_t *c55_dma_page(void *o, uint32_t a, int write)
+{
+    return dsp_fault.dma || (write && c55x_page_has_code(a)) ? NULL : c55_host_page(o, a, write);
+}
+
+static const C55DmaBus c55_dma_bus = { NULL, c55_dma_rd, c55_dma_wr, c55_dma_page };
 
 /* McBSP1's frames per second: the codec's clock when the frame sync is an input (PCR bit 11, FSXM, clear) [V 9500:
  * _Configure_McBSP_I2S writes PCR = 3 and leaves the generator's registers at values that give no rate] */
@@ -2130,7 +2173,9 @@ static void n8_play(int16_t v)                  /* the codec's samples, left and
 {
     static int16_t left;
 
-    if (!(c55s.tx_frames & 1)) {                /* counts samples here */
+    /* the side is the place in the block, not a count of all samples: a transfer stopped after a left one swapped the
+     * channels of everything that followed */
+    if (!(n8.sample++ & 1)) {
         left = v;
     } else if (c55s.ring_n < C55_RING) {
         unsigned p = (c55s.ring_rd + c55s.ring_n++) % C55_RING;
@@ -2143,7 +2188,7 @@ static void n8_play(int16_t v)                  /* the codec's samples, left and
     } else {
         c55s.ring_drops++;
     }
-    c55s.tx_frames++;
+    c55s.tx_frames++;                           /* counts samples here */
     c55s.tx_nonzero += v != 0;
 }
 
@@ -2250,6 +2295,19 @@ static int c55_part(int n)
     return r;
 }
 
+/* Without the lock: until those that wait for it have it.  That takes a few microseconds; g_usleep(1) here took 50 and more,
+ * a fifth of the thread's time while the 770 plays a video. */
+static void c55_let_others(void)
+{
+    for (int i = 0; qatomic_read(&c55t.waiters); i++) {
+        if (i < 2000) {
+            cpu_relax();
+        } else {
+            g_usleep(1);                        /* the waiting thread is not running */
+        }
+    }
+}
+
 /* one slice of the DSP, on its thread, with the lock: C55_SLICE_US of its own time, the timer first.  Whoever wants the
  * lock gets it in the middle of the slice. */
 static void c55_slice(void)
@@ -2257,7 +2315,12 @@ static void c55_slice(void)
     uint32_t boots = c55s.boots;
     uint64_t end = c55s.insns + C55_SLICE_INSNS;
 
-    c55_gen++;
+    c55_slice_gen++;
+    if (c55s.slices % C55_REMAP_SLICES) {
+        c55x_writes_changed(&c55);
+    } else {
+        c55_remap();
+    }
     if (dsp_mmu.omap2) {
         n8_slice();
     } else if ((c55s.io[0x2800] & 1) && c55s.dsp_us >= c55s.next_timer_us) {
@@ -2277,14 +2340,11 @@ static void c55_slice(void)
     c55s.polled = false;
     while (c55_part(end - c55s.insns) == C55X_OK && !c55s.polled && c55s.insns < end && qatomic_read(&c55t.waiters)) {
         qemu_mutex_unlock(&c55t.lock);
-        while (qatomic_read(&c55t.waiters)) {
-            g_usleep(1);
-        }
+        c55_let_others();
         qemu_mutex_lock(&c55t.lock);
         if (!c55s.running || c55s.halted || c55s.boots != boots) {
             return;                             /* held in reset or started again meanwhile */
         }
-        c55_gen++;                              /* the MMU may have changed */
     }
     c55s.dsp_us += C55_SLICE_US;
     c55s.slices++;
@@ -2354,9 +2414,7 @@ static void *c55_thread(void *o)
             if (!due) {
                 g_usleep(on ? C55_SLICE_US / 2 : 1000);
             }
-            while (qatomic_read(&c55t.waiters)) {
-                g_usleep(1);
-            }
+            c55_let_others();
             qemu_mutex_lock(&c55t.lock);
         }
     }
@@ -2381,7 +2439,7 @@ static void c55_tick(void *opaque)
     bool released = rstct1 & 4;
 
     c55_lock();
-    c55_gen++;
+    c55_remap();
 
     /* bit 2 of RSTCT1 stays set from the boot loader on, so the release that matters is not seen as an edge.  The
      * loader writes .hwi_vec (the vector) as one section among others, so a changed vector does not mean the program
@@ -2418,7 +2476,7 @@ static uint64_t c55_mbox_rd(hwaddr addr)
         /* the driver polls this for about 1 ms before it gives up on the next command [V kernel __mbcmd_send: 1000
          * tries], less than a late slice: let the DSP take the last command now, outside its own time */
         if (c55s.a2d_full && c55s.running && !c55s.halted) {
-            c55_gen++;
+            c55_remap();
             c55_part(2000);
         }
         return c55s.a2d_full;
@@ -2443,7 +2501,7 @@ static void c55_mbox_write(hwaddr addr, uint64_t val)
     } else if (addr == 4) {
         c55s.a2d_cmd = val;
         if (c55s.pending_vec && !c55s.running) {
-            c55_gen++;
+            c55_remap();
             c55s.boot_vec = c55_vector();
             c55s.pending_vec = 0;
             c55_boot(0);
@@ -2451,7 +2509,7 @@ static void c55_mbox_write(hwaddr addr, uint64_t val)
         /* DSPCFG to a DSP that already answered or stopped: the loader reset it and loaded the same program again,
          * which the poll of the reset bit can miss */
         if (!c55_bridge && c55s.running && (val >> 8 & 0x7f) == MB_DSPCFG && (c55s.msgs_to_arm || c55s.halted)) {
-            c55_gen++;
+            c55_remap();
             c55s.boot_vec = c55_vector();
             c55_boot(0);
         }
@@ -2514,7 +2572,7 @@ void n770_dsp_rstctrl(uint32_t val)
         n8.fifo[0].n = n8.fifo[1].n = 0;
         c55_arm_irq();
     } else if (n8_held) {
-        c55_gen++;
+        c55_remap();
         c55_boot(0);
     }
     n8_held = held;
@@ -2547,7 +2605,7 @@ void n770_dsp_control(uint16_t rstct1, uint16_t boot_config)
         return;
     }
     c55_lock();
-    c55_gen++;
+    c55_remap();
     run = run && c55_pfetch(NULL, BRIDGE_BOOT_ADR) == BRIDGE_BRANCH && !b5_parked();
     if (run != c55s.running) {
         qemu_log_mask(LOG_UNIMP, "n770-c55x: bridge: RSTCT1 %x, boot mode %x: %s after %" PRIu64 " instructions\n",
@@ -2655,7 +2713,7 @@ static uint32_t n8_arm_take(void)
 static void n8_arm_send(uint32_t v)
 {
     c55_lock();
-    c55_gen++;
+    c55_remap();
     c55x_code_changed();                        /* a module was loaded: the ARM tells the DSP with a message */
     n8_push(0, v);
     c55s.irqs_to_dsp++;
@@ -2669,7 +2727,7 @@ static uint32_t n8_arm_full(void)
 {
     c55_lock();
     if (n8.fifo[0].n == N8_FIFO && c55s.running && !c55s.halted) {      /* as c55_mbox_rd's 0x18 */
-        c55_gen++;
+        c55_remap();
         c55_part(2000);
     }
     uint32_t full = n8.fifo[0].n == N8_FIFO;

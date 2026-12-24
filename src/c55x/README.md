@@ -1,17 +1,18 @@
-# c55x: a TMS320C55x DSP interpreter
+# c55x: a TMS320C55x DSP core
 
-A functional (not cycle-exact) interpreter for the C55x DSP core of the OMAP1510/1610/1710/2420. It's written
+A functional (not cycle-exact) interpreter and x86-64 recompiler for the C55x DSP core of the OMAP1510/1610/1710/2420. It's written
 in plain C with no QEMU dependency, so a board can run the phone's own DSP program instead of a stand-in that
 answers on the DSP's behalf. **Status:** with `-M nokia770,...,dsp=c55x` the Nokia 770's own DSP program boots, enables
 its four gateway tasks, plays the start-up tune correctly and decodes video: the Video player shows OS 2005's
-`IceAge2_trailer` (MPEG-4 and MP3). It is not in real time: the video runs at about
-0.17 of its speed on an i9-9820X, so its sound stutters. The gateway stand-in stays the default.
+`IceAge2_trailer` (MPEG-4 and MP3) in real time on an i9-9820X (0.8 on a loaded host), see "Speed". The gateway stand-in stays the default.
 
 | File | What |
 |---|---|
 | `c55x.h` | API: `C55xBus` callbacks, registers, `c55x_step/run/reset/set_irq`, `c55x_decode/disas` |
 | `c55x_ops.c/.h` | Opcode table: all 393 rows of SPRU374G Table 6-1, transcribed |
-| `c55x.c` | Decoder (table compiled into mask/value per first byte) and interpreter |
+| `c55x.c` | Decoder (table compiled into mask/value per first byte), the interpreter and the general way ("Speed") |
+| `c55x_deps.h` | What each instruction reads and writes: which parallel pairs need no copy of the registers |
+| `c55x_x86.h` | The recompiler: DSP code to x86-64 |
 | `../../tests/c55x/` | Host tests (`make -C tests/c55x check`) |
 | `c55x_fused.c`, `c55x_fused.h` | The fused parallel pairs 88h-8Fh, rebuilt into their two instructions |
 | `c55x_hwe.c/.h` | The video extensions behind COPR: 8x8 IDCT, half-pel interpolation |
@@ -28,7 +29,7 @@ its four gateway tasks, plays the start-up tune correctly and decodes video: the
 **BB5 phones** (Nokia 6630, 6680, N70, N72, N90; `--dsp c55x`): their DSP/BIOS Bridge loads the program and its nodes itself. Ring
 tones equal ffmpeg's decode (correlation 0.9999; the N72's HE-AAC tone only below 8.5 kHz, the core decodes no SBR; the N90's mono tone
 differs by a constant quarter of a sample, its resampler's). The 6630 records video, with sound that is **bit-exact** AMR 12.2 against
-opencore-amrnb. Not in real time while the video encoder runs, see "Next steps" 1.
+opencore-amrnb. In real time also while the video encoder runs (21.3 s of sound for a 21.0 s clip).
 
 **Nokia 9500 and 7710** (OMAP1510, `--dsp c55x`): the same Bridge, but sound goes through DSP DMA and McBSP1 to the AIC23 codec, as
 on the 770, clocked by the codec (docs/devices/nokia-9500-ra2/bring-up.md "Sound and video").
@@ -81,11 +82,35 @@ Markers in the code: `[V spru374/spru371 ...]` read in TI's text; `[X debauer]` 
 - **Unknown or unimplemented opcode**: `bus->trap(pc, bytes, why)` is called and the step returns
   `C55X_TRAP`. Nothing is ever silently skipped.
 
+## Speed
+
+One DSP program can run in three ways, with the same result to the bit:
+
+1. **The general way** (`C55x.reference`): the original interpreter; every parallel pair works on copies of the whole register
+   set. It is the reference for the tests, and still runs the rare pairs the others leave to it.
+2. **The fast interpreter:** a pair whose halves don't touch each other's registers (`c55x_deps.h`) runs in place, and RAM is
+   read and written through host pointers to its 4 KB pages (`C55xBus.page`). Used on hosts other than x86-64 and in the
+   browser, or with the environment variable `C55X_JIT=0`; `-DC55X_NO_JIT` leaves the recompiler out of the build.
+3. **The recompiler:** blocks of DSP code become x86-64 code. Frequent instructions are native, the rest call the
+   interpreter's function for them. Blocks jump to each other directly; a block compares its code with memory when code
+   may have changed, and several versions are kept per address, because the programs load overlays. A block ends early
+   (`C55x.brk`) after I/O and after writes to CPU registers in memory or to code.
+
+| Run (i9-9820X) | Original | Now |
+|---|---|---|
+| Core alone, snapshots of the 6630's and 770's video code | 10-14 million instructions/s | 83-87 |
+| N800 OS 2008, MP3 | 0.33 of real time | 1.00, DSP thread about 60 % busy |
+| 6630 recording video with sound | 3.8 s of sound for 10.8 s | complete, thread 53 % busy |
+| 770 OS 2005, the video trailer | 0.17 of real time | 1.00 on an idle host (45 s of film in 45 s), 0.8 to 0.9 with other emulators running |
+
+The trailer is the one case without headroom: on a slower or busy host its sound will stutter.
+
 ## Checks
 
 | Check | Result |
 |---|---|
-| `make -C tests/c55x check` | 308,829 checks, 0 failed (most of them the IDCT against a reference) |
+| `make -C tests/c55x check` | 407,600 checks, 0 failed (most of them the IDCT against a reference) |
+| `test_c55x_fast N SEED` (part of `check`) | random programs on the recompiler and the general way side by side: registers and memory equal in all but 2 of 1,680,000; those run into junk, a software interrupt that its partner XCCPART takes back |
 | A decoded picture of the trailer against ffmpeg | frame 22, luma: differs by 3 at most, 0.15 on average (decoders may round the IDCT differently) |
 | `make -C tests/c55x examples SPRU374_TXT=FILE` (the manual's text, not in the repo) | 105 worked examples, 96 agree; the other 9 are listed as errors of the manual; 24 not assembled |
 | `make -C tests/c55x oracle` (TI's dis55/masm55, not in the repo) | 35,397 instruction lengths and 280 fused pairs of the 770's image, 0 differ |
@@ -131,7 +156,7 @@ of the gateway stand-in. Without the property, nothing changes. The glue is in `
   - 1404h bit 2: the I-cache is on, follows ST3 CAEN.
 - **Running.** The core has a thread and a lock of its own. A slice is 100 us of the DSP's own time: 19,200 instructions,
   192 MHz as the phone sets it (ARM_CKCTL 050Dh). With 50 MIPS the decoder never met the audio clock and
-  `_VPDN_SyncClockTimer` dropped every frame. Late slices are made up for, 20 at most; after that DSP time runs slower
+  `_VPDN_SyncClockTimer` dropped every frame. Late slices are made up for, 500 (50 ms) at most; after that DSP time runs slower
   than real time. The ARM side takes the lock for the mailbox and the MMU and gets it in the middle of a slice. The
   thread never asks for QEMU's lock: the ARM's interrupt and the start of the sound go through a bottom half.
 - **Loaded code.** The core trusts its decoded units until a message from the ARM, a write of the DSP or its DMA into
@@ -167,6 +192,9 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 | Noise instead of sound | the 98h suffix of a dual MAC selects LO/HI(Cmem); ARMS applied to dual pointers of fused pairs |
 | Music in wrong pieces | the third byte of a fused pair (9Ah) taken for the port-write qualifier: a load read an I/O port |
 | 44.1 kHz sound at -21 dB distortion (9500, 7710) | the DMA model read the frame count live: the next block's, 839 or 840, changed the running one |
+| N800: left and right exchanged in some runs | the board took the side from a count of all samples; now from the place in the DMA block |
+| ST1 read with M40 set | a dual MAC with "40" set the bit before it read its operands, one of which can be ST1 |
+| Recompiler against the general way, one random program in 100,000 | with SATD and without SXMD a shift by 0 saturates too; a branch sees what its address-phase partner loads; a CDP moved by the partner (`run_regressions`) |
 | 200 Hz modulation of everything | the DMA model kept ENDPROG set and played the half-buffer that the DSP was refilling |
 | N800: stack overwritten by `_EAP_submix` | `MOV *AR3+ .. \|\| MOV XAR3,..` stored the old pointer, see "Post-modified pointers" |
 | N800 OS 2008: MP3 runs but is silent | not the core: the tables are in the OMAP2420 DSP's mask ROM (`tools/c55x/dsp_rom.py`) |
@@ -212,14 +240,13 @@ dis55 on random words and on listings, so it does not depend on which phones' pr
 
 ## Next steps
 
-1. **Speed.** Video needs about 80 million instructions per DSP second [inferred: instructions / DSP time of a run];
-   the core does about 20 million per host second (i9-9820X). The profile is flat, so tuning gives little: it needs
-   threaded code or a translator. A 6630 recording video needs about 33 million per second [inferred: 3,300 a slice of 100 us]: a 10.8 s
-   clip got 3.8 s of sound, with no sample lost. Parallel pairs still copy and merge the whole register set.
+1. **Speed.** The 770's trailer needs about 80 million instructions per DSP second [inferred: instructions / DSP time of a run],
+   just what the recompiler gives. Next: keep DSP registers in host registers across a block, and more instructions native
+   (`c55x_run -B` times a snapshot). An ARM64 recompiler does not exist.
 2. Recording: McBSP1 receive gives silence (770); the BB5 phones have `N770_C55X_MIC`, no host microphone yet.
 3. I/O still only stored and logged: 0E00h-0E02h (DMA, global), 1400h/1403h, 2803h, 2C00h, 3000h, 3400h-3404h
    (watchdog), 4000h-4004h.
-4. The N800 and N810 (OMAP2420) run their programs too, MP3 at about 0.33 of real time. `lmsf` (87251461h, 87251261h; in the
+4. The N800 and N810 (OMAP2420) run their programs too, MP3 in real time. `lmsf` (87251461h, 87251261h; in the
    echo canceller, needs the microphone) is undocumented and traps.
 
 ## Open doubts
@@ -236,6 +263,8 @@ dis55 on random words and on listings, so it does not depend on which phones' pr
 - `[doubt]` The layout of the 8 "loop context bits" saved on calls and interrupts. A private encoding is
   used, so it works only for code that doesn't read them.
 - `[verified]` 9Eh/9Fh XCC/XCCPART condition the preceding instruction (pair); 96h/97h the next one.
+- `[doubt]` A pair whose address-phase half loads CDP, DP or SP: its partner's address uses the new value; for ARn it uses the old
+  one, as the programs need. No program seen does the former.
 - `[doubt]` XCC with a label: modelled as plain XCC. XCCPART false still runs the address phase [verified: the sound code].
 - `[doubt]` RPTCC is the one table row not modelled (it traps); the 770 image does not use it. PSHBOTH/POPBOTH are modelled with the low
   16 bits on SP and the high bits on SSP [inferred].

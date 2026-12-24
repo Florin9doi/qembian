@@ -20,7 +20,7 @@ static void dw(void *o, uint32_t w, uint16_t v) { (void)o; data[w] = v; }
 static uint16_t ior(void *o, uint16_t a) { (void)o; return io[a]; }
 static void iow(void *o, uint16_t a, uint16_t v) { (void)o; io[a] = v; }
 static void tr(void *o, uint32_t pc, const uint8_t *b, int n, const char *w) { (void)o; (void)pc; (void)b; (void)n; (void)w; trapped = 1; }
-static const C55xBus bus = { NULL, pf, dr, dw, ior, iow, tr, NULL };
+static const C55xBus bus = { NULL, pf, dr, dw, ior, iow, tr, NULL, NULL };
 static C55x c;
 
 static uint16_t *bitreg(const char *n, uint16_t *bit)

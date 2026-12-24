@@ -32,6 +32,11 @@ typedef struct C55xBus {
     void     (*trap)(void *opaque, uint32_t pc, const uint8_t *bytes, int len, const char *why);
     /* one line per executed instruction when C55x.trace is set (may be NULL: then stderr) */
     void     (*trace)(void *opaque, const char *line);
+    /* optional: the host memory of the 4 KB of data space at this byte address, little-endian words, or NULL (a device, no
+     * memory): then dread/dwrite are called.  The core keeps the pointer until c55x_pages_changed (one for writing also
+     * until c55x_writes_changed); write: the page is about to be written.  Code is read here too, so pfetch has to agree:
+     * the program byte at an even address is the high byte of its word */
+    uint8_t *(*page)(void *opaque, uint32_t byte_addr, int write);
 } C55xBus;
 
 /* Everything the instructions change. Kept as plain fields: a parallel pair is executed as two instructions on
@@ -97,6 +102,14 @@ typedef struct C55xRegs {
 #define ST3_SATA    (1u << 5)
 #define ST3_SMUL    (1u << 1)
 
+/* the pointers an address is made from, as a parallel pair found them */
+typedef struct C55xPtrs {
+    uint16_t t[4], ar[8];
+    uint8_t arh[8];
+} C55xPtrs;
+
+enum { C55X_PAGES = 0x1000, C55X_PAGE_WORDS = 0x800 };
+
 enum { C55X_OK = 0, C55X_IDLE = 1, C55X_TRAP = -1 };
 
 typedef struct C55x {
@@ -105,6 +118,7 @@ typedef struct C55x {
     int stack_mode;                 /* 0 dual fast-return, 1 dual slow, 2 32-bit slow (reset vector bits 29:28) */
     int idle;
     int trace;
+    int reference;                  /* run every unit the general, slow way: what the fast paths are compared with */
     uint32_t stop_pc[4];            /* debugging: trap when PC reaches one of these (0 = unused) */
     uint32_t stop_skip[4];          /* ... after this many earlier visits */
     uint32_t watch_lo, watch_hi;     /* debugging: a "WATCH" line for each data write in [lo, hi] (hi 0 = off) */
@@ -112,6 +126,9 @@ typedef struct C55x {
     uint32_t probe_pc[8];           /* debugging: a "PROBE" trace line with registers when PC reaches one of these */
     uint64_t insns;
     uint64_t effects;               /* memory, MMR-storage and I/O writes and I/O reads so far (c55x_run's loop check) */
+    uint64_t pair_mmr;              /* pairs that read a CPU register in memory that their partner writes: see UNIT_ONE */
+    uint8_t mmr_a[4], nmmr;         /* ... the registers read in this pair, */
+    uint16_t mmr_v[4];              /* and what was read */
     uint64_t spins;                 /* slices that c55x_run cut short in such a loop */
     int mem_private;                /* set by a caller that never changes memory itself between two steps, or that says
                                      * so with the two calls below; else every run checks the decoded code again */
@@ -121,17 +138,29 @@ typedef struct C55x {
     /* per-instruction transient state (not merged) */
     uint32_t npc;
     int branched;
-    uint8_t q_mmap, q_port_rd, q_port_wr, q_lr, q_cr;
+    uint8_t q_mmap, q_port_rd, q_port_wr, q_lr, q_cr, q_any;
     int in_pair;
     int npend;
     struct { uint32_t addr; uint16_t val; uint8_t io; } pend[8];
     int trapped;
     int mul_ovf;                    /* a product reported an overflow (SMUL case) */
     int xpart;                      /* XCCPART false: the next unit runs only its address phase */
-    const C55xRegs *ea_base;        /* in a pair with an address-phase instruction: the pointers before it */
+    const C55xPtrs *ea_base;        /* in a pair with an address-phase instruction: the pointers before it */
     int ea_xy;                      /* the running half of a fused pair has a dual-operand pointer (no ARMS) */
     unsigned ea_mod;                /* pointers changed by address computations: bits 0-7 ARn, 8 CDP */
+    C55xRegs old;                   /* the recompiler's: registers as they were before a pair, only the ones it needs */
     C55xHwe hwe;                    /* the video extensions' own registers */
+    /* host pointers to data pages, NULL = not looked up or not memory; page 0 has the MMRs in front and is kept apart */
+    uint8_t *rd_page[C55X_PAGES], *wr_page[C55X_PAGES], *rd_page0;
+    uint16_t pages_used[C55X_PAGES], wr_used[C55X_PAGES];           /* the ones that are set */
+    int npages, nwr;
+    uint32_t code_lines_seen;
+    uint16_t pages_mpnmc;           /* ST3_MPNMC when they were looked up: it moves the ROM in and out */
+    uint8_t brk;                    /* the recompiled block ends after this unit: see c55x_x86.h */
+    uint8_t looped;                 /* the last unit went back to the start of a block repeat */
+    uint64_t run_end;               /* insns when c55x_run returns */
+    void *link;                     /* the recompiled block's jump to the next one that has no target yet */
+    int no_jit;                     /* interpret everything */
     uint16_t mmr_mem[0x60];         /* MMR words that are no register (37h: DSP/BIOS keeps the vector number) */
 } C55x;
 
@@ -154,6 +183,9 @@ void c55x_reset_vec(C55x *s, uint32_t va);      /* the same with the reset vecto
 int  c55x_step(C55x *s);                        /* one instruction or one parallel pair */
 int  c55x_run(C55x *s, int max_insns);          /* stops early on IDLE or a trap */
 void c55x_code_changed(void);                   /* mem_private: anything may have changed (the ARM loaded code) */
+void c55x_pages_changed(C55x *s);               /* the pointers of bus->page are no longer good */
+int c55x_page_has_code(uint32_t byte_addr);     /* decoded code in these 4 KB: tell c55x_mem_written of each write */
+void c55x_writes_changed(C55x *s);      /* asks again for the pages it writes to, e.g. to mark them dirty once more */
 void c55x_mem_written(uint32_t word);           /* mem_private: a device, such as the DSP's DMA, wrote this data word */
 void c55x_set_irq(C55x *s, int vector, int level);  /* raise IFR bit of vector 2..23 */
 

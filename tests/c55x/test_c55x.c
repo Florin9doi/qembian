@@ -7,6 +7,7 @@
 #include "../../src/c55x/c55x_boot.h"
 #include "../../src/c55x/c55x_fused.h"
 #include "../../src/qemu-ngage/hw/arm/nokia770_dsp_timer.h"
+#include "../../src/qemu-ngage/hw/arm/nokian800_dsp_io.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +30,7 @@ static void tr(void *o, uint32_t pc, const uint8_t *b, int len, const char *why)
     traps++;
     snprintf(trap_why, sizeof(trap_why), "%06x %s", pc, why);
 }
-static const C55xBus bus = { NULL, pf, dr, dw, ir, iw, tr, NULL };
+static const C55xBus bus = { NULL, pf, dr, dw, ir, iw, tr, NULL, NULL };
 
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 #define CHECKEQ(a, b) do { checks++; unsigned long long _a = (a), _b = (b); if (_a != _b) { fails++; \
@@ -1148,7 +1149,7 @@ static void dma_wr(void *o, int port, uint32_t a, uint16_t v)
         dma_mem[a / 2 & 255] = v;
     }
 }
-static const C55DmaBus dma_bus = { NULL, dma_rd, dma_wr };
+static const C55DmaBus dma_bus = { NULL, dma_rd, dma_wr, NULL };
 
 #define DMA1 (C55_DMA_BASE + 0x20)
 #define DMA_XMIT(d) c55_dma_event(d, C55_EVT_XMIT1, &dma_bus)
@@ -1240,6 +1241,114 @@ static void test_dma_next_block_length(void)
     CHECKEQ(dma_port[2], 0x120);
     CHECKEQ(DMA_XMIT(&d), 2);
     CHECKEQ(dma_port[3], 0x122);
+}
+
+/* The board hands the DMA host pointers for RAM (C55DmaBus.page): every element size and index mode has to leave the same
+ * memory, interrupts and end state as the word-by-word callbacks, over a page border too. */
+static uint8_t dma_ram[2][0x4000];
+static int dma_pages;
+static uint16_t dma_ram_rd(void *o, int port, uint32_t a)
+{
+    uint8_t *m = o;
+    (void)port;
+    return (uint16_t)(m[a & 0x3ffe] | m[(a & 0x3ffe) + 1] << 8);
+}
+static void dma_ram_wr(void *o, int port, uint32_t a, uint16_t v)
+{
+    uint8_t *m = o;
+    (void)port;
+    m[a & 0x3ffe] = (uint8_t)v;
+    m[(a & 0x3ffe) + 1] = v >> 8;
+}
+static uint8_t *dma_ram_page(void *o, uint32_t a, int write)
+{
+    dma_pages++;
+    /* one page is somebody's: only the callback may write to it */
+    return write && (a & 0x3000) == 0x3000 ? NULL : (uint8_t *)o + (a & 0x3000);
+}
+
+static void test_dma_pages_as_callbacks(void)
+{
+    static const uint16_t sets[][8] = {         /* CSDP, modes (CCR bits 12-15), CEN, CFN, SEI, SFI, DEI, DFI */
+        { 1, 0x5, 40, 5, 1, 1, 1, 1 }, { 2, 0x5, 33, 4, 1, 1, 1, 1 }, { 0, 0x5, 31, 7, 1, 1, 1, 1 },
+        { 1, 0xf, 16, 8, 3, 101, 1, (uint16_t)-61 }, { 0, 0xf, 8, 9, 2, 57, 2, 41 }, { 1, 0xa, 60, 3, 5, 0, 3, 0 },
+        { 2, 0xf, 7, 6, 5, (uint16_t)-29, 9, 77 }, { 1, 0x4, 50, 2, 1, 1, 1, 1 },
+    };
+    for (unsigned k = 0; k < sizeof(sets) / sizeof(sets[0]); k++) {
+        C55Dma d[2];
+        unsigned irq[2];
+        for (int i = 0; i < 0x4000; i++) {
+            dma_ram[0][i] = dma_ram[1][i] = (uint8_t)(i * 7 + (i >> 5));
+        }
+        memset(d, 0, sizeof(d));
+        dma_pages = 0;
+        for (int p = 0; p < 2; p++) {
+            C55DmaBus b = { dma_ram[p], dma_ram_rd, dma_ram_wr, p ? dma_ram_page : NULL };
+            const uint16_t *t = sets[k];
+            c55_dma_write(&d[p], DMA1 + DMA_CSDP, t[0]);
+            c55_dma_write(&d[p], DMA1 + DMA_CICR, C55_DMA_BLOCK | C55_DMA_HALF);
+            c55_dma_write(&d[p], DMA1 + DMA_CSSA_L, 0x0fc0);
+            c55_dma_write(&d[p], DMA1 + DMA_CDSA_L, 0x2fa0);
+            c55_dma_write(&d[p], DMA1 + DMA_CEN, t[2]);
+            c55_dma_write(&d[p], DMA1 + DMA_CFN, t[3]);
+            c55_dma_write(&d[p], DMA1 + DMA_CSEI, t[4]);
+            c55_dma_write(&d[p], DMA1 + DMA_CSFI, t[5]);
+            c55_dma_write(&d[p], DMA1 + DMA_CDEI, t[6]);
+            c55_dma_write(&d[p], DMA1 + DMA_CDFI, t[7]);
+            c55_dma_write(&d[p], DMA1 + DMA_CCR, (uint16_t)(t[1] << 12 | C55_DMA_EN));
+            irq[p] = c55_dma_start(&d[p], DMA1 + DMA_CCR, &b);
+        }
+        CHECKEQ(irq[0], 2);
+        CHECKEQ(irq[1], irq[0]);
+        CHECK(dma_pages > 0);
+        CHECK(!memcmp(dma_ram[0], dma_ram[1], sizeof(dma_ram[0])));
+        CHECK(!memcmp(&d[0], &d[1], sizeof(d[0])));
+    }
+}
+
+/* Regression n8_channels_swapped (N800, OS 2008, 2026-12-24): in some runs left and right were exchanged.  The side came
+ * from a count of all samples ever played, which a transfer stopped after an odd number leaves out of step. */
+static uint16_t n8_none(void *o, uint32_t a) { (void)o; (void)a; return 0; }
+static void n8_drop(void *o, uint32_t a, uint16_t v) { (void)o; (void)a; (void)v; }
+
+static void test_n8_channels_swapped(void)
+{
+    static const N8DmaBus b = { NULL, n8_none, n8_drop };
+    N8Dma d;
+    memset(&d, 0, sizeof(d));
+    d.r[1][N8D_CSDP] = 1;                       /* the sound channel [V run]: 16-bit elements, CEN 1, CFN 1E0h */
+    d.r[1][N8D_CEN] = 1;
+    d.r[1][N8D_CFN] = 0x1e0;
+    n8_dma_load(&d, 1);
+    for (uint32_t i = 0; i < 3; i++) {
+        CHECKEQ(n8_dma_samples(&d, 1), i);
+        n8_dma_element(&d, 1, &b);
+    }
+    n8_dma_load(&d, 1);                         /* stopped after three samples, started again: left */
+    CHECKEQ(n8_dma_samples(&d, 1), 0);
+    d.r[1][N8D_CSDP] = 2;                       /* a whole frame an element */
+    n8_dma_element(&d, 1, &b);
+    CHECKEQ(n8_dma_samples(&d, 1), 2);
+}
+
+/* Regression dualmac_40_reads_st1 (2026-12-24): the "40" of a dual MAC sets M40 for the operation only; an operand that is
+ * ST1 itself (a pointer into the CPU's registers) was read with that bit set. */
+static void test_dualmac_40_reads_st1(void)
+{
+    /* MPY *AR7-,*CDP,AC1 :: MPY *AR6-,*CDP,AC0 with "40" */
+    C55x *s = ONE(0x82, 0xEB, 0x20, 0x12);
+    s->r.st1 &= ~(ST1_M40 | ST1_FRCT);
+    uint16_t st1 = s->r.st1;
+    s->r.ar[7] = 3;                             /* ST1_55 [V spru371 memory map] */
+    s->r.ar[6] = 0x6000;
+    s->r.cdp = 0x5000;
+    data[0x6000] = 5;
+    data[0x5000] = 2;
+    c55x_step(s);
+    CHECKEQ(traps, 0);
+    CHECKEQ(s->r.ac[1], (uint64_t)((int64_t)(int16_t)st1 * 2) & 0xFFFFFFFFFFull);
+    CHECKEQ(s->r.ac[0], 10);
+    CHECKEQ(s->r.st1 & ST1_M40, 0);
 }
 
 static void test_dma_one_shot_and_repeat(void)
@@ -2187,6 +2296,9 @@ int main(void)
     test_dma_waits_for_endprog();
     test_dma_next_block_length();
     test_dma_one_shot_and_repeat();
+    test_dma_pages_as_callbacks();
+    test_n8_channels_swapped();
+    test_dualmac_40_reads_st1();
     test_dma_memory_to_memory();
     test_dma_bytes();
     test_copr_idct();

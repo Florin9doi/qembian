@@ -11,6 +11,9 @@
  * -m  an ARM-to-DSP mailbox message (hex), delivered from instruction INSN (decimal) on, once the mailbox is empty
  * -f  fast: whole slices through c55x_run, as the board does (no -b; -m/-l only between slices)
  * -a  each message, and the -l files due with it, waits for the DSP's answer to the one before, as the ARM driver does
+ * -B N  replay N times and print the core's speed; -C  replay the general way and the fast way, compare the registers after
+ *     every slice and the memory at the end (both imply -f)
+ * -G  the general way: no fast paths, for comparison; -I  the fast interpreter without the recompiler
  * -D  a line for each DMA channel that is started
  * -R ROM  the mask ROM in front of the memory while the program has it on (tools/c55x/dsp_rom.py; it is not in a snapshot:
  *     without it every table there reads as 0)
@@ -22,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define SLICE 19200                             /* as the board: 19200 instructions = 100 us */
 #define SLICE_US 100
@@ -34,6 +38,23 @@ static int64_t frame_acc;
 static uint16_t io[0x10000];
 static uint8_t seen[0x10000];
 static C55x c;
+static int c55x_general, no_jit, bench, compare;
+static uint64_t core_ns;
+
+static uint64_t now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
+
+static uint64_t hash(uint64_t h, const void *p, size_t n)
+{
+    for (const uint8_t *b = p; n--; b++) {
+        h = (h ^ *b) * 0x100000001b3u;
+    }
+    return h;
+}
 static uint64_t total;
 static int64_t us, next_us = C55_TIMER_PERIOD_US;
 static int a2d_full;
@@ -42,7 +63,7 @@ static int full_trace, ring_n;
 static char (*ring)[128];
 static unsigned ring_pos;
 
-static uint8_t pf(void *o, uint32_t b) { (void)o; return mem[b & 0xffffff]; }
+static uint8_t pf(void *o, uint32_t b) { (void)o; return mem[(b ^ 1) & 0xffffff]; }        /* little-endian words */
 static uint16_t dr(void *o, uint32_t w)
 {
     (void)o;
@@ -50,14 +71,20 @@ static uint16_t dr(void *o, uint32_t w)
     if (rom && w >= 0xff0000 && !(c.r.st3 & ST3_MPNMC)) {
         return rom[w - 0xff0000] | rom[w - 0xff0000 + 1] << 8;
     }
-    return mem[w] << 8 | mem[w + 1];
+    return mem[w] | mem[w + 1] << 8;
+}
+static uint8_t *page(void *o, uint32_t b, int write)
+{
+    (void)o;
+    (void)write;
+    return rom && b >= 0xff0000 ? NULL : mem + b;       /* the ROM comes and goes */
 }
 static void dw(void *o, uint32_t w, uint16_t v)
 {
     (void)o;
     w = (w * 2) & 0xffffff;
-    mem[w] = v >> 8;
-    mem[w + 1] = v;
+    mem[w] = v;
+    mem[w + 1] = v >> 8;
 }
 static uint16_t ior(void *o, uint16_t a)
 {
@@ -132,7 +159,7 @@ static void trace(void *o, const char *l)
         snprintf(ring[ring_pos++ % ring_n], sizeof(ring[0]), "%8llu %s", (unsigned long long)c.insns, l);
     }
 }
-static const C55xBus bus = { NULL, pf, dr, dw, ior, iow, trap, trace };
+static const C55xBus bus = { NULL, pf, dr, dw, ior, iow, trap, trace, page };
 
 static uint16_t dma_rd(void *o, int port, uint32_t a) { return port == 3 ? 0 : dr(o, a >> 1); }
 static void dma_wr(void *o, int port, uint32_t a, uint16_t v)
@@ -144,7 +171,7 @@ static void dma_wr(void *o, int port, uint32_t a, uint16_t v)
         c55x_mem_written(a >> 1);
     }
 }
-static const C55DmaBus dma_bus = { NULL, dma_rd, dma_wr };
+static const C55DmaBus dma_bus = { NULL, dma_rd, dma_wr, NULL };
 
 /* McBSP1 in one slice, as the board's c55_mcbsp_slice */
 static void mcbsp_slice(void)
@@ -220,12 +247,27 @@ int main(int argc, char **argv)
             full_dma = 1;
             continue;
         }
+        if (!strcmp(o, "-C")) {
+            compare = fast = 1;
+            continue;
+        }
+        if (!strcmp(o, "-I")) {
+            no_jit = 1;
+            continue;
+        }
+        if (!strcmp(o, "-G")) {
+            c55x_general = 1;
+            continue;
+        }
         if (!strcmp(o, "-q")) {
             quiet = 1;
             continue;
         }
         i++;
-        if (!strcmp(o, "-o")) {
+        if (!strcmp(o, "-B")) {
+            bench = atoi(a);
+            fast = 1;
+        } else if (!strcmp(o, "-o")) {
             pcm = fopen(a, "wb");
         } else if (!strcmp(o, "-R")) {
             FILE *f = fopen(a, "rb");
@@ -281,11 +323,17 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: not a 16 MB snapshot\n", argv[1]);
         return 1;
     }
+    for (uint32_t i = 0; i < 0x1000000; i += 2) {
+        uint8_t b = mem[i];
+        mem[i] = mem[i + 1];
+        mem[i + 1] = b;
+    }
     static C55Snap snap;
     int running = fread(&snap, sizeof(snap), 1, f) == 1 && snap.magic == C55_SNAP_MAGIC;
     fclose(f);
     c55x_init(&c, &bus);
     c55x_reset_vec(&c, 0xffff00);
+    snap.magic = running ? snap.magic : 0;
     if (running) {
         c.r = snap.regs;
         c.idle = snap.idle;
@@ -296,10 +344,39 @@ int main(int argc, char **argv)
     }
     c.trace = full_trace || ring_n;
     c.mem_private = 1;
+    c.reference = c55x_general;
+    c.no_jit = no_jit;
     memcpy(c.probe_pc, probes, sizeof(probes));
     c.watch_lo = wlo;
     c.watch_hi = whi;
-    int r = C55X_OK;
+    int r = C55X_OK, rounds = compare ? 2 : bench ? bench : 1;
+    /* everything a replay changes */
+    static struct { C55xRegs r; C55xHwe hwe; int idle; uint16_t mmr[0x60], io[0x10000]; C55Dma dma; } was;
+    int stack_mode = c.stack_mode;
+    uint8_t *mem0 = malloc(0x1000000);
+    uint64_t *seen_hash = calloc(max / SLICE + 2, sizeof(*seen_hash)), mem_hash = 0, insns = 0, pair_mmr = 0;
+    memcpy(mem0, mem, 0x1000000);
+    was.r = c.r, was.hwe = c.hwe, was.idle = c.idle, was.dma = dma;
+    memcpy(was.mmr, c.mmr_mem, sizeof(was.mmr));
+    memcpy(was.io, io, sizeof(io));
+    for (int round = 0; round < rounds; round++) {
+    if (round) {
+        insns += c.insns;
+        memcpy(mem, mem0, 0x1000000);
+        c55x_init(&c, &bus);
+        c.mem_private = 1;
+        c.reference = c55x_general;
+    c.no_jit = no_jit;
+        c.r = was.r, c.hwe = was.hwe, c.idle = was.idle, dma = was.dma;
+        c.stack_mode = stack_mode;
+        memcpy(c.mmr_mem, was.mmr, sizeof(was.mmr));
+        memcpy(io, was.io, sizeof(io));
+        total = 0, us = 0, next_us = C55_TIMER_PERIOD_US, frame_acc = 0, a2d_full = 0, answers = 0;
+        l = m = line = 0, taken = 0, r = C55X_OK;
+    }
+    if (compare) {
+        c.reference = !round;
+    }
     while (total < max && r != C55X_TRAP) {
         if ((io[0x2800] & 1) && us >= next_us) {
             c55x_set_irq(&c, 23, 1);
@@ -323,7 +400,9 @@ int main(int argc, char **argv)
                 taken = c.irq_taken[5];
             }
             if (fast) {
+                uint64_t t = now_ns();
                 r = c55x_run(&c, SLICE);
+                core_ns += now_ns() - t;
                 total += SLICE - 1;             /* the whole slice's time has passed, also when a waiting loop was cut */
                 k = SLICE - 1;
                 continue;
@@ -335,6 +414,35 @@ int main(int argc, char **argv)
             }
         }
         us += SLICE_US;
+        if (compare) {
+            uint64_t h = hash(hash(hash(0xcbf29ce484222325u, &c.r, sizeof(c.r)), &c.insns, 8), &c.effects, 8);
+            uint64_t *was_h = &seen_hash[(total - 1) / SLICE];
+            if (!round) {
+                *was_h = h;
+            } else if (*was_h != h) {
+                printf("DIFFERENT after slice %llu, pc %06x\n", (unsigned long long)((total - 1) / SLICE), c.r.pc);
+                return 1;
+            }
+        }
+    }
+    if (compare) {
+        uint64_t h = hash(hash(0, mem, 0x1000000), io, sizeof(io));
+        if (round && h != mem_hash) {
+            printf("DIFFERENT memory at the end\n");
+            return 1;
+        }
+        mem_hash = h;
+        pair_mmr = round ? pair_mmr : c.pair_mmr;
+    }
+    }
+    if (compare) {
+        printf("SAME registers in every slice and memory, %llu insns; CPU registers read as memory in pairs: %llu\n",
+               (unsigned long long)c.insns, (unsigned long long)pair_mmr);
+    }
+    if (bench) {
+        insns += c.insns;
+        printf("SPEED %.1f M instructions/s (%llu in %.3f s)\n", insns * 1e3 / core_ns, (unsigned long long)insns, core_ns / 1e9);
+        return 0;
     }
     for (int i = 0; i < ring_n; i++) {
         char *l = ring[(ring_pos + i) % ring_n];

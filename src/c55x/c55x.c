@@ -15,6 +15,7 @@
 #include "c55x.h"
 #include "c55x_fused.h"
 #include "c55x_ops.h"
+#include "c55x_deps.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -444,7 +445,9 @@ static uint16_t mmr_read(C55x *s, uint32_t a)
     }
 }
 
-static void mmr_write(C55x *s, uint32_t a, uint16_t v)
+static void mark_loop_end(C55x *s, uint32_t pc);
+
+static void mmr_write1(C55x *s, uint32_t a, uint16_t v)
 {
     uint16_t *p = mmr_ptr(s, a);
     int part, i;
@@ -483,21 +486,145 @@ static void mmr_write(C55x *s, uint32_t a, uint16_t v)
     }
 }
 
-uint16_t c55x_dread(C55x *s, uint32_t a)
+#define LIKELY(x)   __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+static inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+static uint32_t code_gen = 1;
+static void code_written(uint32_t word);
+static int page_has_code(uint32_t page);
+
+/* The memory of a page for reading, asked for at the first access since c55x_pages_changed; NULL: a device */
+static const uint8_t *read_page(C55x *s, uint32_t n)
 {
-    a &= 0x7FFFFF;
-    if (a < 0x60) {
-        return mmr_read(s, a);      /* data words 00 0000h-00 005Fh are the MMRs [V spru371 2.2] */
+    uint8_t **slot = n ? &s->rd_page[n] : &s->rd_page0;         /* page 0 has the CPU's registers in front */
+    if (!*slot && s->bus->page && !s->reference) {
+        *slot = s->bus->page(s->bus->opaque, n * C55X_PAGE_WORDS * 2, 0);
+        if (*slot && n) {
+            s->pages_used[s->npages++] = (uint16_t)n;
+        }
     }
-    return s->bus->dread(s->bus->opaque, a);
+    return *slot;
 }
 
-static void code_written(uint32_t word);
+/* Program bytes.  prog_copy keeps them as they lie in memory (from an even address, up to n + 2 of them, the two bytes of
+ * a word the other way round), so that prog_same can compare whole pages' worth at once: all code is checked again
+ * after each message from the ARM, byte by byte that took a tenth of the time. */
+static inline uint8_t prog_byte(C55x *s, uint32_t a)
+{
+    a &= 0xFFFFFF;
+    const uint8_t *p = read_page(s, a / (C55X_PAGE_WORDS * 2));
+    return p ? p[(a ^ 1) % (C55X_PAGE_WORDS * 2)] : s->bus->pfetch(s->bus->opaque, a);
+}
 
-static void commit_write(C55x *s, uint32_t a, uint16_t v, int io)
+static void prog_copy(C55x *s, uint32_t a, uint8_t *raw, uint32_t n)
+{
+    uint32_t from = a & ~1u;
+    n = (a + n + 1 - from) & ~1u;
+    for (uint32_t i = 0; i < n; i++) {
+        raw[i] = prog_byte(s, (from + i) ^ 1);
+    }
+}
+
+static int prog_same(C55x *s, uint32_t a, const uint8_t *raw, uint32_t n)
+{
+    uint32_t from = a & ~1u;
+    n = (a + n + 1 - from) & ~1u;
+    while (n) {
+        uint32_t at = from & 0xFFFFFF, off = at % (C55X_PAGE_WORDS * 2), k = C55X_PAGE_WORDS * 2 - off;
+        const uint8_t *p = read_page(s, at / (C55X_PAGE_WORDS * 2));
+        k = k < n ? k : n;
+        if (p) {
+            if (memcmp(p + off, raw, k)) {
+                return 0;
+            }
+        } else {
+            for (uint32_t i = 0; i < k; i++) {
+                if (raw[i] != prog_byte(s, (at + i) ^ 1)) {
+                    return 0;
+                }
+            }
+        }
+        from += k, raw += k, n -= k;
+    }
+    return 1;
+}
+
+/* The recompiler (c55x_x86.h) needs to know every address that ends a block repeat: its blocks end there too */
+#if defined(__x86_64__) && !defined(C55X_NO_JIT)
+#define C55X_X86 1
+#endif
+static uint8_t loop_end[(1 << 24) / 8];
+static uint32_t jit_gen;                /* moves with every new mark: all blocks go */
+
+static inline int is_loop_end(uint32_t pc) { return loop_end[pc >> 3 & 0x1FFFFF] >> (pc & 7) & 1; }
+
+static void mark_loop_end(C55x *s, uint32_t pc)
+{
+    pc &= 0xFFFFFF;
+    if (!is_loop_end(pc)) {
+        loop_end[pc >> 3] |= (uint8_t)(1u << (pc & 7));
+        jit_gen++;
+        s->brk = 1;
+    }
+}
+
+static __attribute__((noinline)) uint16_t dread_slow(C55x *s, uint32_t a)
+{
+    uint32_t n = a / C55X_PAGE_WORDS;
+    if (a < 0x60) {
+        uint16_t v = mmr_read(s, a);
+        if (s->in_pair && !s->q_mmap && s->nmmr < 4) {
+            s->mmr_a[s->nmmr] = (uint8_t)a;
+            s->mmr_v[s->nmmr++] = v;
+        }
+        return v;      /* data words 00 0000h-00 005Fh are the MMRs [V spru371 2.2] */
+    }
+    const uint8_t *p = read_page(s, n);
+    return p ? le16(p + a % C55X_PAGE_WORDS * 2) : s->bus->dread(s->bus->opaque, a);
+}
+
+static inline uint16_t rd16(C55x *s, uint32_t a)
+{
+    a &= 0x7FFFFF;
+    const uint8_t *p = s->rd_page[a / C55X_PAGE_WORDS];
+    return LIKELY(p) ? le16(p + a % C55X_PAGE_WORDS * 2) : dread_slow(s, a);
+}
+
+static void mmr_write(C55x *s, uint32_t a, uint16_t v)
+{
+    mmr_write1(s, a, v);
+    s->brk = 1;                         /* a status or interrupt register, perhaps */
+    mark_loop_end(s, R.rea0);
+    mark_loop_end(s, R.rea1);
+}
+
+uint16_t c55x_dread(C55x *s, uint32_t a) { return rd16(s, a); }
+
+void c55x_writes_changed(C55x *s)
+{
+    for (int i = 0; i < s->nwr; i++) {
+        s->wr_page[s->wr_used[i]] = NULL;
+    }
+    s->nwr = 0;
+}
+
+void c55x_pages_changed(C55x *s)
+{
+    c55x_writes_changed(s);
+    for (int i = 0; i < s->npages; i++) {
+        s->rd_page[s->pages_used[i]] = NULL;
+    }
+    s->rd_page0 = NULL;
+    s->npages = 0;
+}
+
+static __attribute__((noinline)) void commit_write_slow(C55x *s, uint32_t a, uint16_t v, int io)
 {
     if (io) {
         s->effects++;
+        s->brk = 1;                     /* a device: interrupts, DMA into anything */
         s->bus->iowrite(s->bus->opaque, (uint16_t)a, v);
     } else if (a < 0x60) {
         mmr_write(s, a, v);
@@ -512,12 +639,38 @@ static void commit_write(C55x *s, uint32_t a, uint16_t v, int io)
             }
         }
         s->effects++;
+        uint32_t gen = code_gen;
         code_written(a);
+        uint32_t n = a / C55X_PAGE_WORDS;
+        s->brk |= gen != code_gen;
+        /* pages without decoded code only: a write there has nothing to check */
+        if (n && !s->wr_page[n] && s->bus->page && !s->reference && !s->watch_hi && !page_has_code(n)) {
+            uint8_t *p = s->bus->page(s->bus->opaque, n * C55X_PAGE_WORDS * 2, 1);
+            if (p) {
+                s->wr_used[s->nwr++] = (uint16_t)n;
+                s->wr_page[n] = p;
+            } else {
+                s->brk = 1;             /* a device */
+            }
+        }
         s->bus->dwrite(s->bus->opaque, a, v);
     }
 }
 
-static void queue_or_write(C55x *s, uint32_t a, uint16_t v, int io)
+static inline void commit_write(C55x *s, uint32_t a, uint16_t v, int io)
+{
+    uint8_t *p = io ? NULL : s->wr_page[a / C55X_PAGE_WORDS];
+    if (LIKELY(p)) {
+        s->effects++;
+        p += a % C55X_PAGE_WORDS * 2;
+        p[0] = (uint8_t)v;
+        p[1] = (uint8_t)(v >> 8);
+        return;
+    }
+    commit_write_slow(s, a, v, io);
+}
+
+static inline void queue_or_write(C55x *s, uint32_t a, uint16_t v, int io)
 {
     if (s->in_pair && s->npend < 8) {
         /* in a parallel pair the writes wait until both instructions have read their operands */
@@ -530,22 +683,21 @@ static void queue_or_write(C55x *s, uint32_t a, uint16_t v, int io)
     commit_write(s, a, v, io);
 }
 
-void c55x_dwrite(C55x *s, uint32_t a, uint16_t v)
-{
-    queue_or_write(s, a & 0x7FFFFF, v, 0);
-}
+static inline void wr16(C55x *s, uint32_t a, uint16_t v) { queue_or_write(s, a & 0x7FFFFF, v, 0); }
+
+void c55x_dwrite(C55x *s, uint32_t a, uint16_t v) { wr16(s, a, v); }
 
 /* dbl(Lmem): the addressed word is the MSW, the LSW is at address XOR 1
  * [X debauer mem.rs read32, citing SWPU073E 3.3.2; adapted from debauer/c55x_emulator, MIT, mem.rs] */
 static uint32_t ld32(C55x *s, uint32_t a)
 {
-    return ((uint32_t)c55x_dread(s, a) << 16) | c55x_dread(s, a ^ 1);
+    return ((uint32_t)rd16(s, a) << 16) | rd16(s, a ^ 1);
 }
 
 static void st32(C55x *s, uint32_t a, uint32_t v)
 {
-    c55x_dwrite(s, a, (uint16_t)(v >> 16));
-    c55x_dwrite(s, a ^ 1, (uint16_t)v);
+    wr16(s, a, (uint16_t)(v >> 16));
+    wr16(s, a ^ 1, (uint16_t)v);
 }
 
 /* stacks [V spru371 ch.4; SP/SSP share SPH] */
@@ -555,12 +707,12 @@ static void push_sp(C55x *s, uint16_t v)
     if (s->stack_mode == 2) {
         R.ssp--;                                    /* 32-bit stack: both move [V table 4-2] */
     }
-    c55x_dwrite(s, ((uint32_t)R.sph << 16) | R.sp, v);
+    wr16(s, ((uint32_t)R.sph << 16) | R.sp, v);
 }
 
 static uint16_t pop_sp(C55x *s)
 {
-    uint16_t v = c55x_dread(s, ((uint32_t)R.sph << 16) | R.sp);
+    uint16_t v = rd16(s, ((uint32_t)R.sph << 16) | R.sp);
     R.sp++;
     if (s->stack_mode == 2) {
         R.ssp++;
@@ -571,12 +723,12 @@ static uint16_t pop_sp(C55x *s)
 static void push_ssp(C55x *s, uint16_t v)
 {
     R.ssp--;
-    c55x_dwrite(s, ((uint32_t)R.sph << 16) | R.ssp, v);
+    wr16(s, ((uint32_t)R.sph << 16) | R.ssp, v);
 }
 
 static uint16_t pop_ssp(C55x *s)
 {
-    uint16_t v = c55x_dread(s, ((uint32_t)R.sph << 16) | R.ssp);
+    uint16_t v = rd16(s, ((uint32_t)R.sph << 16) | R.ssp);
     R.ssp++;
     return v;
 }
@@ -690,7 +842,7 @@ static uint16_t cdp_add(C55x *s, uint16_t base, int32_t d)
 #define NO_INIT
 #endif
 
-static Ea smem_ea1(C55x *s, uint8_t a, const uint8_t *ext, int step)
+static __attribute__((noinline)) Ea smem_ea1(C55x *s, uint8_t a, const uint8_t *ext, int step)
 {
     Ea e = { 0, 0 };
     if (!(a & 1)) {
@@ -755,31 +907,65 @@ static Ea smem_ea1(C55x *s, uint8_t a, const uint8_t *ext, int step)
     return e;
 }
 
+_Static_assert(sizeof(C55xPtrs) == 32 && offsetof(C55xRegs, arh) == offsetof(C55xRegs, t) + 24 &&
+               offsetof(C55xRegs, ar) == offsetof(C55xRegs, t) + 8, "C55xPtrs is a piece of C55xRegs");
+static inline void get_ptrs(C55x *s, C55xPtrs *p) { memcpy(p, (uint8_t *)&R + offsetof(C55xRegs, t), sizeof(*p)); }
+static inline void set_ptrs(C55x *s, const C55xPtrs *p) { memcpy((uint8_t *)&R + offsetof(C55xRegs, t), p, sizeof(*p)); }
+
 /* the same, noting which pointer it modified (XCCPART keeps the address phase, see c55x_step) */
-static Ea smem_ea(C55x *s, uint8_t a, const uint8_t *ext, int step)
+static __attribute__((noinline)) Ea smem_ea_slow(C55x *s, uint8_t a, const uint8_t *ext, int step)
 {
     int n = a >> 5;
-    const C55xRegs *b = s->ea_base;
-    NO_INIT C55xRegs cur;
+    const C55xPtrs *b = s->ea_base;
+    NO_INIT C55xPtrs cur;
     if (b) {                            /* the pointers as they were before the parallel address-phase instruction */
-        cur = R;
-        memcpy(R.ar, b->ar, sizeof(R.ar));
-        memcpy(R.arh, b->arh, sizeof(R.arh));
-        memcpy(R.t, b->t, sizeof(R.t));
+        get_ptrs(s, &cur);
+        set_ptrs(s, b);
     }
     uint16_t ar = R.ar[n], cdp = R.cdp;
     Ea e = smem_ea1(s, a, ext, step);
     s->ea_mod |= (R.ar[n] != ar ? 1u << n : 0) | (R.cdp != cdp ? 1u << 8 : 0);
     if (b) {
         uint16_t moved = R.ar[n];
-        memcpy(R.ar, cur.ar, sizeof(R.ar));
-        memcpy(R.arh, cur.arh, sizeof(R.arh));
-        memcpy(R.t, cur.t, sizeof(R.t));
+        set_ptrs(s, &cur);
         if (moved != ar) {
             R.ar[n] = moved;
         }
     }
     return e;
+}
+
+/* the usual modes at once: no qualifier, no old pointers to use, a linear pointer */
+static inline __attribute__((always_inline)) Ea smem_ea(C55x *s, uint8_t a, const uint8_t *ext, int step)
+{
+    if (LIKELY(!s->q_any && !s->ea_base)) {
+        if (!(a & 1)) {
+            uint16_t off = a >> 1;
+            return (Ea){ ST1(ST1_CPL) ? ((uint32_t)R.sph << 16) | (uint16_t)(R.sp + off)
+                                      : ((uint32_t)R.dph << 16) | (uint16_t)(R.dp + off), 0 };
+        }
+        int mode = (a >> 1) & 0xf, n = a >> 5;
+        if (LIKELY(!((R.st2 >> n) & 1))) {
+            uint32_t h = (uint32_t)R.arh[n] << 16;
+            uint16_t v = R.ar[n];
+            switch (mode) {
+            case 0: return (Ea){ h | v, 0 };
+            case 1: case 2: {
+                R.ar[n] = (uint16_t)(mode == 1 ? v + step : v - step);
+                s->ea_mod |= 1u << n;
+                return (Ea){ h | v, 0 };
+            }
+            case 6: return (Ea){ h | (uint16_t)(v + ((ext[0] << 8) | ext[1])), 0 };
+            case 9: case 10: case 11: case 12: case 13: case 14: case 15:
+                if ((R.st2 & ST2_ARMS) && !s->ea_xy) {
+                    return (Ea){ h | (uint16_t)(v + mode - 8), 0 };
+                }
+                break;
+            default: break;
+            }
+        }
+    }
+    return smem_ea_slow(s, a, ext, step);
 }
 
 /* Cmem: *CDP, *CDP+, *CDP-, *(CDP + T0) [V spru374 table 6-2 mm] */
@@ -840,9 +1026,10 @@ static uint16_t ea_read(C55x *s, Ea e)
 {
     if (e.io) {
         s->effects++;                   /* reading a device may change it */
+        s->brk = 1;
         return s->bus->ioread(s->bus->opaque, (uint16_t)e.addr);
     }
-    return c55x_dread(s, e.addr);
+    return rd16(s, e.addr);
 }
 
 static void ea_write(C55x *s, Ea e, uint16_t v)
@@ -1044,6 +1231,7 @@ static void start_rptb(C55x *s, uint32_t first, uint32_t last)
         R.loop_level = 2;
     }
     R.st1 |= ST1_BRAF;
+    mark_loop_end(s, last);
 }
 
 /* ======================================================================================================
@@ -1054,7 +1242,8 @@ static void start_rptb(C55x *s, uint32_t first, uint32_t last)
  * phase does not [V spru374 XCCPART] */
 static void exec_addr_phase(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
 {
-    C55xRegs base = R;
+    NO_INIT C55xRegs base, after;
+    base = R;
     int id = in->id, np = s->npend, pair = s->in_pair;
     s->in_pair = 1;                     /* writes are queued, then dropped */
     s->ea_mod = 0;
@@ -1069,7 +1258,7 @@ static void exec_addr_phase(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t n
         id == OP_AADD_XAC || id == OP_ASUB_XAC) {
         return;
     }
-    C55xRegs after = R;
+    after = R;
     R = base;
     for (int n = 0; n < 8; n++) {
         if (s->ea_mod & (1u << n)) {
@@ -1246,20 +1435,21 @@ static void exec_dualmac(C55x *s, const C55xInsn *in)
     if (row == 3 && sel == 2) {
         return;                                     /* three pointer updates */
     }
-    uint16_t c = c55x_dread(s, ca);
+    uint16_t c = rd16(s, ca);
     if (row == 3 && sel == 3) {                     /* FIRSADD / FIRSSUB: DDx0DDU% */
         int acx = m >> 6, acy = (m >> 2) & 3, sub = (m >> 4) & 1;
         int64_t p = mul17(s, ac_hi17(s, acx), sx16(c));
         uint64_t y = mac_result(s, acy, ac_val(s, acy), p, 0, r);
-        R.ac[acx] = d_addsub(s, acx, d_ext16(s, c55x_dread(s, xa)) * 65536, d_ext16(s, c55x_dread(s, ya)) * 65536, sub);
+        R.ac[acx] = d_addsub(s, acx, d_ext16(s, rd16(s, xa)) * 65536, d_ext16(s, rd16(s, ya)) * 65536, sub);
         R.ac[acy] = y;
         return;
     }
     uint16_t st1 = R.st1;
+    uint16_t c1 = hilo ? rd16(s, ca ^ 1) : c;             /* the first operation's */
+    uint16_t v2[2] = { kind[row][sel][0] == AMAR ? 0 : rd16(s, xa), rd16(s, ya) };        /* a pointer may lead to ST1 */
     if (m & 2) {
         R.st1 |= ST1_M40;                           /* "40" */
     }
-    uint16_t c1 = hilo ? c55x_dread(s, ca ^ 1) : c;             /* the first operation's */
     uint64_t res[2] = { 0, 0 };
     int acd[2] = { (m >> 4) & 3, (m >> 2) & 3 };
     for (int k = 0; k < 2; k++) {
@@ -1267,7 +1457,7 @@ static void exec_dualmac(C55x *s, const C55xInsn *in)
         if (op == AMAR) {
             continue;
         }
-        uint16_t v = c55x_dread(s, k ? ya : xa), ck = k ? c : c1;
+        uint16_t v = v2[k], ck = k ? c : c1;
         int64_t cv = (m & 0x40) ? (int64_t)ck : sx16(ck);
         int64_t acc = op == MPY ? 0 : op == MAC16 ? ac_val(s, acd[k]) >> 16 : ac_val(s, acd[k]);
         res[k] = mac_result(s, acd[k], acc, mul17(s, (m & 0x80) ? (int64_t)v : sx16(v), cv), op == MAS, r);
@@ -1287,10 +1477,10 @@ static void exec_xypar(C55x *s, const C55xInsn *in)
     xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
     uint8_t m = B(3);
     int hi = (B(2) >> 2) & 3, lo = B(2) & 3, op = m >> 5, r = m & 1;
-    uint16_t x = c55x_dread(s, xa);
+    uint16_t x = rd16(s, xa);
     int64_t x16 = d_ext16(s, x) * 65536;
     if (B(0) == 0x86) {                             /* DDDD: ACx = hi, ACy = lo */
-        uint16_t y = c55x_dread(s, ya);
+        uint16_t y = rd16(s, ya);
         int64_t y16 = d_ext16(s, y) * 65536;
         uint64_t nx, ny;
         if (op <= 5) {                              /* MASM / MACM Xmem, Tx, ACx :: MOV Ymem << #16, ACy */
@@ -1326,7 +1516,7 @@ static void exec_xypar(C55x *s, const C55xInsn *in)
     } else {
         R.ac[lo] = m40(x16);
     }
-    c55x_dwrite(s, ya, st);
+    wr16(s, ya, st);
 }
 
 /* SFTSC: SFTS, with the last bit shifted out in CARRY */
@@ -1334,6 +1524,23 @@ static uint64_t sftsc(C55x *s, int dd, int ss, int n)
 {
     shift_carry(s, R.ac[ss], n, ST1(ST1_M40) ? 40 : 32);
     return sfts(s, dd, ac_val(s, ss), n);
+}
+
+/* ADD/SUB/ADDSUB/SUBADD dual(Lmem): sd the source, d the destination, op the form, l the operand */
+static void dual16_lmem(C55x *s, int sd, int d, int op, uint32_t l)
+{
+    uint16_t lh = (uint16_t)(l >> 16), ll = (uint16_t)l, t = R.t[sd], al = (uint16_t)R.ac[sd];
+    int64_t mh = d_ext16(s, lh), th = d_ext16(s, t), ah = ac_h24(s, sd);
+    switch (op) {
+    case 0: R.ac[d] = dual16(s, d, ah, al, mh, ll, 0, 0); break;        /* ACx + Lmem */
+    case 1: R.ac[d] = dual16(s, d, ah, al, mh, ll, 1, 1); break;        /* ACx - Lmem */
+    case 2: R.ac[d] = dual16(s, d, mh, ll, ah, al, 1, 1); break;        /* Lmem - ACx */
+    case 3: R.ac[d] = dual16(s, d, th, t, mh, ll, 1, 1); break;         /* Tx - Lmem */
+    case 4: R.ac[d] = dual16(s, d, mh, ll, th, t, 0, 0); break;         /* Lmem + Tx */
+    case 5: R.ac[d] = dual16(s, d, mh, ll, th, t, 1, 1); break;         /* Lmem - Tx */
+    case 6: R.ac[d] = dual16(s, d, mh, ll, th, t, 0, 1); break;         /* ADDSUB */
+    case 7: R.ac[d] = dual16(s, d, mh, ll, th, t, 1, 0); break;         /* SUBADD */
+    }
 }
 
 static int exec2(C55x *s, const C55xInsn *in)
@@ -1475,14 +1682,14 @@ static int exec2(C55x *s, const C55xInsn *in)
         uint32_t xa, ya;
         xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
         uint64_t a = R.ac[B(2) & 3];
-        c55x_dwrite(s, xa, (uint16_t)a);
-        c55x_dwrite(s, ya, (uint16_t)(a >> 16));
+        wr16(s, xa, (uint16_t)a);
+        wr16(s, ya, (uint16_t)(a >> 16));
         break;
     }
 
     case OP_DELAY:                                          /* (Smem) copied to the next higher address */
         e = SMEM();
-        c55x_dwrite(s, e.addr + 1, c55x_dread(s, e.addr));
+        wr16(s, e.addr + 1, rd16(s, e.addr));
         break;
     case OP_MACM_CMEM: {
         /* D1h U%DDopmm: MPYM, MACM, MASM Smem, Cmem, ACx; D0h: MACMZ, MACM with DELAY */
@@ -1490,13 +1697,13 @@ static int exec2(C55x *s, const C55xInsn *in)
         e = SMEM();
         uint32_t ca = cmem_ea(s, B(2) & 3, 1);
         v = ea_read(s, e);
-        uint16_t c = c55x_dread(s, ca);
+        uint16_t c = rd16(s, ca);
         if (B(2) & 0x80) {
             R.t[3] = v;
         }
         R.ac[d] = mac_result(s, d, op ? ac_val(s, d) : 0, mul17(s, sx16(v), sx16(c)), op == 2, (B(2) >> 6) & 1);
         if (z) {
-            c55x_dwrite(s, e.addr + 1, v);
+            wr16(s, e.addr + 1, v);
         }
         break;
     }
@@ -1569,23 +1776,7 @@ static int exec2(C55x *s, const C55xInsn *in)
         R.ac[d] = dual16(s, d, d_ext16(s, v), v, d_ext16(s, t), t, sub, !sub);
         break;
     }
-    case OP_DUAL16_LMEM: {
-        e = LMEM();
-        uint32_t l = ld32(s, e.addr);
-        uint16_t lh = (uint16_t)(l >> 16), ll = (uint16_t)l, t = R.t[sd], al = (uint16_t)R.ac[sd];
-        int64_t mh = d_ext16(s, lh), th = d_ext16(s, t), ah = ac_h24(s, sd);
-        switch ((B(2) >> 1) & 7) {
-        case 0: R.ac[d] = dual16(s, d, ah, al, mh, ll, 0, 0); break;        /* ACx + Lmem */
-        case 1: R.ac[d] = dual16(s, d, ah, al, mh, ll, 1, 1); break;        /* ACx - Lmem */
-        case 2: R.ac[d] = dual16(s, d, mh, ll, ah, al, 1, 1); break;        /* Lmem - ACx */
-        case 3: R.ac[d] = dual16(s, d, th, t, mh, ll, 1, 1); break;         /* Tx - Lmem */
-        case 4: R.ac[d] = dual16(s, d, mh, ll, th, t, 0, 0); break;         /* Lmem + Tx */
-        case 5: R.ac[d] = dual16(s, d, mh, ll, th, t, 1, 1); break;         /* Lmem - Tx */
-        case 6: R.ac[d] = dual16(s, d, mh, ll, th, t, 0, 1); break;         /* ADDSUB */
-        case 7: R.ac[d] = dual16(s, d, mh, ll, th, t, 1, 0); break;         /* SUBADD */
-        }
-        break;
-    }
+    case OP_DUAL16_LMEM: e = LMEM(); dual16_lmem(s, sd, d, (B(2) >> 1) & 7, ld32(s, e.addr)); break;
     case OP_LDBYTE: {                                       /* FDDD 00 l u: l = 1 low byte */
         e = SMEM();
         v = ea_read(s, e);
@@ -1693,8 +1884,8 @@ static int exec2(C55x *s, const C55xInsn *in)
         e = op >= 2 ? LMEM() : SMEM();
         uint32_t ca = cmem_ea(s, B(2) & 3, op >= 2 ? 2 : 1);
         switch (op) {
-        case 0: ea_write(s, e, c55x_dread(s, ca)); break;
-        case 1: c55x_dwrite(s, ca, ea_read(s, e)); break;
+        case 0: ea_write(s, e, rd16(s, ca)); break;
+        case 1: wr16(s, ca, ea_read(s, e)); break;
         case 2: st32(s, e.addr, ld32(s, ca)); break;
         case 3: st32(s, ca, ld32(s, e.addr)); break;
         }
@@ -1707,28 +1898,27 @@ static int exec2(C55x *s, const C55xInsn *in)
 }
 
 /* the video extensions: ACy = copr(k8, ACx[, memory]) [:: dbl(Lmem) = ACz], ACz as it was before */
-static void exec_copr(C55x *s, const C55xInsn *in, uint32_t pc)
+static void exec_copr1(C55x *s, const C55xInsn *in, uint32_t pc, const C55xHweInsn *hw)
 {
-    C55xHweInsn h;
+    C55xHweInsn h = *hw;
     uint32_t load = 0, store = 0;
     uint64_t res = 0, old;
 
-    c55x_hwe_decode(in->b, in->len, &h);
     old = R.ac[h.st];
     switch (h.kind) {
     case HWE_LOAD_XY: {
         uint32_t x, y;
         xy_pair(s, h.x, h.y, 1, &x, &y);
-        load = (uint32_t)c55x_dread(s, x) << 16;
-        load |= c55x_dread(s, y);
+        load = (uint32_t)rd16(s, x) << 16;
+        load |= rd16(s, y);
         break;
     }
     case HWE_ME: {
         uint32_t x, y;
         uint64_t ac[2] = { R.ac[h.src], R.ac[h.dst] };
         xy_pair(s, h.x, h.y, 1, &x, &y);
-        uint16_t c = c55x_dread(s, cmem_ea(s, h.cm, 1));
-        uint16_t xv = c55x_dread(s, x), yv = c55x_dread(s, y);
+        uint16_t c = rd16(s, cmem_ea(s, h.cm, 1));
+        uint16_t xv = rd16(s, x), yv = rd16(s, y);
         s->effects++;
         if (!c55x_hwe_me(&s->hwe, h.k8, ac, xv, yv, c)) {
             trap(s, pc, in, "a function of the video extensions that is not modelled");
@@ -1757,6 +1947,13 @@ static void exec_copr(C55x *s, const C55xInsn *in, uint32_t pc)
         st32(s, store, (uint32_t)old);
     }
     R.ac[h.dst] = res;
+}
+
+static void exec_copr(C55x *s, const C55xInsn *in, uint32_t pc)
+{
+    C55xHweInsn h;
+    c55x_hwe_decode(in->b, in->len, &h);
+    exec_copr1(s, in, pc, &h);
 }
 
 static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
@@ -2081,6 +2278,7 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
     case OP_BITST: {
         uint16_t *st[4] = { &R.st0, &R.st1, &R.st2, &R.st3 };
         set_bit16(st[(B(1) >> 1) & 3], (uint16_t)(1u << (B(1) >> 4)), B(1) & 1);
+        s->brk |= (B(1) & 6) != 0;      /* not ST0: the recompiled code was made for the old ones */
         R.st3 &= ~ST3_CACLR;    /* no cache model: a flush completes at once (DSP/BIOS's _init_icache polls the bit) */
         break;
     }
@@ -2335,7 +2533,7 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
         xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, 1, &xa, &ya);
         uint8_t m = B(3);
         int g = (m >> 4) & 1, ux = (m >> 3) & 1, uy = (m >> 2) & 1, upd = (m >> 1) & 1, r = m & 1;
-        uint16_t xv = c55x_dread(s, xa), yv = c55x_dread(s, ya);
+        uint16_t xv = rd16(s, xa), yv = rd16(s, ya);
         dd = B(2) & 3, ss = (B(2) >> 2) & 3;
         if (upd) {
             R.t[3] = xv;
@@ -2358,15 +2556,15 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
         xy_pair(s, B(1) >> 2, (B(1) & 3) << 4 | B(2) >> 4, dbl ? 2 : 1, &xa, &ya);
         dd = B(2) & 3;
         if (in->id == OP_MOV_XY) {
-            c55x_dwrite(s, ya, c55x_dread(s, xa));
+            wr16(s, ya, rd16(s, xa));
         } else if (dbl) {
             st32(s, ya, ld32(s, xa));
         } else if (in->id == OP_MOV_XY_AC) {
             /* LO(ACx) = Xmem, HI(ACx) = Ymem [doubt: which operand is which half] */
-            R.ac[dd] = m40((int64_t)(int16_t)c55x_dread(s, ya) * 65536 + c55x_dread(s, xa));
+            R.ac[dd] = m40((int64_t)(int16_t)rd16(s, ya) * 65536 + rd16(s, xa));
         } else {
-            a = (int64_t)(int16_t)c55x_dread(s, xa) * 65536;
-            b = (int64_t)(int16_t)c55x_dread(s, ya) * 65536;
+            a = (int64_t)(int16_t)rd16(s, xa) * 65536;
+            b = (int64_t)(int16_t)rd16(s, ya) * 65536;
             R.ac[dd] = d_addsub(s, dd, a, b, in->id == OP_SUB_XY);
         }
         break;
@@ -2639,7 +2837,7 @@ static int fetch_decode(C55x *s, uint32_t pc, C55xInsn *in)
 {
     uint8_t b[8];
     for (int i = 0; i < 8; i++) {
-        b[i] = s->bus->pfetch(s->bus->opaque, (pc + i) & 0xFFFFFF);
+        b[i] = prog_byte(s, pc + i);
     }
     return c55x_decode(b, 8, in);
 }
@@ -2648,6 +2846,7 @@ static int is_qualifier(int id) { return id >= OP_Q_MMAP && id <= OP_Q_CR; }
 
 static void set_qualifier(C55x *s, int id)
 {
+    s->q_any = 1;
     switch (id) {
     case OP_Q_MMAP: s->q_mmap = 1; break;
     case OP_Q_PORTR: s->q_port_rd = 1; break;
@@ -2717,19 +2916,136 @@ static uint32_t unit_len(C55x *s, uint32_t pc, C55xInsn *i1, C55xInsn *i2, int *
 enum { UNIT_SPAN = 32, UNIT_LINE = 64 };        /* bytes looked at to decode a unit, at most; bytes in a line */
 typedef struct {
     uint32_t pc, gen, len, p2;                  /* p2: the second half, after the first and its qualifiers */
+    uint8_t kind, ap1, ap2;                     /* UNIT_*; what a false XCCPART leaves of each half: AP_* */
     int have2;
     uint8_t q1, q2, used;                       /* qualifiers of the halves, bit n = OP_Q_MMAP + n */
-    uint8_t raw[UNIT_SPAN];
+    uint8_t raw[UNIT_SPAN + 2];                 /* prog_copy */
     C55xInsn i1, i2;
 } Unit;
 static Unit units[16384];
 static uint8_t code_line[(1 << 24) / UNIT_LINE];
-static uint32_t code_gen = 1;
+static uint32_t code_lines = 1;                 /* counts the lines marked: a page may hold code that did not before */
+
+static int page_has_code(uint32_t page)
+{
+    const uint8_t *l = &code_line[page * (C55X_PAGE_WORDS * 2 / UNIT_LINE)];
+    for (int i = 0; i < C55X_PAGE_WORDS * 2 / UNIT_LINE; i++) {
+        if (l[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static void code_written(uint32_t word)
 {
     if (code_line[(word * 2 & 0xFFFFFF) / UNIT_LINE]) {
         code_gen++;
+    }
+}
+
+/* Instructions that the A-unit address generators run in the address phase [V spru374 1187 "A", AADD, AMOV, AMAR].
+ * Paired with an instruction of a later phase, that one finds the new register value as its operand, while its own
+ * addresses are still generated from the old pointers (same phase).  [verified on the 770's DSP/BIOS: 10126Eh
+ * "MOV XAR3,dbl(*(AR5+6)) || AADD #4,AR3" makes a queue head point to itself, 100774h frees up to the moved AR5,
+ * 112C2Ah "AMAR *AR0,XAR3 || ADD #3,AR3" adds to the address just loaded; 1038DAh "MOV T3,*AR1 || AADD #2,AR1"
+ * stores at the old AR1].  The same for a pointer that the first half post-modifies: reads_moved, below. */
+static int is_addr_phase(int id)
+{
+    switch (id) {
+    case OP_AADD_RR: case OP_ASUB_RR: case OP_AMOV_RR: case OP_AADD_P8: case OP_ASUB_P8: case OP_AMOV_P8:
+    case OP_AMOV_D16: case OP_AMOV_XAC: case OP_AADD_XAC: case OP_ASUB_XAC: case OP_AMAR_SMEM: case OP_AMAR_XA:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Second halves that find the pointer their partner has post-modified: its new value, for the address phase is over when
+ * they read it [verified on the N800's program: 12CA54h "MOV *AR3+ << #16,AC0 || MOV XAR3,dbl(*AR5)" steps through the
+ * sound mixer's list, two words an entry; 20CCDEh (AMR) "MASM .. *(AR3+AR0) .. || MOV AR3,AR0" with a step of 5 is
+ * followed by a write at offset -5].  These two instructions are all that the programs of the 770, N800 and N810 have
+ * there; a FIRST half that reads such a pointer occurs in none and sees the old value [doubt]. */
+static int reads_moved(int id)
+{
+    return id == OP_MOV_XA_LMEM || id == OP_MOV_RR;
+}
+
+/* A limit of the kinds without copies: a half that reads a CPU register through a pointer into words 0-5Fh finds what the
+ * other half has just written there, not the old value.  Programs name these registers with mmap(), a qualifier, and
+ * then the pair runs the general way.  The 6630's video encoder does read T2 (word 22h) through pointers in pairs, but no
+ * partner writes it there.  C55x.pair_mmr counts, in the general way, the pairs where the old and the new value differ:
+ * 0 in every program replayed so far [verified: c55x_run -C prints it]. */
+/* How a unit runs.  The kinds below UNIT_GENERAL are the ones that need no copy of the registers. */
+enum {
+    UNIT_ONE,           /* one instruction */
+    UNIT_12, UNIT_21,   /* a pair whose halves do not see each other: one after the other, in this order, the writes held */
+    UNIT_12S, UNIT_21S, /* the same without a write to memory */
+    UNIT_XCC,           /* 9Eh: a condition on the first half */
+    UNIT_ADDR,          /* an address-phase instruction first, its partner's addresses from the old pointers */
+    UNIT_ADDR12, UNIT_ADDR21,           /* ... which are the same: nothing to keep */
+    UNIT_GENERAL,
+    UNIT_BAD,           /* not decoded */
+};
+enum { AP_GENERAL, AP_NONE, AP_SMEM, AP_LMEM };
+
+static uint8_t addr_phase_left(const C55xInsn *in, uint8_t q)
+{
+    Deps d;
+    if (q || is_addr_phase(in->id) || in->id == OP_XCC || in->id == OP_XCCPART || !deps(in, &d)) {
+        return AP_GENERAL;
+    }
+    if (d.ea == 0) {
+        return AP_NONE;
+    }
+    if (d.wr & d.awr) {                         /* a pointer moved and loaded at once: no sensible program */
+        return AP_GENERAL;
+    }
+    if (d.ea == 3 || smem_ext(in->b[1])) {      /* extensions: port(), and rare */
+        return AP_GENERAL;
+    }
+    return d.ea == 1 ? AP_SMEM : AP_LMEM;
+}
+
+static void classify(Unit *u)
+{
+    Deps a, b;
+    u->ap1 = u->ap2 = AP_GENERAL;
+    u->kind = u->len ? UNIT_GENERAL : UNIT_BAD;
+    if (!u->len) {
+        return;
+    }
+    u->ap1 = addr_phase_left(&u->i1, u->q1);
+    if (!u->have2) {
+        u->kind = UNIT_ONE;
+        return;
+    }
+    u->ap2 = addr_phase_left(&u->i2, u->q2);
+    if ((u->i2.id == OP_XCC || u->i2.id == OP_XCCPART) && u->i2.b[0] == 0x9E) {
+        u->kind = UNIT_XCC;
+        return;
+    }
+    int ad1 = is_addr_phase(u->i1.id), ad2 = is_addr_phase(u->i2.id), known = deps(&u->i1, &a) && deps(&u->i2, &b);
+    if (ad1 != ad2) {
+        u->kind = UNIT_ADDR;
+        if (known && !(ad1 ? (a.wr | a.awr) & b.ard : (b.wr | b.awr) & a.ard)) {
+            u->kind = ad1 ? UNIT_ADDR12 : UNIT_ADDR21;
+        }
+        return;
+    }
+    if (!known || u->q1 || u->q2) {
+        return;
+    }
+    uint32_t w1 = a.wr | a.awr, r1 = a.rd | a.ard, w2 = b.wr | b.awr, r2 = b.rd | b.ard;
+    int moved = reads_moved(u->i2.id) && (a.awr & b.rd);        /* there the second half does see the first */
+    int stores = a.store || b.store;
+    if (w1 & w2) {
+        return;
+    }
+    if (!(w1 & r2) || (moved && u->i2.id == OP_MOV_RR && !(a.wr & b.rd))) {
+        u->kind = stores ? UNIT_12 : UNIT_12S;
+    } else if (!(w2 & r1) && !moved && !(a.store && b.store)) {
+        u->kind = stores ? UNIT_21 : UNIT_21S;
     }
 }
 
@@ -2747,20 +3063,13 @@ static uint8_t qualifiers(C55x *s, uint32_t p, uint32_t *end)
     return m;
 }
 
-static const Unit *get_unit(C55x *s, uint32_t pc)
+static __attribute__((noinline)) const Unit *decode_unit(C55x *s, uint32_t pc)
 {
     Unit *u = &units[pc % 16384];
-    if (u->used && u->pc == pc && u->gen == code_gen) {
-        return u;
-    }
-    uint8_t raw[UNIT_SPAN];
-    for (int i = 0; i < UNIT_SPAN; i++) {
-        raw[i] = s->bus->pfetch(s->bus->opaque, (pc + i) & 0xFFFFFF);
-    }
-    if (!u->used || u->pc != pc || memcmp(raw, u->raw, sizeof(raw))) {
+    if (!u->used || u->pc != pc || !prog_same(s, pc, u->raw, UNIT_SPAN)) {
         u->used = 1;
         u->pc = pc;
-        memcpy(u->raw, raw, sizeof(raw));
+        prog_copy(s, pc, u->raw, UNIT_SPAN);
         u->len = unit_len(s, pc, &u->i1, &u->i2, &u->have2);
         u->q1 = u->q2 = 0;
         u->p2 = pc;
@@ -2777,18 +3086,34 @@ static const Unit *get_unit(C55x *s, uint32_t pc)
             }
         }
         for (int i = 0; i < UNIT_SPAN; i++) {
-            code_line[((pc + i) & 0xFFFFFF) / UNIT_LINE] = 1;
+            uint8_t *l = &code_line[((pc + i) & 0xFFFFFF) / UNIT_LINE];
+            if (!*l) {
+                *l = 1;
+                code_lines++;
+            }
         }
+        if (s->code_lines_seen != code_lines) {         /* writes there have to be noticed from now on */
+            c55x_pages_changed(s);
+            s->code_lines_seen = code_lines;
+        }
+        classify(u);
     }
     u->gen = code_gen;
     return u;
 }
 
-static void use_qualifiers(C55x *s, uint8_t m)
+static inline const Unit *get_unit(C55x *s, uint32_t pc)
 {
-    if (!m && !(s->q_mmap | s->q_port_rd | s->q_port_wr | s->q_lr | s->q_cr)) {
+    const Unit *u = &units[pc % 16384];
+    return LIKELY(u->pc == pc && u->gen == code_gen) ? u : decode_unit(s, pc);     /* code_gen is never 0 */
+}
+
+static inline void use_qualifiers(C55x *s, uint8_t m)
+{
+    if (LIKELY(m == s->q_any)) {
         return;
     }
+    s->q_any = m;       /* bit 7: nothing but "the general way", C55x.reference */
     s->q_mmap = m & 1;
     s->q_port_rd = m >> (OP_Q_PORTR - OP_Q_MMAP) & 1;
     s->q_port_wr = m >> (OP_Q_PORTW - OP_Q_MMAP) & 1;
@@ -2812,23 +3137,6 @@ static void merge_regs(C55xRegs *out, const C55xRegs *base, const C55xRegs *a, c
     memcpy(out, p1, sizeof(p1));
 }
 
-/* Instructions that the A-unit address generators run in the address phase [V spru374 1187 "A", AADD, AMOV, AMAR].
- * Paired with an instruction of a later phase, that one finds the new register value as its operand, while its own
- * addresses are still generated from the old pointers (same phase).  [verified on the 770's DSP/BIOS: 10126Eh
- * "MOV XAR3,dbl(*(AR5+6)) || AADD #4,AR3" makes a queue head point to itself, 100774h frees up to the moved AR5,
- * 112C2Ah "AMAR *AR0,XAR3 || ADD #3,AR3" adds to the address just loaded; 1038DAh "MOV T3,*AR1 || AADD #2,AR1"
- * stores at the old AR1].  The same for a pointer that the first half post-modifies: reads_moved, below. */
-static int is_addr_phase(int id)
-{
-    switch (id) {
-    case OP_AADD_RR: case OP_ASUB_RR: case OP_AMOV_RR: case OP_AADD_P8: case OP_ASUB_P8: case OP_AMOV_P8:
-    case OP_AMOV_D16: case OP_AMOV_XAC: case OP_AADD_XAC: case OP_ASUB_XAC: case OP_AMAR_SMEM: case OP_AMAR_XA:
-        return 1;
-    default:
-        return 0;
-    }
-}
-
 static void emit_trace(C55x *s, const C55xInsn *in, uint32_t pc, const char *prefix)
 {
     char line[200];
@@ -2844,7 +3152,7 @@ static void emit_trace(C55x *s, const C55xInsn *in, uint32_t pc, const char *pre
 static void apply_qualifiers(C55x *s, uint32_t p)
 {
     C55xInsn q;
-    s->q_mmap = s->q_port_rd = s->q_port_wr = s->q_lr = s->q_cr = 0;
+    s->q_any = s->q_mmap = s->q_port_rd = s->q_port_wr = s->q_lr = s->q_cr = 0;
     while (fetch_decode(s, p, &q) && is_qualifier(q.id)) {
         set_qualifier(s, q.id);
         p += q.len;
@@ -2859,18 +3167,20 @@ static void exec_vector_tail(C55x *s, uint32_t a)
     if (fetch_decode(s, a, &in) && in.id != OP_NOP && !is_qualifier(in.id)) {
         apply_qualifiers(s, a + in.len);
         exec(s, &in, a, a + in.len);
-        s->q_mmap = s->q_port_rd = s->q_port_wr = s->q_lr = s->q_cr = 0;
+        s->q_any = s->q_mmap = s->q_port_rd = s->q_port_wr = s->q_lr = s->q_cr = 0;
     }
     s->npc = npc;
     s->branched = br;
 }
 
-static int check_interrupts(C55x *s)
+static inline uint32_t irq_pending(const C55x *s)
 {
-    uint32_t pend = ((uint32_t)(R.ifr1 & R.ier1) << 16) | (R.ifr0 & R.ier0);
-    if (!pend) {
-        return 0;
-    }
+    return ((uint32_t)(R.ifr1 & R.ier1) << 16) | (R.ifr0 & R.ier0);
+}
+
+static __attribute__((noinline)) int check_interrupts(C55x *s)
+{
+    uint32_t pend = irq_pending(s);
     s->idle = 0;                        /* any enabled interrupt ends IDLE [inferred] */
     if (R.st1 & ST1_INTM) {
         return 0;
@@ -2944,37 +3254,30 @@ static int debugging(const C55x *s)
 }
 
 /* a pair with one address-phase instruction: that one first, its partner's operand addresses use the old pointers */
-static __attribute__((noinline)) void exec_addr_pair(C55x *s, const Unit *u, uint32_t pc, uint32_t next)
+static void exec_addr_pair(C55x *s, const Unit *u, uint32_t pc, uint32_t next)
 {
-    NO_INIT C55xRegs base;
+    NO_INIT C55xPtrs base;
     int first = is_addr_phase(u->i1.id);
-    base = R;
-    use_qualifiers(s, first ? u->q1 : u->q2);
+    get_ptrs(s, &base);
+    uint8_t ref = s->reference ? 0x80 : 0;
+    use_qualifiers(s, (first ? u->q1 : u->q2) | ref);
     exec(s, first ? &u->i1 : &u->i2, first ? pc : u->p2, next);
     s->ea_base = &base;
-    use_qualifiers(s, first ? u->q2 : u->q1);
+    use_qualifiers(s, (first ? u->q2 : u->q1) | ref);
     exec(s, first ? &u->i2 : &u->i1, first ? u->p2 : pc, next);
     s->ea_base = NULL;
-}
-
-/* Second halves that find the pointer their partner has post-modified: its new value, for the address phase is over when
- * they read it [verified on the N800's program: 12CA54h "MOV *AR3+ << #16,AC0 || MOV XAR3,dbl(*AR5)" steps through the
- * sound mixer's list, two words an entry; 20CCDEh (AMR) "MASM .. *(AR3+AR0) .. || MOV AR3,AR0" with a step of 5 is
- * followed by a write at offset -5].  These two instructions are all that the programs of the 770, N800 and N810 have
- * there; a FIRST half that reads such a pointer occurs in none and sees the old value [doubt]. */
-static int reads_moved(int id)
-{
-    return id == OP_MOV_XA_LMEM || id == OP_MOV_RR;
 }
 
 /* any other pair: both halves start from the same registers and memory */
 static __attribute__((noinline)) void exec_pair(C55x *s, const Unit *u, uint32_t pc, uint32_t next)
 {
     NO_INIT C55xRegs base, r1, r2;
+    NO_INIT C55xPtrs ptrs;
     base = R;
     s->in_pair = 1;
+    s->nmmr = 0;
     s->npend = 0;
-    use_qualifiers(s, u->q1);
+    use_qualifiers(s, u->q1 | (s->reference ? 0x80 : 0));
     s->ea_mod = 0;
     exec(s, &u->i1, pc, next);
     r1 = R;
@@ -2983,14 +3286,15 @@ static __attribute__((noinline)) void exec_pair(C55x *s, const Unit *u, uint32_t
     R = base;
     s->npc = next;
     s->branched = 0;
-    use_qualifiers(s, u->q2);
+    use_qualifiers(s, u->q2 | (s->reference ? 0x80 : 0));
     if (s->ea_mod && reads_moved(u->i2.id)) {
         for (int n = 0; n < 8; n++) {
             if (s->ea_mod & (1u << n)) {
                 R.ar[n] = r1.ar[n];
             }
         }
-        s->ea_base = &base;
+        memcpy(&ptrs, (uint8_t *)&base + offsetof(C55xRegs, t), sizeof(ptrs));
+        s->ea_base = &ptrs;
     }
     exec(s, &u->i2, u->p2, next);
     s->ea_base = NULL;
@@ -3001,79 +3305,94 @@ static __attribute__((noinline)) void exec_pair(C55x *s, const Unit *u, uint32_t
     r2 = R;
     merge_regs(&R, &base, &r1, &r2);
     s->in_pair = 0;
+    for (int k = 0; k < s->nmmr; k++) {
+        if (mmr_read(s, s->mmr_a[k]) != s->mmr_v[k]) {
+            s->pair_mmr++;              /* the limit described at UNIT_ONE */
+            break;
+        }
+    }
     for (int k = 0; k < s->npend; k++) {
         commit_write(s, s->pend[k].addr, s->pend[k].val, s->pend[k].io);
     }
 }
 
-/* One unit.  max > 1: a single repeat of a lone instruction may run up to max times at once (nothing can come between
- * its rounds: an interrupt waits for the end of the repeat). */
-static int step(C55x *s, int max, int debug)
+static void part_address(C55x *s, const Unit *u, int second, uint32_t next)
 {
-    s->trapped = 0;
-    if (!R.rpt_on && !s->xpart && check_interrupts(s)) {        /* not inside a single repeat [inferred] */
-        return C55X_OK;
+    const C55xInsn *in = second ? &u->i2 : &u->i1;
+    int ap = second ? u->ap2 : u->ap1;
+    use_qualifiers(s, (second ? u->q2 : u->q1) | (s->reference ? 0x80 : 0));
+    if (ap == AP_GENERAL || s->reference) {
+        exec_addr_phase(s, in, second ? u->p2 : u->pc, next);
+    } else if (ap != AP_NONE) {
+        s->ea_xy = in->xy;
+        smem_ea(s, B(1), EXT, ap == AP_LMEM ? 2 : 1);
     }
-    if (s->idle) {
-        return C55X_IDLE;
+}
+
+static inline void run_two(C55x *s, const C55xInsn *a, uint32_t pa, const C55xInsn *b, uint32_t pb, uint32_t next)
+{
+    use_qualifiers(s, 0);
+    exec(s, a, pa, next);
+    exec(s, b, pb, next);
+}
+
+static inline __attribute__((always_inline)) void run_unit(C55x *s, const Unit *u, uint32_t pc, uint32_t next)
+{
+    int kind = u->kind;
+    uint8_t ref = 0;
+    if (UNLIKELY(s->reference)) {
+        kind = kind == UNIT_ADDR12 || kind == UNIT_ADDR21 ? UNIT_ADDR : kind >= UNIT_12 && kind <= UNIT_21S ? UNIT_GENERAL : kind;
+        ref = 0x80;
     }
-    uint32_t pc = R.pc;
-    if (debug && debug_stop(s, pc)) {
-        return C55X_TRAP;
-    }
-    s->insn_pc = pc;
-    const Unit *u = get_unit(s, pc);
-    const C55xInsn *i1 = &u->i1, *i2 = &u->i2;
-    uint32_t len = u->len;
-    int have2 = u->have2;
-    if (!len) {
-        trap(s, pc, i1, "unknown or reserved opcode: no row in SPRU374G or SWPU067E Table 6-1 (a wrong PC, or an undocumented instruction)");
-        return C55X_TRAP;
-    }
-    uint32_t next = pc + len, p2 = u->p2;
-    s->npc = next;
-    s->branched = 0;
-    if (s->trace) {
-        emit_trace(s, i1, pc, "");
-        if (have2) {
-            emit_trace(s, i2, p2, " || ");
+    switch (kind) {
+    case UNIT_ONE:
+        use_qualifiers(s, u->q1 | ref);
+        exec(s, &u->i1, pc, next);
+        break;
+    case UNIT_12: case UNIT_21:
+        s->in_pair = 1;
+        s->npend = 0;
+        if (kind == UNIT_12) {
+            run_two(s, &u->i1, pc, &u->i2, u->p2, next);
+        } else {
+            run_two(s, &u->i2, u->p2, &u->i1, pc, next);
         }
-    }
-    int repeating = R.rpt_on, xpart = s->xpart;
-    s->xpart = 0;
-    if (xpart) {
-        use_qualifiers(s, u->q1);
-        exec_addr_phase(s, i1, pc, next);
-        if (have2) {
-            use_qualifiers(s, u->q2);
-            exec_addr_phase(s, i2, p2, next);
+        s->in_pair = 0;
+        for (int k = 0; k < s->npend; k++) {
+            commit_write(s, s->pend[k].addr, s->pend[k].val, s->pend[k].io);
         }
-    } else if (!have2) {
-        use_qualifiers(s, u->q1);
-        exec(s, i1, pc, next);
-        while (repeating && R.rptc && --max > 0 && !s->branched && !s->trapped && !s->yield && R.rpt_on) {
-            R.rptc--;
-            s->insns++;
-            exec(s, i1, pc, next);
-        }
-    } else if ((i2->id == OP_XCC || i2->id == OP_XCCPART) && i2->b[0] == 0x9E) {
+        break;
+    case UNIT_12S: run_two(s, &u->i1, pc, &u->i2, u->p2, next); break;
+    case UNIT_21S: run_two(s, &u->i2, u->p2, &u->i1, pc, next); break;
+    case UNIT_XCC:
         /* the condition is read before the instruction runs; false: the instruction does nothing */
-        if (cond(s, i2->b[1] & 0x7f)) {
-            use_qualifiers(s, u->q1);
-            exec(s, i1, pc, next);
-        } else if (i2->id == OP_XCCPART) {
-            use_qualifiers(s, u->q1);
-            exec_addr_phase(s, i1, pc, next);
+        if (cond(s, u->i2.b[1] & 0x7f)) {
+            use_qualifiers(s, u->q1 | ref);
+            exec(s, &u->i1, pc, next);
+        } else if (u->i2.id == OP_XCCPART) {
+            part_address(s, u, 0, next);
         }
-    } else if (is_addr_phase(i1->id) != is_addr_phase(i2->id)) {
-        exec_addr_pair(s, u, pc, next);
-    } else {
-        exec_pair(s, u, pc, next);
+        break;
+    case UNIT_ADDR: exec_addr_pair(s, u, pc, next); break;
+    case UNIT_ADDR12:
+        use_qualifiers(s, u->q1);
+        exec(s, &u->i1, pc, next);
+        use_qualifiers(s, u->q2);
+        exec(s, &u->i2, u->p2, next);
+        break;
+    case UNIT_ADDR21:
+        use_qualifiers(s, u->q2);
+        exec(s, &u->i2, u->p2, next);
+        use_qualifiers(s, u->q1);
+        exec(s, &u->i1, pc, next);
+        break;
+    default: exec_pair(s, u, pc, next); break;
     }
-    s->insns++;
-    if (s->trapped) {
-        return C55X_TRAP;
-    }
+}
+
+/* What follows a unit: a skipped one, a repeat, the end of a block repeat.  Returns the next PC */
+static uint32_t finish_unit(C55x *s, uint32_t pc, uint32_t next, int repeating)
+{
     uint32_t npc = s->npc, last = pc;   /* last: the unit that counts for the end of a block repeat */
     if (s->branched == 2) {             /* XCC false: skip the following unit */
         /* it was fetched all the same, so a loop that ends with it goes on [verified: the Nokia 6630's AMR encoder writes its
@@ -3103,6 +3422,7 @@ static int step(C55x *s, int max, int debug)
             uint16_t *brc = lv == 2 ? &R.brc1 : &R.brc0;
             if (*brc) {
                 (*brc)--;
+                s->looped = 1;
                 npc = lv == 2 ? R.rsa1 : R.rsa0;
                 break;
             }
@@ -3112,8 +3432,76 @@ static int step(C55x *s, int max, int debug)
             set_bit16(&R.st1, ST1_BRAF, R.loop_level != 0);
         }
     }
-    R.pc = npc & 0xFFFFFF;
+    return npc & 0xFFFFFF;
+}
+
+#ifdef C55X_X86
+#include "c55x_x86.h"
+#endif
+
+/* One unit.  max > 1: a single repeat of a lone instruction may run up to max times at once (nothing can come between
+ * its rounds: an interrupt waits for the end of the repeat). */
+static inline __attribute__((always_inline)) int step(C55x *s, int max, int debug)
+{
+    s->trapped = 0;
+    if (UNLIKELY(irq_pending(s)) && !R.rpt_on && !s->xpart && check_interrupts(s)) {        /* not inside a single repeat [inferred] */
+        return C55X_OK;
+    }
+    if (s->idle) {
+        return C55X_IDLE;
+    }
+    uint32_t pc = R.pc;
+    if (debug && debug_stop(s, pc)) {
+        return C55X_TRAP;
+    }
+    s->insn_pc = pc;
+    const Unit *u = get_unit(s, pc);
+    if (UNLIKELY(u->kind == UNIT_BAD)) {
+        trap(s, pc, &u->i1, "unknown or reserved opcode: no row in SPRU374G or SWPU067E Table 6-1 (a wrong PC, or an undocumented instruction)");
+        return C55X_TRAP;
+    }
+    uint32_t next = pc + u->len;
+    s->npc = next;
+    s->branched = 0;
+    if (debug && s->trace) {
+        emit_trace(s, &u->i1, pc, "");
+        if (u->have2) {
+            emit_trace(s, &u->i2, u->p2, " || ");
+        }
+    }
+    int repeating = R.rpt_on, xpart = s->xpart;
+    s->xpart = 0;
+    if (UNLIKELY(xpart)) {
+        part_address(s, u, 0, next);
+        if (u->have2) {
+            part_address(s, u, 1, next);
+        }
+    } else {
+        run_unit(s, u, pc, next);
+        if (UNLIKELY(repeating) && u->kind == UNIT_ONE) {
+            while (R.rptc && --max > 0 && !s->branched && !s->trapped && !s->yield && R.rpt_on) {
+                R.rptc--;
+                s->insns++;
+                exec(s, &u->i1, pc, next);
+            }
+        }
+    }
+    s->insns++;
+    if (s->trapped) {
+        return C55X_TRAP;
+    }
+    R.pc = finish_unit(s, pc, next, repeating);
     return s->idle ? C55X_IDLE : C55X_OK;
+}
+
+/* what may have happened between two calls */
+static void outside_changed(C55x *s)
+{
+    code_gen += !s->mem_private;
+    if (!s->mem_private || s->code_lines_seen != code_lines) {
+        c55x_pages_changed(s);
+        s->code_lines_seen = code_lines;
+    }
 }
 
 /* Runs up to max_insns units.  A loop that comes back to the same PC with the same registers, with no write and no
@@ -3121,22 +3509,55 @@ static int step(C55x *s, int max, int debug)
  * between two calls): the rest of the slice is skipped.  DSP/BIOS idles that way, polling IFR and IER. */
 int c55x_run(C55x *s, int max_insns)
 {
-    code_gen += !s->mem_private;
+    outside_changed(s);
     NO_INIT C55xRegs seen;
     int debug = debugging(s);
     uint64_t effects = 0;
     int have = 0;
-    for (uint64_t end = s->insns + (uint64_t)max_insns; s->insns < end;) {
+#ifdef C55X_X86
+    int jit_on = !debug && !s->reference && !s->no_jit && !s->watch_hi && jit_start();
+    mark_loop_end(s, R.rea0);
+    mark_loop_end(s, R.rea1);
+    s->link = NULL;
+#endif
+    uint64_t end = s->run_end = s->insns + (uint64_t)max_insns;
+    while (s->insns < end) {
         uint32_t pc = R.pc;
-        int r = step(s, debug ? 1 : (int)(end - s->insns), debug);
-        if (r != C55X_OK) {
-            return r;
+        if (UNLIKELY(s->pages_mpnmc != (R.st3 & ST3_MPNMC))) {
+            c55x_pages_changed(s);
+            s->pages_mpnmc = R.st3 & ST3_MPNMC;
+        }
+        s->looped = 0;
+#ifdef C55X_X86
+        const Block *b;
+        if (jit_on && !R.rpt_on && !s->xpart && !s->idle && (!irq_pending(s) || (R.st1 & ST1_INTM)) &&
+            (uint64_t)(b = find_block(s, pc))->n <= end - s->insns) {
+            s->brk = 0;
+            s->trapped = 0;
+            set_link(s, b);
+            b->fn(s);
+            if (UNLIKELY(s->trapped)) {
+                return C55X_TRAP;
+            }
+            if (UNLIKELY(s->idle)) {
+                return C55X_IDLE;
+            }
+            pc = s->insn_pc;
+        } else
+#endif
+        {
+            int r = debug ? step(s, 1, 1) : step(s, (int)(end - s->insns), 0);
+            if (r != C55X_OK) {
+                return r;
+            }
         }
         if (s->yield) {
             s->yield = 0;
             return C55X_OK;
         }
-        if (R.pc <= pc && !R.rpt_on && !s->xpart) {
+        if (s->looped) {
+            have = 0;                   /* BRCx went down: not the state of any earlier round */
+        } else if (R.pc <= pc && !R.rpt_on && !s->xpart) {
             if (have && s->effects == effects && !memcmp(&seen, &R, sizeof(seen))) {
                 s->spins++;
                 return C55X_OK;
@@ -3151,9 +3572,11 @@ int c55x_run(C55x *s, int max_insns)
 
 int c55x_step(C55x *s)
 {
-    code_gen += !s->mem_private;
+    outside_changed(s);
     return step(s, 1, debugging(s));
 }
+
+int c55x_page_has_code(uint32_t byte_addr) { return page_has_code((byte_addr & 0xFFFFFF) / (C55X_PAGE_WORDS * 2)); }
 
 void c55x_code_changed(void) { code_gen++; }
 
@@ -3188,8 +3611,11 @@ void c55x_reset_vec(C55x *s, uint32_t va)
 {
     const C55xBus *bus = s->bus;
     int trace = s->trace;
+    int ref = s->reference, no_jit = s->no_jit;
     c55x_init(s, bus);
     s->trace = trace;
+    s->reference = ref;
+    s->no_jit = no_jit;
     /* reset values [V spru371 fig 2-16]; MPNMC (ST3 bit 6) depends on pins: 0 here */
     R.st0 = ST0_TC1 | ST0_TC2 | ST0_CARRY;
     R.st1 = ST1_XF | ST1_INTM | ST1_SXMD | ST1_C54CM;

@@ -88,7 +88,12 @@ status. X-Loader clears ARM_SYSST, so NoLo gets it from the words the boot ROM l
   LCD DMA's speed; each is marked where it is in the code.
 - [doubt] The volume's exponent: read as a signed power of two from two clients' values only.
 - [verified] With `--dsp c55x` the Video player of OS 2005 plays File manager > Video clips > `IceAge2_trailer`: picture (YUV
-  4:2:2 through the HWA742), position, close and reopen. About 0.17 of real time on an i9-9820X, so the sound stutters
-  and the position runs slow. What was wrong on the way: `src/c55x/README.md` "Bugs that took long to find".
+  4:2:2 through the HWA742), position, close and reopen, in real time on an idle i9-9820X (2026-12-24, recompiler; 0.17
+  before). With other emulators running it falls to 0.8: the sound can stutter and the position runs slow.
+  What was wrong on the way: `src/c55x/README.md` "Bugs that took long to find".
+- [doubt] The trailer's first open after a boot fails with "Unable to open. File format not supported.", the second one
+  plays, later ones sometimes say "Unable to perform operation. Try again." (OK and open it again). [verified] The same
+  with the recompiler, the interpreter and the core before both, in each of 8 boots. The DSP's answers match those of a
+  good run and the ARM side's player ends the decoder task [inferred: a race in the player, or a gateway detail of ours].
 - `date` in a shell does not set Retu's clock; the wizard and the control panel do [I]. A device whose date was never set
   starts in 1970 (OS 2006) or 2005 (OS 2005).
