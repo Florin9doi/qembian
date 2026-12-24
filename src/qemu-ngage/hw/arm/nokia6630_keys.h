@@ -121,6 +121,101 @@ typedef struct {
 }
 
 /*
+ * The other S60 3rd Edition phones on the E61i's board: the same scan code, scan code = table[step + row * steps]
+ * [V Ghidra]; the tables below are generated from their ROMs. The E70's list is its keypad for the closed phone; the
+ * QWERTY half behind an I2C keyboard chip is not there.
+ */
+/* Nokia N80 (ekeyp.dll table 0xF8070918, 4 steps x 7 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xAB F10 = 0xBA */
+#define RM92_KEYS(Q) { \
+    { Q(BACKSPACE), 6, 2, 0x01 }, { Q(LEFT), 0, 2, 0x0e }, { Q(RIGHT), 0, 3, 0x0f }, { Q(UP), 1, 2, 0x10 }, \
+    { Q(DOWN), 1, 3, 0x11 }, { Q(F6), 6, 1, 0x12 }, { Q(KP_MULTIPLY), 4, 1, 0x2a }, { Q(F7), 4, 1, 0x2a }, \
+    { Q(0), 6, 0, 0x30 }, { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, \
+    { Q(4), 5, 3, 0x34 }, { Q(5), 3, 0, 0x35 }, { Q(6), 3, 3, 0x36 }, { Q(7), 2, 0, 0x37 }, \
+    { Q(8), 2, 3, 0x38 }, { Q(9), 4, 0, 0x39 }, { Q(KP_DIVIDE), 4, 3, 0x7f }, { Q(F8), 4, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 1, 0xa5 }, { Q(RET), 1, 0, 0xa7 }, { Q(KP_ENTER), 1, 0, 0xa7 }, \
+    { Q(F5), 6, 3, 0xb4 }, { Q(F3), 1, 1, 0xc4 }, { Q(F4), 5, 0, 0xc5 }, { Q(ESC), 5, 0, 0xc5 }, \
+    { Q(F9), 4, 2, 0xab }, { Q(F10), 5, 2, 0xba }, \
+}
+
+/* Nokia N92 (ekeyp.dll table 0xF80619C8, 6 steps x 6 rows) [V]; side keys by scan code only [I which]:
+ * F15 = 0xB9 F14 = 0xB8 F16 = 0xBA F11 = 0xAB F13 = 0xB7 F9 = 0xA2 F17 = 0xE0 F12 = 0xB6 F10 = 0xA3 */
+#define RM100_KEYS(Q) { \
+    { Q(BACKSPACE), 0, 2, 0x01 }, { Q(LEFT), 1, 0, 0x0e }, { Q(RIGHT), 0, 1, 0x0f }, { Q(UP), 0, 0, 0x10 }, \
+    { Q(DOWN), 1, 1, 0x11 }, { Q(KP_MULTIPLY), 5, 0, 0x2a }, { Q(F7), 5, 0, 0x2a }, { Q(0), 5, 2, 0x30 }, \
+    { Q(1), 2, 0, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, { Q(4), 3, 0, 0x34 }, \
+    { Q(5), 3, 1, 0x35 }, { Q(6), 3, 2, 0x36 }, { Q(7), 4, 0, 0x37 }, { Q(8), 4, 1, 0x38 }, \
+    { Q(9), 4, 2, 0x39 }, { Q(KP_DIVIDE), 5, 3, 0x7f }, { Q(F8), 5, 3, 0x7f }, { Q(F1), 0, 4, 0xa4 }, \
+    { Q(F2), 1, 4, 0xa5 }, { Q(RET), 1, 2, 0xa7 }, { Q(KP_ENTER), 1, 2, 0xa7 }, { Q(F5), 1, 3, 0xb4 }, \
+    { Q(F3), 4, 4, 0xc4 }, { Q(F4), 2, 4, 0xc5 }, { Q(ESC), 2, 4, 0xc5 }, { Q(F9), 4, 5, 0xa2 }, \
+    { Q(F10), 5, 5, 0xa3 }, { Q(F11), 3, 5, 0xab }, { Q(F12), 5, 4, 0xb6 }, { Q(F13), 4, 3, 0xb7 }, \
+    { Q(F14), 3, 3, 0xb8 }, { Q(F15), 2, 3, 0xb9 }, { Q(F16), 3, 4, 0xba }, { Q(F17), 5, 1, 0xe0 }, \
+}
+
+/* Nokia N73 (ekeyp.dll table 0xF8061990, 5 steps x 7 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xA2 F14 = 0xE6 F11 = 0xBA F12 = 0xE2 F13 = 0xE3 F10 = 0xA3 */
+#define RM133_KEYS(Q) { \
+    { Q(BACKSPACE), 6, 2, 0x01 }, { Q(LEFT), 1, 1, 0x0e }, { Q(RIGHT), 1, 4, 0x0f }, { Q(UP), 1, 2, 0x10 }, \
+    { Q(DOWN), 1, 3, 0x11 }, { Q(F6), 6, 1, 0x12 }, { Q(KP_MULTIPLY), 4, 1, 0x2a }, { Q(F7), 4, 1, 0x2a }, \
+    { Q(0), 6, 0, 0x30 }, { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, \
+    { Q(4), 5, 3, 0x34 }, { Q(5), 3, 0, 0x35 }, { Q(6), 3, 3, 0x36 }, { Q(7), 2, 0, 0x37 }, \
+    { Q(8), 2, 3, 0x38 }, { Q(9), 4, 0, 0x39 }, { Q(KP_DIVIDE), 4, 3, 0x7f }, { Q(F8), 4, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 1, 0xa5 }, { Q(RET), 1, 0, 0xa7 }, { Q(KP_ENTER), 1, 0, 0xa7 }, \
+    { Q(F5), 6, 3, 0xb4 }, { Q(F3), 0, 2, 0xc4 }, { Q(F4), 5, 0, 0xc5 }, { Q(ESC), 5, 0, 0xc5 }, \
+    { Q(F9), 2, 4, 0xa2 }, { Q(F10), 6, 4, 0xa3 }, { Q(F11), 4, 2, 0xba }, { Q(F12), 5, 1, 0xe2 }, \
+    { Q(F13), 5, 2, 0xe3 }, { Q(F14), 3, 1, 0xe6 }, \
+}
+
+/* Nokia N71 (ekeyp.dll table 0xF80608E8, 4 steps x 7 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xAA F10 = 0xBA */
+#define RM67_KEYS(Q) { \
+    { Q(BACKSPACE), 6, 2, 0x01 }, { Q(LEFT), 0, 2, 0x0e }, { Q(RIGHT), 0, 3, 0x0f }, { Q(UP), 1, 2, 0x10 }, \
+    { Q(DOWN), 1, 3, 0x11 }, { Q(F6), 6, 1, 0x12 }, { Q(KP_MULTIPLY), 4, 1, 0x2a }, { Q(F7), 4, 1, 0x2a }, \
+    { Q(0), 6, 0, 0x30 }, { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, \
+    { Q(4), 5, 3, 0x34 }, { Q(5), 3, 0, 0x35 }, { Q(6), 3, 3, 0x36 }, { Q(7), 2, 0, 0x37 }, \
+    { Q(8), 2, 3, 0x38 }, { Q(9), 4, 0, 0x39 }, { Q(KP_DIVIDE), 4, 3, 0x7f }, { Q(F8), 4, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 1, 0xa5 }, { Q(RET), 1, 0, 0xa7 }, { Q(KP_ENTER), 1, 0, 0xa7 }, \
+    { Q(F5), 6, 3, 0xb4 }, { Q(F3), 1, 1, 0xc4 }, { Q(F4), 5, 0, 0xc5 }, { Q(ESC), 5, 0, 0xc5 }, \
+    { Q(F9), 5, 1, 0xaa }, { Q(F10), 5, 2, 0xba }, \
+}
+
+/* Nokia N91 (ekeyp.dll table 0xF8061BA8, 5 steps x 7 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xA2 F10 = 0xA3 F14 = 0xB8 F13 = 0xB7 F11 = 0xAA F15 = 0xB9 F12 = 0xB6 */
+#define RM43_KEYS(Q) { \
+    { Q(BACKSPACE), 6, 2, 0x01 }, { Q(LEFT), 0, 2, 0x0e }, { Q(RIGHT), 0, 3, 0x0f }, { Q(UP), 1, 2, 0x10 }, \
+    { Q(DOWN), 1, 3, 0x11 }, { Q(F6), 6, 1, 0x12 }, { Q(KP_MULTIPLY), 4, 1, 0x2a }, { Q(F7), 4, 1, 0x2a }, \
+    { Q(0), 6, 0, 0x30 }, { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, \
+    { Q(4), 5, 3, 0x34 }, { Q(5), 3, 0, 0x35 }, { Q(6), 3, 3, 0x36 }, { Q(7), 2, 0, 0x37 }, \
+    { Q(8), 2, 3, 0x38 }, { Q(9), 4, 0, 0x39 }, { Q(KP_DIVIDE), 4, 3, 0x7f }, { Q(F8), 4, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 1, 0xa5 }, { Q(RET), 1, 0, 0xa7 }, { Q(KP_ENTER), 1, 0, 0xa7 }, \
+    { Q(F5), 6, 3, 0xb4 }, { Q(F3), 1, 1, 0xc4 }, { Q(F4), 5, 0, 0xc5 }, { Q(ESC), 5, 0, 0xc5 }, \
+    { Q(F9), 0, 4, 0xa2 }, { Q(F10), 1, 4, 0xa3 }, { Q(F11), 5, 1, 0xaa }, { Q(F12), 5, 4, 0xb6 }, \
+    { Q(F13), 4, 4, 0xb7 }, { Q(F14), 4, 2, 0xb8 }, { Q(F15), 5, 2, 0xb9 }, \
+}
+
+/* Nokia E70 (ekeyp.dll table 0xF806F4D8, 7 steps x 7 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xAA */
+#define RM10_KEYS(Q) { \
+    { Q(BACKSPACE), 0, 5, 0x01 }, { Q(LEFT), 4, 5, 0x0e }, { Q(RIGHT), 4, 2, 0x0f }, { Q(UP), 4, 4, 0x10 }, \
+    { Q(DOWN), 4, 3, 0x11 }, { Q(F6), 5, 3, 0x12 }, { Q(KP_MULTIPLY), 3, 3, 0x2a }, { Q(F7), 3, 3, 0x2a }, \
+    { Q(0), 2, 3, 0x30 }, { Q(1), 3, 0, 0x31 }, { Q(2), 2, 0, 0x32 }, { Q(3), 1, 0, 0x33 }, \
+    { Q(4), 3, 1, 0x34 }, { Q(5), 2, 1, 0x35 }, { Q(6), 1, 1, 0x36 }, { Q(7), 3, 2, 0x37 }, \
+    { Q(8), 2, 2, 0x38 }, { Q(9), 1, 2, 0x39 }, { Q(KP_DIVIDE), 1, 3, 0x7f }, { Q(F8), 1, 3, 0x7f }, \
+    { Q(F1), 3, 6, 0xa4 }, { Q(F2), 2, 6, 0xa5 }, { Q(RET), 4, 1, 0xa7 }, { Q(KP_ENTER), 4, 1, 0xa7 }, \
+    { Q(F5), 5, 2, 0xb4 }, { Q(F3), 3, 5, 0xc4 }, { Q(F4), 5, 4, 0xc5 }, { Q(ESC), 5, 4, 0xc5 }, \
+    { Q(F9), 5, 5, 0xaa }, \
+}
+
+/*
+ * The E70's joystick is on five GPIO lines, active low (ekeyp.dll 0xF806F380: lines 30 33 34 35 39, bits 10 08 02 04 01)
+ * [V table; which direction: the code table behind it, 0xF806F38A, I]. The arrows use the matrix.
+ */
+#define RM10_GPIO_KEYS(Q) { \
+    { Q(KP_5), 1, 14, 0xa7 }, { Q(KP_4), 2, 1, 0x0e }, { Q(KP_8), 2, 2, 0x10 }, { Q(KP_6), 2, 3, 0x0f }, \
+    { Q(KP_2), 2, 7, 0x11 }, \
+}
+
+/*
  * The E61i's joystick contacts are also on five GPIO lines, active low [V Ghidra, ekeyp.dll]; they only have to idle
  * high, the arrows go through the matrix. Directions [I].
  */

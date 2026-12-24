@@ -26,6 +26,7 @@
 #include "nokia6630_soc.h"
 #include "nokia6630_gpt.h"
 #include "nokia6630_nand.h"
+#include "nokia6630_dcs.h"
 #include "nokia6630_lcd.h"
 #include "nokia6630_ssi.h"
 #include "ngage_isi.h"
@@ -369,7 +370,7 @@ static void display_reset(void *opaque)
     panel_invalidate(s);
 }
 
-void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl)
+void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl, bool raw)
 {
     Rm1Display *s = g_new0(Rm1Display, 1);
 
@@ -377,6 +378,7 @@ void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned 
     s->l.w = w;
     s->l.h = h;
     s->l.ctrl = ctrl;
+    s->l.raw = raw;
 
     s->l.mem_read = lcd_mem_read;
     rm1_lcd_reset(&s->l);
@@ -749,6 +751,56 @@ static uint32_t rm1_spi_answer(uint8_t last_cmd)
     return last_cmd == 0x04 ? RM1_SPI_ID : 0;
 }
 
+/*
+ * The panels' bit-banged reads (nokia6630_dcs.h): clock MPUIO 1, data GPIO 46, chip select MPUIO 2 (device 1) and GPIO 44
+ * (device 3) [V tables at 0xF80B6D14 / 6D24 of the N92's ROM].
+ */
+static Rm1Dcs rm1_dcs[2];               /* devices 1 and 3 */
+static bool rm1_dcs_live, rm1_dcs_data, rm1_dcs_cs3 = true;
+
+static void dcs_clock(void *opaque, int n, int level)
+{
+    for (int i = 0; i < 2; i++) {
+        bool out;
+
+        if (rm1_dcs_clock(&rm1_dcs[i], level, rm1_dcs_data, &out)) {
+            rm1_gpio_set_input(2, 14, out);
+        }
+    }
+}
+
+static void dcs_select1(void *opaque, int n, int level)
+{
+    rm1_dcs_select(&rm1_dcs[0], level);
+}
+
+static void dcs_gpio3(void *opaque, uint16_t out)
+{
+    bool cs = out >> 12 & 1;
+
+    rm1_dcs_data = out >> 14 & 1;
+    if (cs != rm1_dcs_cs3) {
+        rm1_dcs_cs3 = cs;
+        rm1_dcs_select(&rm1_dcs[1], cs);
+    }
+}
+
+static void dcs_reset_cb(void *opaque)
+{
+    rm1_dcs_reset(&rm1_dcs[0]);
+    rm1_dcs_reset(&rm1_dcs[1]);
+}
+
+void rm1_dcs_init(struct omap_mpu_state_s *mpu, uint32_t low1)
+{
+    rm1_dcs[0].low = low1;
+    rm1_dcs_live = true;
+    omap_mpuio_out_set(mpu->mpuio, 1, qemu_allocate_irq(dcs_clock, NULL, 0));
+    omap_mpuio_out_set(mpu->mpuio, 2, qemu_allocate_irq(dcs_select1, NULL, 0));
+    rm1_gpio_set_output_hook(2, dcs_gpio3, NULL);
+    qemu_register_reset(dcs_reset_cb, NULL);
+}
+
 static void spi_update(Rm1Spi *s)
 {
     qemu_set_irq(s->irq, (s->r[0x18 / 4] & s->r[0x1c / 4] & 0xf) != 0);
@@ -762,6 +814,11 @@ static void spi_send(Rm1Spi *s, unsigned dev, unsigned bits, uint32_t tx)
     qemu_log_mask(LOG_UNIMP, "nokia6630: SPI dev%u tx %u bits %x\n", dev, bits, tx);
     if (bits == 9 && !(tx & 0x100)) {
         s->last_cmd[dev & 7] = tx;
+    }
+    if (rm1_dcs_live && (dev == 1 || dev == 3) && bits >= 9 && (bits % 9) == 0) {
+        for (int i = (int)bits / 9 - 1; i >= 0; i--) {
+            rm1_dcs_word(&rm1_dcs[dev >> 1], (tx >> (9 * i)) & 0x1ff);
+        }
     }
     if (s->tx_hook[dev & 7] && bits >= 9 && (bits % 9) == 0) {
         for (int i = (int)bits / 9 - 1; i >= 0; i--) {
@@ -1132,6 +1189,13 @@ static const Rm1GpioKey rm1_gpio_keys_n90[] = RM42_GPIO_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_e61i[] = RM227_KEYS(RM1_Q);
 static const Rm1GpioKey rm1_gpio_keys_e61i[] = RM227_GPIO_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_e60[] = RM49_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n80[] = RM92_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n92[] = RM100_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n73[] = RM133_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n71[] = RM67_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n91[] = RM43_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_e70[] = RM10_KEYS(RM1_Q);
+static const Rm1GpioKey rm1_gpio_keys_e70[] = RM10_GPIO_KEYS(RM1_Q);
 static const Rm1Key *rm1_keys;
 static unsigned rm1_nkeys;
 static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), outside the matrix */
@@ -1177,6 +1241,27 @@ static const QemuInputHandler rm1_key_handler = {
 #define RM42_KBC_SCAN_END 0x04
 extern int omap_mpu_timer_hold_cols;
 
+static uint16_t rm1_mpuio_high;
+
+static void mpuio_inputs_reset(void *opaque)
+{
+    qemu_irq *in = omap_mpuio_in_get(rm1_mpuio);
+
+    for (int i = 0; i < 16; i++) {
+        if (rm1_mpuio_high >> i & 1) {
+            qemu_irq_raise(in[i]);
+        }
+    }
+}
+
+/* at every reset, after QEMU's own (registered before this), which clears the inputs: set once here, the Nokia N73's lens
+ * cover read "open" and the phone started its camera by itself */
+void rm1_mpuio_inputs(uint16_t high)
+{
+    rm1_mpuio_high = high;
+    qemu_register_reset(mpuio_inputs_reset, NULL);
+}
+
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
 {
     static const struct {
@@ -1192,6 +1277,13 @@ void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
         [RM1_KEYS_E61I] = { rm1_keys_e61i, ARRAY_SIZE(rm1_keys_e61i),
                             rm1_gpio_keys_e61i, ARRAY_SIZE(rm1_gpio_keys_e61i) },
         [RM1_KEYS_E60]  = { rm1_keys_e60, ARRAY_SIZE(rm1_keys_e60) },
+        [RM1_KEYS_N80]  = { rm1_keys_n80, ARRAY_SIZE(rm1_keys_n80) },
+        [RM1_KEYS_N92]  = { rm1_keys_n92, ARRAY_SIZE(rm1_keys_n92) },
+        [RM1_KEYS_N73]  = { rm1_keys_n73, ARRAY_SIZE(rm1_keys_n73) },
+        [RM1_KEYS_N71]  = { rm1_keys_n71, ARRAY_SIZE(rm1_keys_n71) },
+        [RM1_KEYS_N91]  = { rm1_keys_n91, ARRAY_SIZE(rm1_keys_n91) },
+        [RM1_KEYS_E70]  = { rm1_keys_e70, ARRAY_SIZE(rm1_keys_e70),
+                            rm1_gpio_keys_e70, ARRAY_SIZE(rm1_gpio_keys_e70) },
     };
 
     rm1_keys = lists[variant].keys;

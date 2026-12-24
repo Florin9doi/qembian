@@ -22,11 +22,20 @@
  *  rm42_lcd_early_logo_doubled: with 2A = 0x81 (the start-up logo, CPU FIFO) each unit is one RGB565 pixel (paired,
  *    the logo came out twice, side by side, in the top half, in pink).
  *  rm42_lcd_reads_zero: register reads answer 0 (no DCS RDDID queue).
+ * Nokia N92 / N71 (docs/devices/nokia-n92-rm100/bring-up.md):
+ *  rm100_window_draws_at_once: the N92 sends no 48: pixels after register 38 were dropped (black main display).
+ *  rm100_panel_status_loop: a DCS panel's status read (09, bit-banged) and the controller's registers 14 / 24 answered 0;
+ *    the driver took both displays for crashed and set them up again twice a second, and lost what was drawn meanwhile.
+ *  rm10_uart_mdr1_readback (Nokia E70): euart.pdd waits until UART3's MDR1 reads back 7; only UART1 had the register and the
+ *    phone stopped at the NOKIA logo.
  */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../src/qemu-ngage/hw/arm/nokia6630_lcd.h"
 #include "../src/qemu-ngage/hw/arm/nokia6630_ssi.h"
+#include "../src/qemu-ngage/hw/arm/nokia6630_dcs.h"
+#include "../src/qemu-ngage/hw/arm/nokia6630_uartext.h"
 
 static uint8_t guest[0x40000];
 
@@ -270,8 +279,117 @@ static void ssi_tests(void)
     assert(rm1_ssi_isi_len(msg, 12) == 10);
 }
 
+/* d_display.ldd's bit-banged read: command out, then N bytes in (a dummy clock when N > 1) */
+static uint32_t dcs_read(Rm1Dcs *p, uint8_t cmd, unsigned n)
+{
+    uint32_t v = 0;
+    bool line = false;
+
+    rm1_dcs_select(p, true);
+    rm1_dcs_clock(p, false, false, &line);
+    rm1_dcs_select(p, false);
+    for (int b = 8; b >= 0; b--) {
+        rm1_dcs_clock(p, false, cmd >> b & 1, &line);
+        rm1_dcs_clock(p, true, cmd >> b & 1, &line);
+    }
+    rm1_dcs_clock(p, false, false, &line);
+    if (n > 1) {
+        rm1_dcs_clock(p, true, false, &line);
+        rm1_dcs_clock(p, false, false, &line);
+    }
+    for (unsigned i = 0; i < 8 * n; i++) {
+        rm1_dcs_clock(p, true, false, &line);
+        v = v << 1 | line;
+        rm1_dcs_clock(p, false, false, &line);
+    }
+    rm1_dcs_select(p, true);
+    return v;
+}
+
+static void rm100_panel_status_loop(void)
+{
+    static const uint16_t up[] = { 0x3a, 0x105, 0x36, 0x100, 0x11, 0x13, 0x29 };
+    static const uint8_t v[8] = { 1, 2, 3, 4, 5, 6, 7, 0x81 };
+    Rm1Dcs p = { 0 };
+    Rm1Lcd *l = calloc(1, sizeof(*l));
+
+    rm1_dcs_reset(&p);
+    for (unsigned i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
+        rm1_dcs_word(&p, up[i]);
+    }
+    assert(dcs_read(&p, 0x04, 3) == 0x290015);
+    assert(dcs_read(&p, 0x09, 4) == 0x80530400);
+    rm1_dcs_word(&p, 0x12);
+    assert(dcs_read(&p, 0x09, 4) == 0x80560400);
+    rm1_dcs_word(&p, 0x39);
+    assert(dcs_read(&p, 0x09, 4) == 0x805e0400);
+    rm1_dcs_word(&p, 0x13);
+    rm1_dcs_word(&p, 0x38);
+    rm1_dcs_word(&p, 0x36);
+    rm1_dcs_word(&p, 0x1d4);
+    rm1_dcs_word(&p, 0x3a);
+    rm1_dcs_word(&p, 0x107);
+    p.low = 0x1e;
+    assert(dcs_read(&p, 0x09, 4) == (0x8073041e | 0x68000000));
+
+    l->ctrl = l->raw = true;
+    l->w = 240;
+    l->h = 320;
+    rm1_lcd_reset(l);
+    dcs(l, 0x24, v + 4, 4);
+    dcs(l, 0x14, v, 4);
+    dcs(l, 0x24, NULL, 0);
+    for (int i = 4; i < 8; i++) {
+        assert(rm1_sossi_read(l, 0x10) == v[i]);
+    }
+    dcs(l, 0x2a, v, 1);                             /* the last byte of 24..2A is register 2A */
+    dcs(l, 0x24, NULL, 0);
+    for (int i = 4; i < 7; i++) {
+        assert(rm1_sossi_read(l, 0x10) == v[i]);
+    }
+    assert(rm1_sossi_read(l, 0x10) == 1);
+    free(l);
+}
+
+static void rm100_window_draws_at_once(void)
+{
+    static const uint8_t win[8] = { 10, 0, 20, 0, 11, 0, 21, 0 };
+    Rm1Lcd *l = calloc(1, sizeof(*l));
+
+    l->ctrl = l->raw = true;
+    l->w = 240;
+    l->h = 320;
+    rm1_lcd_reset(l);
+    dcs(l, 0x38, win, 8);
+    for (int i = 0; i < 4; i++) {
+        rm1_sossi_write(l, 0x10, 0x112233 + i);
+    }
+    assert(l->fb[20 * 240 + 10] == 0x112233 && l->fb[20 * 240 + 11] == 0x112234);
+    assert(l->fb[21 * 240 + 10] == 0x112235 && l->fb[21 * 240 + 11] == 0x112236);
+    free(l);
+}
+
+static void rm10_uart_mdr1_readback(void)
+{
+    uint8_t r[RM227_UART_SIZE];
+
+    assert(rm227_uart_base[0] == 0xfffb0000 && rm227_uart_base[1] == 0xfffb0800 && rm227_uart_base[2] == 0xfffb9800);
+    rm227_uart_ext_reset(r);
+    assert(rm227_uart_ext_read(r, 0) == 7);
+    rm227_uart_ext_write(r, 0, 0);
+    assert(rm227_uart_ext_read(r, 0) == 0);
+    rm227_uart_ext_write(r, 0, 7);
+    assert(rm227_uart_ext_read(r, 0) == 7);
+    assert(rm227_uart_ext_read(r, 0x58 - RM227_UART_EXT) == 1);
+    rm227_uart_ext_write(r, 0x100, 5);              /* past the end: ignored */
+    assert(rm227_uart_ext_read(r, 0x100) == 0);
+}
+
 int main(void)
 {
+    rm100_window_draws_at_once();
+    rm100_panel_status_loop();
+    rm10_uart_mdr1_readback();
     lcd_tests();
     lcd_ctrl_tests();
     ssi_tests();

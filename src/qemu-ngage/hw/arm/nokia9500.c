@@ -50,6 +50,7 @@
 #include "nokia9500_cam.h"
 #include "nokia7710_input.h"
 #include "nokia6630_soc.h"
+#include "nokia6630_uartext.h"
 #include "nokia770_dsp.h"
 #include "nokia9500_ir.h"
 #include "ngage_irlink.h"
@@ -1455,6 +1456,11 @@ typedef struct Rm1Phone {
     int keys;                               /* ekeyp.dll's key list (nokia6630_keys.h): RM1_KEYS_6630 / _N70 / _N90 */
     bool dsp;                               /* its DSP program (baseimage.dof) runs on the C55x core */
     bool wlan;                              /* a Wi-Fi chip on McBSP2 (nokia6630_wlan.c) */
+    bool lcd_raw;                           /* lcd_ctrl without the 48 command (nokia6630_lcd.h) */
+    bool dcs_reads;                         /* DCS panels on the SPI pins that d_display.ldd reads back (nokia6630_dcs.h) */
+    uint32_t dcs_low;                       /* the main one's extra status bits */
+    uint64_t gpio_high;                     /* GPIO inputs (0-63) that rest high: lid, slide, cover contacts */
+    uint16_t mpuio_high;                    /* the same for the MPUIO inputs */
 } Rm1Phone;
 static const Rm1Phone *rm1_phone;
 
@@ -1634,7 +1640,7 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     memory_region_add_subregion(sys, OMAP_EMIFF_BASE, machine->ram);
     mpu = omap1610_mpu_init(machine->ram, machine->cpu_type);
     rm1_gptimers_init(sys, mpu);
-    rm1_display_init(sys, mpu, ph->lcd_w, ph->lcd_h, ph->lcd_ctrl);
+    rm1_display_init(sys, mpu, ph->lcd_w, ph->lcd_h, ph->lcd_ctrl, ph->lcd_raw);
     rm1_gpio_init(sys, mpu);
     if (ph->camera) {
         rm1_cam_init(sys, mpu, ph->camera);
@@ -1650,6 +1656,9 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     if (ph->omap1710) {
         rm1_omap1710_ids(sys);
         rm1_spi_init(sys, mpu);
+        if (ph->dcs_reads) {
+            rm1_dcs_init(mpu, ph->dcs_low);
+        }
     }
     if (ph->wlan) {
         rm1_wlan_init(sys, mpu);
@@ -1794,6 +1803,17 @@ static const Rm1Phone rm1_phone_e61i = { "nokiae61i", "eka1/rm227/core", rm1_pat
 /* Nokia E60 (RM-49 V 3.0633.09.04): the E61i's software and board; the display is the N90's kind (genericlcd_lcd.ldd,
  * 352x416 behind a controller), its own keypad (docs/devices/nokia-e60-rm49/bring-up.md) */
 static const Rm1Phone rm1_phone_e60 = { "nokiae60", "eka1/rm49/core", rm1_patches_none, true, 352, 416, true, RM1_CAM_NONE, RM1_KEYS_E60, true, true };
+/*
+ * The other S60 3rd Edition phones (Symbian 9.1) on the E61i's board: image folder, screen, keypad, Wi-Fi chip and NAND
+ * (docs/devices/nokia-<id>/bring-up.md). No core patches. The contacts are switch.dll's table: 28-byte entries {0 GPIO /
+ * 1 MPUIO, pin, kind, scan codes for active / not, active level, switch} [V, all six ROMs].
+ */
+static const Rm1Phone rm1_phone_n80 = { "nokian80", "eka1/rm92/core", rm1_patches_none, true, 352, 416, true, RM1_CAM_NONE, RM1_KEYS_N80, true, true };
+static const Rm1Phone rm1_phone_n92 = { "nokian92", "eka1/rm100/core", rm1_patches_none, true, 240, 320, true, RM1_CAM_NONE, RM1_KEYS_N92, true, true, .lcd_raw = true, .dcs_reads = true, .dcs_low = 0x1e, .gpio_high = 1ull << 31 /* the lid open; 32 = the screen turned */ };
+static const Rm1Phone rm1_phone_n73 = { "nokian73", "eka1/rm133/core", rm1_patches_none, true, 240, 320, false, RM1_CAM_NONE, RM1_KEYS_N73, true, false, .mpuio_high = 1 << 1 /* the lens cover closed */ };
+static const Rm1Phone rm1_phone_n71 = { "nokian71", "eka1/rm67/core", rm1_patches_none, true, 240, 320, false, RM1_CAM_NONE, RM1_KEYS_N71, true, false, .dcs_reads = true, .gpio_high = 1ull << 10 /* the lid open */ };
+static const Rm1Phone rm1_phone_n91 = { "nokian91", "eka1/rm43/core", rm1_patches_none, true, 176, 208, false, RM1_CAM_NONE, RM1_KEYS_N91, true, true, .gpio_high = 1ull << 32 /* low: the keys are locked */ };
+static const Rm1Phone rm1_phone_e70 = { "nokiae70", "eka1/rm10/core", rm1_patches_none, true, 352, 416, true, RM1_CAM_NONE, RM1_KEYS_E70, true, true, .gpio_high = 1ull << 9 /* folded: the portrait phone */ };
 
 static void nokia6630_init(MachineState *machine)
 {
@@ -1864,52 +1884,55 @@ static void e61i_pll_reset(void *opaque)
     address_space_stw_le(&address_space_memory, 0xfffecf00, 0x2bb1, MEMTXATTRS_UNSPECIFIED, NULL);
 }
 
-/*
- * UART1 (the Bluetooth chip's) above the 16550 registers QEMU has: the OMAP's own ones, MDR1 (0x20) first. The driver
- * (bc02_uart1, 0xF809E8CC) writes MDR1 = 7 (off) and reads it back with interrupts' DFCs held until it is there [V]: with
- * nothing mapped the whole phone stopped when Bluetooth's port closed. Kept as written; SYSS (0x58) reads "reset done".
- */
-static uint8_t e61i_uart1_ext[0x80];
+/* the UARTs' OMAP registers: nokia6630_uartext.h */
+static uint8_t e61i_uart_ext[RM227_UARTS][RM227_UART_SIZE];
 
-static uint64_t e61i_uart1_ext_read(void *opaque, hwaddr addr, unsigned size)
+static uint64_t e61i_uart_ext_read(void *opaque, hwaddr addr, unsigned size)
 {
-    addr += 0x20;
-    return addr == 0x58 ? 1 : addr == 0x44 ? 0 : addr < sizeof(e61i_uart1_ext) ? e61i_uart1_ext[addr] : 0;
+    return rm227_uart_ext_read(opaque, addr);
 }
 
-static void e61i_uart1_ext_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+static void e61i_uart_ext_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
-    if (addr + 0x20 < sizeof(e61i_uart1_ext)) {
-        e61i_uart1_ext[addr + 0x20] = val;
-    }
+    rm227_uart_ext_write(opaque, addr, val);
 }
 
-static const MemoryRegionOps e61i_uart1_ext_ops = {
-    .read = e61i_uart1_ext_read,
-    .write = e61i_uart1_ext_write,
+static const MemoryRegionOps e61i_uart_ext_ops = {
+    .read = e61i_uart_ext_read,
+    .write = e61i_uart_ext_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
-static void e61i_uart1_ext_reset(void *opaque)
+static void e61i_uart_ext_reset(void *opaque)
 {
-    memset(e61i_uart1_ext, 0, sizeof(e61i_uart1_ext));
-    e61i_uart1_ext[0x20] = 7;       /* MDR1: off */
+    for (int i = 0; i < RM227_UARTS; i++) {
+        rm227_uart_ext_reset(e61i_uart_ext[i]);
+    }
 }
 
-/* the S60 3rd Edition phones on this board: E61i and E60 */
+/* the S60 3rd Edition phones on this board: E61i, E60, E70, N71, N73, N80, N91, N92 */
 static void rm227_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *osc = g_new(MemoryRegion, 1);
-    MemoryRegion *uart1 = g_new(MemoryRegion, 1);
 
     rm1_board_init(machine, ph);
     rm1_gptimer_pace(1);                    /* H-rm227-mstick */
+    for (int i = 0; i < 64; i++) {
+        if (ph->gpio_high >> i & 1) {
+            rm1_gpio_set_input(i / 16, i % 16, true);
+        }
+    }
+    rm1_mpuio_inputs(ph->mpuio_high);
     memory_region_init_io(osc, NULL, &e61i_osc_ops, NULL, "nokiae61i.osc", 4);
     memory_region_add_subregion_overlap(get_system_memory(), 0xfffe1130, osc, 10);
     qemu_register_reset(e61i_pll_reset, NULL);
-    memory_region_init_io(uart1, NULL, &e61i_uart1_ext_ops, NULL, "nokiae61i.uart1-ext", 0x7e0);
-    memory_region_add_subregion(get_system_memory(), 0xfffb0020, uart1);
-    qemu_register_reset(e61i_uart1_ext_reset, NULL);
+    for (int i = 0; i < RM227_UARTS; i++) {
+        MemoryRegion *uart = g_new(MemoryRegion, 1);
+
+        memory_region_init_io(uart, NULL, &e61i_uart_ext_ops, e61i_uart_ext[i], "nokiae61i.uart-ext", 0x60);
+        memory_region_add_subregion_overlap(get_system_memory(), rm227_uart_base[i] + 0x20, uart, 1);
+    }
+    qemu_register_reset(e61i_uart_ext_reset, NULL);
     /*
      * H-rm227-pasubtoc: the boot loader leaves PASUBTOC at 0x100F1000: {offset, size, .., name at +20} records of 32
      * bytes, the end marked by 0xFF at +20; SecLdd.LDD walks it without a limit and faults on zeros [V 0xF810E97C]. One
@@ -1947,6 +1970,43 @@ static void nokiae60_init(MachineState *machine)
     /* H-rm227-nand: the E60's driver knows 128 MB large-page chips only (EC / 2C / 98 A1, 0x640189FC) [V; I: which] */
     rm1_nand_set_chip(0xec, 0xa1, 1024, true);
     rm227_board_init(machine, &rm1_phone_e60);
+}
+
+/* small-page 128 MB (98/78) as the E61i, large-page (EC/A1) as the E60: each driver's own table has the chip [V] */
+static void nokian80_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n80);
+}
+
+static void nokian92_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n92);
+}
+
+static void nokian73_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n73);
+}
+
+static void nokian71_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n71);
+}
+
+static void nokian91_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n91);
+}
+
+static void nokiae70_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0xec, 0xa1, 1024, true);
+    rm227_board_init(machine, &rm1_phone_e70);
 }
 
 static void nokia9300_init(MachineState *machine)
@@ -2144,8 +2204,27 @@ static const TypeInfo nokia7710_type = {
 };
 
 /* the phones of the 6630's board */
+/* gpio-in=LINE:LEVEL[,..]: hold GPIO inputs of the BB5 board at a level, also on a running phone (qom-set /machine gpio-in
+ * 42:1): the lid, slide and cover contacts, and finding out which line is which */
+static void rm1_set_gpio_in(Object *obj, const char *value, Error **errp)
+{
+    g_auto(GStrv) v = g_strsplit(value, ",", -1);
+
+    for (char **p = v; *p; p++) {
+        unsigned line, level;
+
+        if (sscanf(*p, "%u:%u", &line, &level) != 2 || line > 63 || level > 1) {
+            error_setg(errp, "gpio-in: %s is not LINE:LEVEL (0-63, 0-1)", *p);
+            return;
+        }
+        rm1_gpio_set_input(line / 16, line % 16, level);
+    }
+}
+
 static void rm1_class_props(ObjectClass *oc)
 {
+    object_class_property_add_str(oc, "gpio-in", NULL, rm1_set_gpio_in);
+    object_class_property_set_description(oc, "gpio-in", "set GPIO inputs of a running phone: LINE:LEVEL[,LINE:LEVEL..]");
     object_class_property_add_str(oc, "mmc", rm1_get_mmc, rm1_set_mmc);
     object_class_property_set_description(oc, "mmc", "the memory card image (E:), eka1/tools/ngage_card.py");
 }
@@ -2357,6 +2436,36 @@ static const TypeInfo nokiae60_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+/* the other S60 3rd Edition phones: 64 MB [V E61i's bootstrap; the same code] */
+#define RM227_MACHINE(NAME, DESC) \
+static void NAME##_class_init(ObjectClass *oc, const void *data) \
+{ \
+    MachineClass *mc = MACHINE_CLASS(oc); \
+ \
+    ra2_class_props(oc); \
+    rm1_class_props(oc); \
+    mc->desc = DESC; \
+    mc->init = NAME##_init; \
+    mc->ignore_memory_transaction_failures = true; \
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926"); \
+    mc->default_ram_size = 64 * MiB; \
+    mc->default_ram_id = #NAME ".sdram"; \
+} \
+ \
+static const TypeInfo NAME##_type = { \
+    .name = MACHINE_TYPE_NAME(#NAME), \
+    .parent = TYPE_MACHINE, \
+    .class_init = NAME##_class_init, \
+    .interfaces = arm_machine_interfaces, \
+};
+
+RM227_MACHINE(nokian80, "Nokia N80 (RM-92 V 5.0719.0.2, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokian92, "Nokia N92 (RM-100 V 5.0748.2.0.4, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokian73, "Nokia N73 Music Edition (RM-133 V 4.0839.42.2.1, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokian71, "Nokia N71 (RM-67 V 4.0642.1.05, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokian91, "Nokia N91 8GB (RM-43 V 3.10.023, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokiae70, "Nokia E70 (RM-10 V 3.0633.09.04, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+
 static void nokia9500_register(void)
 {
     type_register_static(&nokia9300_type);
@@ -2369,6 +2478,12 @@ static void nokia9500_register(void)
     type_register_static(&nokian90_type);
     type_register_static(&nokiae61i_type);
     type_register_static(&nokiae60_type);
+    type_register_static(&nokian80_type);
+    type_register_static(&nokian92_type);
+    type_register_static(&nokian73_type);
+    type_register_static(&nokian71_type);
+    type_register_static(&nokian91_type);
+    type_register_static(&nokiae70_type);
     type_register_static(&nokia7710_type);
 }
 

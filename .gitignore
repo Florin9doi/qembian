@@ -143,3 +143,21 @@ models/**/*.exe
 # crash dumps (fuzzer oracle, harnesses) and per-app SDK library symlink farms made by build.sh
 /*.core
 src/n95apps/*/lib
+# Nokia N80 firmware
+/eka1/rm92_rom/
+/eka1/rm92/
+# Nokia N92 firmware
+/eka1/rm100_rom/
+/eka1/rm100/
+# Nokia N73 ME firmware
+/eka1/rm133_rom/
+/eka1/rm133/
+# Nokia N71 firmware
+/eka1/rm67_rom/
+/eka1/rm67/
+# Nokia E70 firmware
+/eka1/rm10_rom/
+/eka1/rm10/
+# Nokia N91 firmware
+/eka1/rm43_rom/
+/eka1/rm43/

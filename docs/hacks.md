@@ -574,22 +574,27 @@ word, no replaced driver. What the board makes up:
 | **H-rm170-onenand (2026-12-24):** E50 only: the OneNAND is a 1 Gbit part (ID 0x0030) [I]; Samsung's XSR pool blocks and partition table are ours, C: is blank; the ECC the chip writes covers the main area only and its bit order is inferred | `nokia5500.c` `flash_init`, `nokian800_onenand_ecc.h`, `eka1/tools/rm170_flash.py` | a dump of a phone's OneNAND |
 | **H-rm170-card (2026-12-24):** E50 only: the memory card switch always reads "no card" | `nokia5500.c` `ThPhone.inputs` | the MMC controller and a card image |
 
-## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i); also the Nokia E60 (RM-49, -M nokiae60)
+## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i); also the Nokia E60 (RM-49, -M nokiae60), N80, N92, N73, N71, N91 and E70
 
 Evidence: [devices/nokia-e61i-rm227/bring-up.md](devices/nokia-e61i-rm227/bring-up.md), for the E60
-[devices/nokia-e60-rm49/bring-up.md](devices/nokia-e60-rm49/bring-up.md) (all rows hold for both). No patched word, no replaced driver. The
+[devices/nokia-e60-rm49/bring-up.md](devices/nokia-e60-rm49/bring-up.md), and `devices/nokia-{n80-rm92,n92-rm100,n73-rm133,n71-rm67,n91-rm43,e70-rm10}/bring-up.md` (the rows hold for all,
+the Wi-Fi one not for the N73 and N71). No patched word, no replaced driver. The
 board's hacks for the 6630 / N70 hold here too (H-rm1-*), without their code patches. Its own:
 
 | Hack | Where | Real implementation |
 |---|---|---|
 | **H-rm227-mstick (2026-12-24):** the kernel's 1 ms timer waits at each match until the handler has written the next one and read the counter back, and makes up the time at four times the speed: the kernel faults when an interrupt is served over 1.2 ms late, which a busy host does | `nokia6630_gpt.h` `GptPace` | a host that is never late |
-| **H-rm227-nand (2026-12-24):** the NAND is a 98/78 128 MB chip, on the E60 a large-page EC/A1 one [I: which]; each program or erase takes 100 us; the BML's own tables are ours, C: is blank | `nokia9500.c` `nokiae61i_init`, `nokia6630_soc.c`, `eka1/tools/rm227_nand.py` | a dump of a phone's NAND |
+| **H-rm227-nand (2026-12-24):** the NAND is a 98/78 128 MB chip, on the E60 and E70 a large-page EC/A1 one [I: which]; each program or erase takes 100 us; the BML's own tables are ours, C: is blank | `nokia9500.c` `nokiae61i_init`, `nokia6630_soc.c`, `eka1/tools/rm227_nand.py` | a dump of a phone's NAND |
 | **H-rm227-pasubtoc (2026-12-24):** the table of protected programs the boot loader leaves in RAM has one record of ours, PA_CRYPT | `nokia9500.c` `nokiae61i_init` | the boot-loader chain |
 | **H-rm227-secrom (2026-12-24):** the secure ROM is answered in C: start, random numbers, a made-up chip identity and PA_CRYPT with a made-up device key; every other service "not done". Content protected for a real phone cannot be opened | `nokia6630_secrom.c` | TI's secure ROM and Nokia's signed programs |
 | **H-rm227-pll (2026-12-24):** crystal 19.2 MHz and the PLL at 220.8 MHz [I] from reset | `nokia9500.c` `e61i_osc_ops`, `e61i_pll_reset` | the boot loader |
 | **H-rm227-wlan (2026-12-24):** the Wi-Fi chip takes its firmware and answers the start handshake, but runs nothing: frames are logged and dropped | `nokia6630_wlan.c` | the CX3110x with an access point |
-| **H-rm227-uart1 (2026-12-24):** UART1's registers above 0x1F keep what is written; no Bluetooth chip behind it | `nokia9500.c` `e61i_uart1_ext` | the OMAP UART, a BC02 |
+| **H-rm227-uart1 (2026-12-24):** the three UARTs' registers above 0x1F keep what is written; no Bluetooth chip behind UART1 | `nokia6630_uartext.h` | the OMAP UART, a BC02 |
 | **H-rm227-isi (2026-12-24):** modem replies: the N70's table with the E61's answers and "no SIM card" in front | `isi-replies-rm227.txt` | the modem |
+| **H-rm227-contacts (2026-12-25):** lid, slide, lens cover and fold rest at fixed levels: N92, N71 open, E70 folded, N73 cover closed, N91 keys unlocked, N80 both lines low [doubt which is its slide]; no control in the window | `nokia9500.c` `gpio_high`, `mpuio_high` | switches the user can move |
+| **H-rm100-dcs (2026-12-25):** N92, N71: the panels answer the status and ID reads from the commands they got; the ID (29 00 15) is one the driver knows, not the phone's [I]; the N92 controller's registers read back what was written; both cover displays are not drawn | `nokia6630_dcs.h`, `nokia6630_lcd.h` `rreg` | the panels |
+| **H-rm43-hdd (2026-12-25):** N91: no hard disk; its ready line (GPIO 5) stays low | `nokia9500.c` `rm1_phone_n91` | the drive on the second MMC controller |
+| **H-rm10-qwerty (2026-12-25):** E70: the opened phone's keyboard, behind an I2C chip, is not there | `nokia6630_keys.h` `RM10_KEYS` | that chip |
 
 ## Nokia 9210 Communicator (RAE-3, Series 80 1st, Symbian 6.0, EKA1) on its own board (-M nokia9210, src/qemu-ngage/hw/arm/nokia9210.c)
 

@@ -14,12 +14,13 @@ void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at);
 
 /* display: SoSSI (0xFFFBAC00), the panel (console 0: W x H, 0 = the 6630's 176x208; CTRL = the N90's display
  * controller instead of a DCS panel), the LCD DMA channel (0xFFFEE3C0) */
-void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl);
+void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl, bool raw);
 
 /* GPIO modules 1-4 (0xFFFBE400, 0xFFFBEC00, 0xFFFBB400, 0xFFFBBC00); module 0..3, line 0..15 */
 /* TIMER (1..8) waits for the handler of its match interrupt (nokia6630_gpt.h H-rm227-mstick) */
 void rm1_gptimer_pace(int timer);
 void rm1_gpio_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
+void rm1_mpuio_inputs(uint16_t high);        /* after rm1_keys_init: the MPUIO input pins that are high */
 void rm1_gpio_set_input(int module, int line, bool level);
 
 /* another chip than the 64 MB small-page Samsung; LARGE: 2048-byte pages (before rm1_nand_init) */
@@ -30,6 +31,9 @@ void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *
 
 /* OMAP1710 SPI (0xFFFB0C00, level-2 line 49): transfers complete at once; the panels answer RDDID */
 void rm1_spi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
+
+/* the DCS panels on SPI devices 1 and 3 answer bit-banged reads (nokia6630_dcs.h); LOW1: device 1's extra status bits */
+void rm1_dcs_init(struct omap_mpu_state_s *mpu, uint32_t low1);
 
 /* nokia6630_wlan.c: McBSP2 as an SPI port with the Nokia E61i's Wi-Fi chip */
 void rm1_wlan_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
@@ -55,7 +59,8 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 
 /* keypad: host keys to the MPUIO matrix ekeyp.dll scans (nokia6630_keys.h): the 6630's, the N70's (two more keys),
    the N90's (6 columns) */
-enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I, RM1_KEYS_E60 };
+enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I, RM1_KEYS_E60, RM1_KEYS_N80, RM1_KEYS_N92, RM1_KEYS_N73,
+       RM1_KEYS_N71, RM1_KEYS_N91, RM1_KEYS_E70 };
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
 
 #endif

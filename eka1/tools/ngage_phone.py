@@ -124,7 +124,8 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
           'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90', 'nokiae61i': 'Nokia E61i',
-          'nokiae60': 'Nokia E60', 'nokiae50': 'Nokia E50',
+          'nokiae60': 'Nokia E60', 'nokiae50': 'Nokia E50', 'nokiae70': 'Nokia E70', 'nokian71': 'Nokia N71',
+          'nokian73': 'Nokia N73', 'nokian80': 'Nokia N80', 'nokian91': 'Nokia N91', 'nokian92': 'Nokia N92',
           'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
@@ -269,6 +270,15 @@ RM84_KEYS = {**RM1_KEYS, Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'}
 RM49_KEYS = {**BB5_KEYS, Qt.Key.Key_F9: 'f9', Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'}
 RM49_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key AA', 'f9'), ('Key A2', 'f10'), ('Key A3', 'f11')]]
 
+# The other S60 3rd Edition phones of the E61i's board (nokia6630_keys.h): the BB5 keypad; the rest of each matrix by scan
+# code, F9 upwards [I which key is which]. model: (screen, scan codes of F9, F10, ..)
+S60V3 = {'nokian80': ((352, 416), 'AB BA'), 'nokian92': ((240, 320), 'A2 A3 AB B6 B7 B8 B9 BA E0'),
+         'nokian73': ((240, 320), 'A2 A3 BA E2 E3 E6'), 'nokian71': ((240, 320), 'AA BA'),
+         'nokian91': ((176, 208), 'A2 A3 AA B6 B7 B8 B9'), 'nokiae70': ((352, 416), 'AA')}
+S60V3_SIDE = {m: [('Key ' + c, 'f%d' % (9 + i)) for i, c in enumerate(v[1].split())] for m, v in S60V3.items()}
+S60V3_KEYS = {**BB5_KEYS, **{getattr(Qt.Key, 'Key_F%d' % n): 'f%d' % n for n in range(9, 18)}}
+S60V3_BUTTONS = {m: [row[:] for row in BB5_BUTTONS] + [k[i:i + 3] for i in range(0, len(k), 3)] for m, k in S60V3_SIDE.items()}
+
 RM84_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Camera', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
 
 # Nokia N90 (nokia6630_keys.h RM42_KEYS). The capture key has two contacts: half pressed (f14) focuses, fully pressed
@@ -411,6 +421,10 @@ class Phone(QtWidgets.QWidget):
         elif model == 'nokiae60':
             self.views = [('screen', {}, (352, 416), max(1, scale // 2 + scale % 2))]
             self.host_keys = RM49_KEYS
+        elif model in S60V3:
+            size = S60V3[model][0]
+            self.views = [('screen', {}, size, max(1, scale // 2 + scale % 2) if size[0] > 320 else scale)]
+            self.host_keys = S60V3_KEYS
         elif model in ('nokia6630', 'nokia6680'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
@@ -459,7 +473,7 @@ class Phone(QtWidgets.QWidget):
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia5500': RM86_BUTTONS, 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS, 'nokiae61i': RM227_BUTTONS,
-                'nokiae60': RM49_BUTTONS, 'nokiae50': RM170_BUTTONS,
+                **S60V3_BUTTONS, 'nokiae60': RM49_BUTTONS, 'nokiae50': RM170_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
                 'motoa925': A925_BUTTONS, 'motoa1000': A1000_BUTTONS, **dict.fromkeys(N800_MODELS, N800_BUTTONS), **dict.fromkeys(N810_MODELS, N810_BUTTONS),

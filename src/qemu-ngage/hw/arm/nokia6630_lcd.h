@@ -23,6 +23,10 @@
  * unit [V trace: words 0873EF7F, DMA CSDP 0x141 with 704 units a 352-pixel row; I which bits of 2A]. The
  * other registers (04..2A, 56, 58: timing, power, mode) change nothing shown and reads answer
  * 0 [V trace of the N90's boot; I which controller]. Pixels arrive as on the 6630 (A FIFO / LCD DMA).
+ * Controller mode without 48 and 2A (Rm1Lcd.raw, the Nokia N92's main display): the pixels follow the window (38) at once
+ * and are always 32-bit 0x00RRGGBB elements [V trace: 38, eight value bytes, LCD DMA].
+ * Its registers read back: one byte at each even address, a longer access goes on to the next (the driver compares 14 and 24,
+ * four bytes each, with what it wrote, 0xF80B40FC, and sets the displays up again when they differ) [V Ghidra].
  * Size: Rm1Lcd.w x .h, 0 = the 6630's 176x208.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -51,7 +55,9 @@ typedef struct Rm1Lcd {
     bool reo_first;
     unsigned w, h;                      /* the panel's size (0: RM1_LCD_W x RM1_LCD_H); rows are w apart in fb */
     bool ctrl;                          /* controller mode (38 window, 48 write) instead of DCS */
+    bool raw;                           /* controller mode, the pixels follow 38 at once, 32 bits each */
     uint8_t creg[0x80];                 /* controller mode: register values (first value byte) */
+    uint8_t rreg[0x80];                 /* raw: the registers as they read back (a byte at each even address) */
     uint16_t lo;                        /* controller mode, 24 bits: the first 16-bit unit of a pixel */
     bool have_lo;
     uint32_t fb[RM1_LCD_MAX_W * RM1_LCD_MAX_H]; /* the panel's frame memory, 0x00RRGGBB */
@@ -91,6 +97,7 @@ static inline void rm1_lcd_reset(Rm1Lcd *l)
 {
     memset(l->reg, 0, sizeof(l->reg));
     memset(l->creg, 0, sizeof(l->creg));
+    memset(l->rreg, 0, sizeof(l->rreg));
     l->b_left = l->nprm = 0;
     l->xs = l->ys = l->cx = l->cy = 0;
     l->xe = rm1_lcd_w(l) - 1;
@@ -155,7 +162,7 @@ static inline void rm1_lcd_unit16(Rm1Lcd *l, uint16_t v)
 /* one CPU FIFO word or 32-bit DMA element */
 static inline void rm1_lcd_word(Rm1Lcd *l, uint32_t w)
 {
-    if ((l->reg[3] & 0xff) == 0x47) {
+    if (l->raw || (l->reg[3] & 0xff) == 0x47) {
         rm1_lcd_px(l, w & 0xffffff);
     } else {
         rm1_lcd_unit16(l, w);
@@ -183,6 +190,11 @@ static inline void rm1_lcd_cmd_done(Rm1Lcd *l)
             l->ys = rm1_lcd_clamp(l->prm[2] | l->prm[3] << 8, rm1_lcd_src_h(l));
             l->xe = rm1_lcd_clamp(l->prm[4] | l->prm[5] << 8, rm1_lcd_src_w(l));
             l->ye = rm1_lcd_clamp(l->prm[6] | l->prm[7] << 8, rm1_lcd_src_h(l));
+            if (l->raw) {
+                l->writing = true;
+                l->cx = l->xs;
+                l->cy = l->ys;
+            }
         }
         return;
     }
@@ -208,6 +220,11 @@ static inline void rm1_lcd_cmd(Rm1Lcd *l, uint8_t c)
     l->writing = false;
     if (l->ctrl) {
         l->rq_n = l->rq_i = 0;          /* register reads answer 0 */
+        if (l->raw) {                   /* the N92 checks 14..1A and 24..2A against what it wrote */
+            for (; l->rq_n < sizeof(l->rq) && c + 2 * l->rq_n < sizeof(l->rreg); l->rq_n++) {
+                l->rq[l->rq_n] = l->rreg[c + 2 * l->rq_n];
+            }
+        }
         if (c == 0x48) {
             l->writing = true;
             l->have_lo = false;
@@ -248,6 +265,9 @@ static inline void rm1_lcd_fifob(Rm1Lcd *l, uint32_t v)
         l->b_left = (ctl & 0x3ffff) + 1;
     }
     for (int i = 0; i < 4 && l->b_left; i++, l->b_left--) {
+        if (l->raw && l->cmd != 0x48 && l->cmd + 2 * l->nprm < sizeof(l->rreg)) {
+            l->rreg[l->cmd + 2 * l->nprm] = v >> (8 * i);
+        }
         if (l->nprm < sizeof(l->prm)) {
             l->prm[l->nprm] = v >> (8 * i);
         }

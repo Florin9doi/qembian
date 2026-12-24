@@ -20,6 +20,14 @@ QEMU_I386 = ROOT / 'build/qemu-ngage/build-i386/qemu-system-i386'     # the Noki
 # The phones on the ngage board (src/qemu-ngage/hw/arm/ngage.c NgageModel). Per phone: the QEMU
 # machine, its ROM, PPM segments and ISI table, the extraction root (manifest, user-exports.tsv)
 # and the kernel addresses the tools read. 6600 values marked [I] are unconfirmed.
+def bb5_s60v3(machine, rm):
+    """an S60 3rd Edition phone on the E61i's board (its own EKA2 kernel, the E61i's modem replies); nand.img:
+    eka1/tools/bb5_s60v3_core.py and rm227_nand.py"""
+    core = ROOT / 'eka1' / rm / 'core'
+    return dict(machine=machine, root=core, rom=core / 'ROM.bin', ppm=core, isi=ROOT / 'src/qemu-ngage/isi-replies-rm227.txt',
+                arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0, sdram=(0x10000000, 0x04000000))
+
+
 MODELS = {
     'ngage': dict(                          # N-Gage (NEM-4 V 4.03): the QD's kernel generation at other addresses
         machine='ngage', root=ROOT / 'eka1/nem4',
@@ -379,6 +387,12 @@ MODELS = {
         isi=ROOT / 'src/qemu-ngage/isi-replies-rm227.txt',
         arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
         sdram=(0x10000000, 0x04000000)),    # 64 MB
+    'nokian80': bb5_s60v3('nokian80', 'rm92'),        # Nokia N80 (RM-92 V 5.0719.0.2)
+    'nokian92': bb5_s60v3('nokian92', 'rm100'),        # Nokia N92 (RM-100 V 5.0748.2.0.4)
+    'nokian73': bb5_s60v3('nokian73', 'rm133'),        # Nokia N73 Music Edition (RM-133 V 4.0839.42.2.1)
+    'nokian71': bb5_s60v3('nokian71', 'rm67'),        # Nokia N71 (RM-67 V 4.0642.1.05)
+    'nokian91': bb5_s60v3('nokian91', 'rm43'),        # Nokia N91 8GB (RM-43 V 3.10.023)
+    'nokiae70': bb5_s60v3('nokiae70', 'rm10'),        # Nokia E70 (RM-10 V 3.0633.09.04)
     'nokia770_2005': dict(
         # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
         # docs/devices/nokia-770/bring-up.md. Everything is in nand.img (eka1/tools/n770_flash.py); -bios is ignored.
@@ -649,9 +663,10 @@ def dsp_table(a):
     return str(p) if p and p.exists() else ''
 
 
-# the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the first nine take tables from the
-# BB5 phones' DSP ROM (.dsp in nokia9500.c), the N800 and N810 from the OMAP2420's
-BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokiae60', 'nokia9500', 'nokia7710')
+# the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the BB5 phones take tables from the
+# their DSP ROM (.dsp in nokia9500.c), the N800 and N810 from the OMAP2420's
+BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokiae60', 'nokian80', 'nokian92', 'nokian73',
+           'nokian71', 'nokian91', 'nokiae70', 'nokia9500', 'nokia7710')
 C55X_DSP = BB5_DSP + ('nokia770', 'nokian800', 'nokian810')
 
 
