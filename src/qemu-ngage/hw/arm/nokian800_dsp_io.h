@@ -1,6 +1,6 @@
 /*
  * Nokia N800 / N810: what the OMAP2420's DSP finds around itself, as far as the phone's DSP program uses it: the level 2
- * interrupt controller, two GPTIMERs and the 24-channel DMA controller.  Pure helpers for nokia770_dsp.c (dsp=c55x).
+ * interrupt controller, two GPTIMERs and the 24-channel DMA controller.  Pure helpers for nokia770_dsp.c.
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The blocks are the OMAP24xx's usual ones (register offsets as on the ARM side), seen through 16-bit words: a 32-bit

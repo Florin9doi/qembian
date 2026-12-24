@@ -12,7 +12,7 @@ Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 (~1 min since 2026-12-23, see "Boot time"; the NAND is formatted, then the home-city list, Time and Date queries), the idle screen (wallpaper, clock,
 indicators, Messag./Camera softkeys), every keypad key, Calendar from the idle shortcut, the Menu (F5) with its
 grid. **Camera** (2026-11-27, test pattern: viewfinder, capture, saved under Images; docs/devices/nokia-7650-nhl2/camera.md
-"Nokia 6630"). Sound with `--dsp c55x` ("Sound" below). No network, SIM or secure environment. **Open: a second boot from a kept NAND** (`--phone NAME`
+"Nokia 6630"). Sound ("Sound" below). No network, SIM or secure environment. **Open: a second boot from a kept NAND** (`--phone NAME`
 without `--fresh`) faults (stall 26). How it was done, techniques and traps: [how-it-was-done.md](how-it-was-done.md).
 
     python3 eka1/tools/ngage_phone.py --model nokia6630 --phone NAME --fresh     # the window (NAND kept in build/ngage/phones/NAME.flash)
@@ -137,11 +137,10 @@ were made just before the resend fix went in.
 
 ## Sound: the phone's own DSP program (2026-12-24)
 
-`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
+The phone's own DSP program runs on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md; `--dsp stub` leaves it out;
 src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg], video recording and playback [V]; the recorded sound is
-bit-exact AMR 12.2 [V: 174 frames against opencore-amrnb, `N770_C55X_MIC=FILE` as the microphone], but a clip gets only about a third of
-its sound, because the core is too slow while video is encoded. The tone list opens in under 1 s (it took
-~20 s until the DRM server started, see below). Off by default. The mask ROM is made at the first start from
+bit-exact AMR 12.2 [V: 174 frames against opencore-amrnb, `N770_C55X_MIC=FILE` as the microphone] and complete. The tone list opens in under 1 s (it took
+~20 s until the DRM server started, see below). The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
 ## DRM server (2026-12-24)
@@ -158,5 +157,5 @@ and the Wallet application are not tested.
 2. Unanswered modem requests (TSY object 0x56: `01 AA`, `1B 00`, `02 06`, `02 16`, `09 BA`, `09 DE`, `08 01`, `31 06/11/30`,
    `43 07`, `0A 36`; DSY 0x77: `09 29`, `19 19`; obj 0x7F `19 0A`, `19 01`, `D7 09`, `17 2F`; `DB 01/05`):
    each only when something waits on it (the 9500's `02 16` reply crashed the TSY here).
-3. A faster DSP core (sound of recorded video), network/SIM, the secure environment, the Wallet's code: not started.
+3. Network/SIM, the secure environment, the Wallet's code: not started.
 4. The LCD DMA interrupt line (level-1 25 [I], never bound in the runs).

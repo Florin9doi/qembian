@@ -61,7 +61,7 @@ static char *ra2_isi;               /* -M nokia9500,isi=FILE */
 static char *ra2_flash;             /* -M nokia9500,flash=FILE: C: kept across boots */
 static char *ra2_irda;              /* -M nokia9500,irda=udp:HOST:PORT@[LHOST]:LPORT: the IR link */
 static int ra2_flash_fd = -1;
-static char *ra2_dsp;               /* dsp=: NULL = no DSP, "c55x" = src/c55x runs the phone's program (every phone here) */
+static char *ra2_dsp;               /* dsp=, then ra2_dsp_init's decision: src/c55x runs the phone's program, or NULL: no DSP */
 static char *ra2_dsp_rom;           /* dsp-rom=FILE: the DSP's mask ROM (the BB5 phones' video, AAC and AMR tables) */
 
 /* ---- catch-all for unmodelled chip selects (as ngage.c's) ---------------------------------- */
@@ -213,7 +213,7 @@ typedef struct {
     const uint8_t *bal_stub;        /* bal_standin_ra2.S assembled at 0x50925ECC + bal_delta */
     size_t bal_stub_len;
     void (*patches)(void);          /* phone-specific ROM patches at reset */
-    bool dsp;                       /* its DSP program (baseimage.dof) runs on the C55x core: dsp=c55x allowed */
+    bool dsp;                       /* its DSP program (baseimage.dof) runs on the C55x core */
     void (*devices)(MachineState *machine, struct omap_mpu_state_s *mpu);
 } Ra2Phone;
 
@@ -1354,7 +1354,7 @@ static const Ra2Phone ra2_phone_7710 = {
 };
 
 /*
- * dsp=c55x: the phone's own DSP program on the C55x core, loaded and started by its Ehwaomap.pdd (nokia770_dsp.c, bridge
+ * The phone's own DSP program on the C55x core (dsp=stub: without a DSP), loaded and started by its Ehwaomap.pdd (nokia770_dsp.c, bridge
  * mode).  Another phone of this file: try it, then set .dsp in its Ra2Phone / Rm1Phone.
  */
 #define RA2_IH1_DSP_MMU     7               /* "Lv1_DSPMMUAbort" [V 6630] */
@@ -1367,13 +1367,16 @@ static void ra2_dsp_reset(void *opaque)
 
 static void ra2_dsp_init(MachineState *machine, struct omap_mpu_state_s *mpu, const char *name, bool ok, bool bb5)
 {
+    bool wanted = n770_dsp_wanted(name, ra2_dsp);
+
+    if (wanted && !ok && ra2_dsp) {
+        error_report("%s: dsp=%s: not brought up on this phone yet", name, ra2_dsp);
+        exit(1);
+    }
+    g_free(ra2_dsp);
+    ra2_dsp = wanted && ok ? g_strdup("c55x") : NULL;       /* what the patches of a missing DSP go by */
     if (!ra2_dsp) {
         return;
-    }
-    if (strcmp(ra2_dsp, "c55x") || !ok) {
-        error_report("%s: dsp=%s: %s", name, ra2_dsp,
-                     strcmp(ra2_dsp, "c55x") ? "only c55x is known" : "not brought up on this phone yet");
-        exit(1);
     }
     n770_dsp_rom(ra2_dsp_rom);
     n770_dsp_init_bridge(get_system_memory(), qdev_get_gpio_in(mpu->ih[0], RA2_IH1_DSP_MAILBOX),
@@ -1447,7 +1450,7 @@ typedef struct Rm1Phone {
     bool lcd_ctrl;                          /* behind a display controller (nokia6630_lcd.h "Controller mode") */
     int camera;                             /* campdd.pdd's camera (nokia6630_cam.c): RM1_CAM_NONE / _6630 / _N90 */
     int keys;                               /* ekeyp.dll's key list (nokia6630_keys.h): RM1_KEYS_6630 / _N70 / _N90 */
-    bool dsp;                               /* its DSP program (baseimage.dof) runs on the C55x core: dsp=c55x allowed */
+    bool dsp;                               /* its DSP program (baseimage.dof) runs on the C55x core */
 } Rm1Phone;
 static const Rm1Phone *rm1_phone;
 
@@ -1910,10 +1913,10 @@ static void ra2_class_props(ObjectClass *oc)
     object_class_property_add_str(oc, "flash", ra2_get_flash, ra2_set_flash);
     object_class_property_set_description(oc, "flash", "C: (partition 0) kept in this file across boots");
     object_class_property_add_str(oc, "dsp-rom", ra2_get_dsp_rom, ra2_set_dsp_rom);
-    object_class_property_set_description(oc, "dsp-rom", "dsp=c55x: the DSP's mask ROM (tools/c55x/dsp_rom.py)");
+    object_class_property_set_description(oc, "dsp-rom", "the DSP's mask ROM (tools/c55x/dsp_rom.py)");
     object_class_property_add_str(oc, "dsp", ra2_get_dsp, ra2_set_dsp);
-    object_class_property_set_description(oc, "dsp", "c55x: run the phone's DSP program on the C55x core; default: no DSP, "
-                                          "no sound");
+    object_class_property_set_description(oc, "dsp", "c55x (default; not on the 9300): the phone's DSP program runs on the "
+                                          "C55x core; stub: no DSP, no sound");
 }
 
 static void nokia9300_class_init(ObjectClass *oc, const void *data)

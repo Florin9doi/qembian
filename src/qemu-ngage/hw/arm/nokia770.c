@@ -69,7 +69,7 @@ extern bool arm_no_align_fault_mmu_off;      /* patch 0042 (target/arm/tcg/hflag
 
 static char *n770_nand_img;         /* -M nokia770,nand=FILE: the pristine NAND image */
 static char *n770_flash;            /* -M nokia770,flash=FILE: the device's own NAND */
-static char *n770_dsp;             /* -M nokia770,dsp=c55x: run the DSP program on the C55x core */
+static char *n770_dsp;             /* -M nokia770,dsp=stub: the gateway stand-in, not the DSP program */
 static char *n770_mmc;             /* -M nokia770,mmc=FILE: the memory card */
 static struct omap_mpu_state_s *n770_mpu;
 static void *n770_retu;
@@ -724,8 +724,8 @@ static void n770_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "flash", "the device's own NAND (kept), made from nand= when missing");
     object_class_property_add_str(oc, "mmc", n770_get_mmc, n770_set_mmc);
     object_class_property_add_str(oc, "dsp", n770_get_dsp, n770_set_dsp);
-    object_class_property_set_description(oc, "dsp", "c55x: run the DSP program on the C55x core (draft); "
-                                          "default: the DSP Gateway stand-in");
+    object_class_property_set_description(oc, "dsp", "c55x (default): the DSP program runs on the C55x core; "
+                                          "stub: the DSP Gateway stand-in");
     object_class_property_set_description(oc, "mmc", "the memory card image");
 }
 

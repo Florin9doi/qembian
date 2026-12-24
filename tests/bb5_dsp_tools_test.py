@@ -1,4 +1,4 @@
-"""The host tools behind --dsp c55x on the BB5 phones, on made-up data (no firmware): tests/bb5_dsp_tools_test.py
+"""The host tools behind the BB5 phones' DSP program, on made-up data (no firmware): tests/bb5_dsp_tools_test.py
 
 tools/c55x/doff2coff.py, tools/c55x/dsp_rom.py, the EKA1 header in tools/e32load.py, the modem's audio replies."""
 import os, pathlib, re, struct, sys, tempfile, time, unittest

@@ -15,7 +15,7 @@ From the phone's own unmodified ROM on the **352x416 display**: NOKIA logo, firs
 it done at ~138 s, after which the screensaver shows: white with the date bar and the clock), "Select current city",
 the Time and Date queries, the **Active Standby home screen** (date, shortcut bar, "No calendar entries for today",
 Messag./Gallery softkeys) and the **Menu grid** (Messaging, Contacts, Calendar, RealPlayer, Gallery, Imaging, Clock,
-Web, Office; it fills in a few seconds after the Menu title). Sound with `--dsp c55x` (below). No network, SIM, DRM or secure environment; the
+Web, Office; it fills in a few seconds after the Menu title). Sound ("Sound" below). No network, SIM, DRM or secure environment; the
 cover display is driven (its frame goes over SPI) but not shown. Clock: the RTC time read `19 0A` is answered with
 QEMU's clock in UTC (H-rm84-rtc, docs/research/n70-rtc.md); a second boot from a kept NAND asks no Time or Date and
 shows the host's date in the home city's zone [V run 2026-11-26]. Evidence: build/evidence/rm42-*.png.
@@ -38,7 +38,7 @@ unless marked]:
 ## Positions and camera (2026-12-24)
 
 The window's Position list sets fold, twist and camera angle together (`N90_MODES`); it turns the displays the phone draws
-sideways upright (main in Imaging mode, cover in Camera mode) and changes no colour. With `--dsp c55x` [V run]:
+sideways upright (main in Imaging mode, cover in Camera mode) and changes no colour. With the DSP program [V run]:
 
 | Position | Sensors | Phone |
 |---|---|---|
@@ -110,10 +110,10 @@ all found at RM-42's addresses by a unique 16/16 masked code match, old words id
 
 ## Sound: the phone's own DSP program (2026-12-24)
 
-`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
+The phone's own DSP program runs on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md; `--dsp stub` leaves it out;
 src/c55x/README.md). Ring tones [V 0.949 against ffmpeg, 0.9999 once a constant quarter of a sample
 of its 32 to 48 kHz resampler is taken out]. The tone list used to hang in most boots with the DSP: the kernel's tick was lost
-(H-rm1-gpt-late), fixed. Off by default. The mask ROM is made at the first start from
+(H-rm1-gpt-late), fixed. The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
 ## Next

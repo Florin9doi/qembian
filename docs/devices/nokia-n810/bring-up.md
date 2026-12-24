@@ -20,7 +20,7 @@ Works on both [V]: setup wizard, home screen, menus, touch screen, typing (lette
 on-screen keyboard comes up in 5.2008), key lock switch, power menu and Switch off, the flash kept between boots, both memory
 cards in File manager, the start-up tune and a WAV file at its right pitch. The wizard is up within 100 s.
 
-Does not work: WLAN, Bluetooth, GPS and camera (not modelled), compressed audio with the default DSP stand-in, microphone.
+Does not work: WLAN, Bluetooth, GPS and camera (not modelled), microphone.
 Not tried: Chr, Fn symbols other than the digits, Ctrl, +/-, headphone, USB.
 
 ```sh
@@ -50,9 +50,9 @@ File manager's icons].
 | Sound codec, light sensor, notification light | TLV320AIC33 0x18, TSL2563 0x29, LP5521 0x32 on I2C bus 2 | `nokian800_n810.c` (H-rx44-i2c) |
 | Slide, lock switch | GPIO 110 high = open; GPIO 102 low while pushed | `nokian800.c` |
 
-The DSP program of 1.2007.42-18 has its own entry in `DSP_IMAGES` (`nokia770_dsp.c`); 5.2008.43-7 has the N800's addresses.
-`--dsp c55x` runs the program itself (the N800's page, "DSP"): both versions start it and play the start-up tune, with this
-device's own speaker equaliser [V runs]; MP3 was only tried on the N800.
+The DSP program runs as on the N800 (its page, "DSP"): both versions start it and play the start-up tune, with this
+device's own speaker equaliser [V runs]; MP3 was only tried on the N800. For the stand-in (`--dsp stub`) 1.2007.42-18 has its own
+entry in `DSP_IMAGES` (`nokia770_dsp.c`); 5.2008.43-7 has the N800's addresses.
 
 ## What was wrong in QEMU's old model
 

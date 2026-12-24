@@ -12,7 +12,7 @@ Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 stalls: first boot ~45 s since 2026-12-23 (../nokia-6630-rm1/bring-up.md "Boot time"; NOKIA logo while C: is formatted), then "Select current city", the Time and Date queries,
 the Active Standby home screen (clock, shortcut bar, "No calendar entries for today", Messag./Music softkeys), the Menu
 (F5) with its grid (Messaging, Contacts, Calendar, Radio, Gallery, Imaging, Clock, Web, My own), folders open (Imaging:
-Camera, Movie, RealPlayer, Img. print). Sound with `--dsp c55x` (below). No network, SIM, DRM, secure environment or memory card. Clock: the RTC
+Camera, Movie, RealPlayer, Img. print). Sound ("Sound" below). No network, SIM, DRM, secure environment or memory card. Clock: the RTC
 time read `19 0A` is answered with QEMU's clock in UTC (H-rm84-rtc, [docs/research/n70-rtc.md](../../research/n70-rtc.md));
 later boots skip the Time and Date queries. **Camera** (2026-11-28, test pattern, fresh boot): Imaging > Camera or
 hold F10 (0xE3) shows the viewfinder; F10 takes a 1600x1200 picture ("01012007", 56 kB, shown after the capture)
@@ -107,8 +107,8 @@ campdd, camldd). mednand.pdd is the same size as the 6630's (same chip table [I]
 
 ## Sound: the phone's own DSP program (2026-12-24)
 
-`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
-src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. Off by default. The mask ROM is made at the first start from
+The phone's own DSP program runs on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md; `--dsp stub` leaves it out;
+src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
 ## Next

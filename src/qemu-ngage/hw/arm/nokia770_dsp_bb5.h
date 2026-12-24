@@ -1,7 +1,7 @@
 /*
  * Nokia's OMAP16xx / 17xx phones with a BB5 modem (6630 and its family): what the phone's DSP program finds around the
  * C55x beyond the 770's devices: the level 2.1 interrupt controller, and the SSI to the modem, whose voice and sound path
- * it is.  Pure helpers for nokia770_dsp.c (dsp=c55x on these phones), tests in tests/c55x/test_bb5_dsp.c.
+ * it is.  Pure helpers for nokia770_dsp.c, tests in tests/c55x/test_bb5_dsp.c.
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * Everything here is read from the 6630's DSP program (baseimage.dof, its symbols in [V ...]) unless marked otherwise.

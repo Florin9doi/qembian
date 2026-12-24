@@ -1,7 +1,6 @@
 # Nokia 9500 (RA-2): the DSP bridge hang at DeviceManagementServer start-up
 
-**2026-12-24:** `--dsp c55x` runs the phone's own DSP program; the stand-ins below are for runs without it (docs/hacks.md
-H-ra2-dsp-lle).
+**2026-12-24:** the phone's own DSP program runs (docs/hacks.md H-ra2-dsp-lle); the stand-ins below are for `--dsp stub`.
 
 Static reading only (core ROM `eka1/ra2/core/ROM.bin`, VA = 0x50000000 + offset); nothing was run.
 [V] = read in the code at the given address, [I] = inferred.

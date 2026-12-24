@@ -77,7 +77,7 @@ static void match_behind_counter_waits_for_wrap(void)
 }
 
 /*
- * Regression rm42_tick_lost (2026-12-24): the N90's ring tone list hung in 5 of 8 boots with dsp=c55x.  The host held the
+ * Regression rm42_tick_lost (2026-12-24): the N90's ring tone list hung in 5 of 8 boots.  The host held the
  * CPU up between the tick's read of the counter and its write of the next match; the match was behind the counter and the
  * tick queue stood still.  Seen: TMAR 0x322a00, TCRR 0x108bb9d.
  */

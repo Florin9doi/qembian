@@ -21,11 +21,11 @@ device's own.
 | `nokian800_2007` | 2007SE_4.2007.38-2 | run by the owner only: kernel and DSP come up [V log], the rest is theirs to judge |
 | `nokian800_2008` | DIABLO_5.2008.43-7, kernel 2.6.21 | setup wizard, home screen, menus, File manager, Media player [V] |
 
-Works [V]: touch screen, keys, power menu and power off (2006 and 2008); the start-up tune, a WAV file at its right pitch
+Works [V]: touch screen, keys, power menu and power off (2006 and 2008); the start-up tune, MP3, a WAV file at its right pitch
 and both memory cards (2008); the flash kept between boots (2006). The wizard comes up in about 70 s; the machine then
 idles at 1 to 2% of a host core.
 
-Does not work: WLAN and Bluetooth (not modelled: drivers time out), compressed audio with the default DSP stand-in (`--dsp c55x` plays it, "DSP"), camera,
+Does not work: WLAN and Bluetooth (not modelled: drivers time out), camera,
 microphone, FM radio. USB: both kernels find the controller; nothing is connected to it. Not tried: video through the display controller's YUV path.
 
 ```sh
@@ -68,7 +68,7 @@ Board options: `nand=` the image (never written), `flash=` the device's own copy
 | Power | Menelaus on I2C 0x72; Vilma (Retu) and Betty (Tahvo) on the CBUS, GPIO 64..66 | `nokian800_menelaus.c`, `nokia770_cbus.c` |
 | Memory cards | one controller, slot by GPIO 96; slot 0 = under the cover ("internal"), 1 = outer | `nokian800_mmc.c` |
 | USB | TUSB6010 on GPMC CS 1 (async) and CS 4 (sync) | `nokian800_tusb.c`, `_musb.c` |
-| Sound | the DSP's tasks behind the DSP Gateway, mailbox 0x48094000, DSP MMU 0x5A000000 | `nokia770_dsp.c` |
+| Sound | the DSP program's tasks behind the DSP Gateway, mailbox 0x48094000, DSP MMU 0x5A000000 | `nokia770_dsp.c` |
 
 ## What was wrong in QEMU's old model
 
@@ -98,8 +98,7 @@ on the console = SysRq, every task's kernel stack.
 
 ## DSP
 
-`--dsp c55x` (`-M nokian800,dsp=c55x,dsp-rom=FILE`) runs the firmware's own DSP program on `src/c55x` instead of the stand-in
-described below. State: all three versions start it once and play the start-up tune without a trap; on OS 2008 the Media
+The firmware's own DSP program runs on `src/c55x` (`-M nokian800,dsp-rom=FILE`; the tools give the file). State: all three versions start it once and play the start-up tune without a trap; on OS 2008 the Media
 player's bundled MP3 plays in order and without gaps in real time (0.33 until the recompiler, 2026-12-24), and the decoder's output equals ffmpeg's
 (0.08 LSB rms) [V runs]. Not tried: AAC, AMR, G.711/729, iLBC, recording. What the program needs of the chip [V runs, listings]:
 
@@ -111,7 +110,7 @@ player's bundled MP3 plays in order and without gaps in real time (0.33 until th
 | Mailbox | four messages deep each way; a depth of 1 locks the kernel and the DSP against each other |
 | Mask ROM | 64 KB at FF0000h while ST3_MPNMC is 0; the MP3 and AMR tables of OS 2008 are there and in no flash file: `tools/c55x/dsp_rom.py`, H-rx34-dsp-rom |
 
-The stand-in (default):
+The stand-in (`--dsp stub`, for comparisons) plays PCM only:
 
 The programs differ per version, so `DSP_IMAGES` in `nokia770_dsp.c` has each one's structure addresses: the built-in
 tasks `pcm0`, `pcm1`, `pcm3`, `pcm_rec1`, `audiopp`. Unlike the 770's, their descriptors are zero until the program's start-up code

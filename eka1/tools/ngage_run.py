@@ -618,6 +618,37 @@ def dsp_table(a):
     return str(p) if p and p.exists() else ''
 
 
+# the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the first seven take tables from the
+# BB5 phones' DSP ROM (.dsp in nokia9500.c), the N800 and N810 from the OMAP2420's
+BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokia9500', 'nokia7710')
+C55X_DSP = BB5_DSP + ('nokia770', 'nokian800', 'nokian810')
+
+
+def dsp_rom(dsp, log=print):
+    """',dsp-rom=FILE': the mask ROM the DSP programs of the N800 / N810 (MP3, AMR) and of the 6630's family (video, AAC,
+    AMR) take their tables from (tools/c55x/dsp_rom.py); '' for the other phones and without the DSP program."""
+    machine = M.get('machine')
+    if dsp == 'stub' or machine not in C55X_DSP or machine == 'nokia770':
+        return ''
+    sys.path.insert(0, str(ROOT / 'tools/c55x'))
+    import dsp_rom as rom
+    bb5 = machine in BB5_DSP
+    p = rom.ensure_bb5() if bb5 else rom.ensure()
+    if bb5 and p != rom.OUT_BB5:
+        log('no video and AAC tables for the DSP ROM (needs eka1/rm12, the Nokia 7710): recorded video will be damaged')
+    if bb5 and not rom.OUT.exists() or not p:
+        log('no DSP ROM (needs eka1/n800_2006 or n800_2007): MP3 and AMR will be silent in OS 2008, the 6630 cannot '
+            'record sound')
+    return ',dsp-rom=%s' % p if p else ''
+
+
+def dsp_opts(a):
+    """-M's dsp options for a one-shot run"""
+    if M.get('machine') in C55X_DSP:
+        return (',dsp=%s' % a.dsp if a.dsp else '') + dsp_rom(a.dsp)
+    return ',dsp=%s' % dsp_table(a) if a.nos == 'real' and dsp_table(a) else ''
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--model', default=os.environ.get('NGAGE_MODEL', 'ngageqd'), choices=sorted(MODELS),
@@ -627,7 +658,8 @@ def main():
     ap.add_argument('--rom', help='default: the model\'s ROM.bin')
     ap.add_argument('--debug', default='unimp,guest_errors,int')
     ap.add_argument('--ppm', help='extracted PPM segments (the second flash file); "" = none (Q28)')
-    ap.add_argument('--dsp', help='nos=real: the DSP stand-in\'s reply table (default: the model\'s)')
+    ap.add_argument('--dsp', help='stub: without the phone\'s own DSP program, for comparisons (%s); nos=real: the DSP '
+                    'stand-in\'s reply table (default: the model\'s)' % ', '.join(C55X_DSP))
     ap.add_argument('--sim', help='nos=real: the SIM card: none (empty slot) or a file of EF contents, kept '
                     '(default: the board\'s test card; H-nos-sim)')
     ap.add_argument('--nos', choices=['standin', 'real'],
@@ -665,7 +697,7 @@ def main():
         p.unlink(missing_ok=True)
     mach = machine_arg(m) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
         + (',nos=%s' % a.nos if a.nos else '') \
-        + (',dsp=%s' % dsp_table(a) if a.nos == 'real' and dsp_table(a) else '') \
+        + dsp_opts(a) \
         + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '') \
         + (',flash=%s' % os.path.abspath(a.flash) if a.flash else '')
     cmd = [str(M.get('qemu', QEMU)), '-M', mach, '-bios', a.rom, '-rtc', os.environ.get('NGAGE_RTC', 'base=localtime'), '-display', 'none', '-serial', 'file:%s' % ser,

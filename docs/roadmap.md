@@ -235,7 +235,7 @@ the IPC trace build to find who waits on whom).
 
 State (commit 320ed9e): boots on `-M nokia9500` to 58 stable processes. Cover: idle screen (wallpaper, clock,
 indicators, softkeys), keypad works with the lid closed. Inner: S80 UI, lock code 12345 accepted, first-start
-wizard (language, time/date, contact card); Desk runs. QEMU OMAP1 fixes 0009-0017, audio without a DSP,
+wizard (language, time/date, contact card); Desk runs. QEMU OMAP1 fixes 0009-0017,
 stalls 20-38 in docs/devices/nokia-9500-ra2/bring-up.md. Window: `python3 eka1/tools/ngage_phone.py --model
 nokia9500`. Open: finish the wizard (F9 = command button 1 = OK, untested), Desk home screen, cover scroll keys
 unconfirmed and a cover-UI freeze after some of them / Select->Save ("Contacts not ready"), no flash

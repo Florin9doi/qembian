@@ -21,8 +21,8 @@ Works [V, OS 2006]: touch screen, all keys, the protective shell, menus, File ma
 screen, zoom), Marbles with sound, the start-up tune, the memory card, power off, reboot, the flash kept between boots.
 The machine idles at about 1% of a host core.
 
-Does not work: Bluetooth and WLAN (not modelled: the drivers time out, "No connections available"), compressed audio and
-video without `--dsp c55x` (the decoders are DSP programs), the microphone, USB.
+Does not work: Bluetooth and WLAN (not modelled: the drivers time out, "No connections available"), the
+microphone, USB.
 
 ```sh
 python3 eka1/tools/ngage_phone.py --model nokia770_2006 [--phone NAME] [--fresh] [--mmc CARD.img]   # the mouse is the pen
@@ -61,7 +61,7 @@ Board options: `nand=` the image (never written), `flash=` the device's own copy
 | Keys | MPUIO matrix; power key on Retu; shell GPIO 5 | `nokia770.c` |
 | Power | CBUS bit-banged on MPUIO 9/10/11: Retu (GPIO 62; clock, watchdog, ADC), Tahvo (GPIO 40; backlight, charger) | `nokia770_cbus.c` |
 | Memory card | second MMC controller 0xFFFB7C00 | QEMU's omap_mmc |
-| Sound | the DSP's tasks `pcm0`..`pcm2` behind Nokia's DSP Gateway; mailbox 0xFFFCF000 | `nokia770_dsp.c` |
+| Sound, video | the firmware's own DSP program (`src/c55x`) behind Nokia's DSP Gateway; mailbox 0xFFFCF000 | `nokia770_dsp.c` |
 | Console | the STI trace port 0xFFFEA000 | the fourth `-serial` |
 
 Host keys: arrows, Enter, Esc = back, F4 menu, F5 home, F6 full screen, F7 / F8 zoom in / out, F9 the protective shell,
@@ -87,7 +87,7 @@ status. X-Loader clears ARM_SYSST, so NoLo gets it from the words the boot ROM l
 - [inferred] The other two words at 0x200003E0, the ADC's temperature and battery values, the HWA742's revision, the
   LCD DMA's speed; each is marked where it is in the code.
 - [doubt] The volume's exponent: read as a signed power of two from two clients' values only.
-- [verified] With `--dsp c55x` the Video player of OS 2005 plays File manager > Video clips > `IceAge2_trailer`: picture (YUV
+- [verified] The Video player of OS 2005 plays File manager > Video clips > `IceAge2_trailer`: picture (YUV
   4:2:2 through the HWA742), position, close and reopen, in real time on an idle i9-9820X (2026-12-24, recompiler; 0.17
   before). With other emulators running it falls to 0.8: the sound can stutter and the position runs slow.
   What was wrong on the way: `src/c55x/README.md` "Bugs that took long to find".

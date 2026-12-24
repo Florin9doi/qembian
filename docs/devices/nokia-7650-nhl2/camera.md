@@ -269,7 +269,7 @@ receiver and pins, but [V static + runs]:
 
 | still | FF BE, a raw 160x120 preview (0x9600 bytes, byte n stored at n ^ 3), FF BF (0x500c88a4), then the JPEG in stream order with 0xA5 escapes (0x500c8a20), exactly as long as it is, then the metadata; sensor registers 0x280..0x282 = the JPEG's length, 0x283 bits 7-5 set (0x500c84f0). The cover shows the preview after a capture; the driver looks for it only when attribute 0x10011 is 2, which it was with the display twisted and with the fold closed [V run: both accept it] |
 
-Working with `--dsp c55x`: viewfinder, photo and video [V run]. The notes of 2026-11-27, before the DSP program ran:
+Working: viewfinder, photo and video [V run]. The notes of 2026-11-27, before the DSP program ran:
 
 With that, ~20 frames/s land in the buffer and the ISR's error paths (0x500c73f8, 0x500c743c, 0x500c7458) are never
 taken [V breakpoints]. Still blank: twisting the display starts Camera with the video recorder loaded
@@ -281,7 +281,7 @@ softkey: the 6630's video wall, likely the DSP [I: not proven]. Imaging has no C
 
 - Host camera as a source (a later step; the owner asked for a pattern only).
 - 3230: the module's command protocol (above).
-- 6630: video (needs the DSP's H.263 and AMR encoders, or stand-ins for them); the real embedded-data header.
+- 6630: the real embedded-data header.
 - Sensor type 2 (the other module) is not exercised; neither are the night mode and the QCIF still size.
 - 3650/3660: the camcorder (176x144 video, mode state 6 with control 0 on the 3650 [I]) is untried; the 3660's sensor
   variant 2 is not exercised.

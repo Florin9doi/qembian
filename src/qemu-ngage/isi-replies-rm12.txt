@@ -54,6 +54,6 @@ reply 1B 04 05 echo                                       # product-profile writ
 # 0x50132910 (data[0] 1..2, as the 6630's asc.dll); (1,1) as for the 6630 [I meaning].
 reply 1C 2D 2E 01 01 00
 # Audio set-up before a recording (ASC1510.dll, the same object): unanswered, the DSP's microphone port was never started and a
-# recorded video had one 40 ms sound frame [V run, dsp=c55x]; the 6630's answer [I for the 9500]
+# recorded video had one 40 ms sound frame [V run]; the 6630's answer [I for the 9500]
 reply 0B 14 15 00 00
 reply 0B 19 1A 00 00                                      # the next step of the same set-up, sent only after 0B 15 [V run]; the 6630 answer [I]

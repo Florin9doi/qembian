@@ -10,7 +10,10 @@
 /* omap2: the N800's OMAP2420 (mailbox and MMU registers are others); else the 770's OMAP1710 */
 void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool omap2);
 void n770_dsp_reset(void);
-void n770_dsp_select(const char *mode);    /* "c55x": the C55x core runs the DSP program */
+/* the machines' dsp= option: NULL (not given) or "c55x" = true, the phone's own DSP program runs on the C55x core;
+ * "stub" = false, without it (the stand-in, for comparisons); anything else ends QEMU with a message */
+bool n770_dsp_wanted(const char *machine, const char *mode);
+void n770_dsp_select(const char *mode);    /* the 770, N800 and N810: which of the two, before n770_dsp_init */
 void n770_dsp_rom(const char *path);        /* the OMAP2420 DSP's mask ROM, 64 KB; NULL: none */
 void n770_dsp_rstctrl(uint32_t val);       /* the N800: RM_RSTCTRL_DSP has been written */
 

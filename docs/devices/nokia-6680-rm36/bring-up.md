@@ -38,8 +38,8 @@ EUser RThread::Panic (ordinal 812) is 0x500CEB60 [V catch: FSCLIENT 25 below].
 
 ## Sound: the phone's own DSP program (2026-12-24)
 
-`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
-src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. Off by default. The mask ROM is made at the first start from
+The phone's own DSP program runs on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md; `--dsp stub` leaves it out;
+src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
 ## Next

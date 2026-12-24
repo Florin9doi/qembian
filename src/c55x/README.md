@@ -2,9 +2,9 @@
 
 A functional (not cycle-exact) interpreter and x86-64 recompiler for the C55x DSP core of the OMAP1510/1610/1710/2420. It's written
 in plain C with no QEMU dependency, so a board can run the phone's own DSP program instead of a stand-in that
-answers on the DSP's behalf. **Status:** with `-M nokia770,...,dsp=c55x` the Nokia 770's own DSP program boots, enables
+answers on the DSP's behalf. **Status:** every phone below runs its DSP program here by default (`--dsp stub` leaves it out, for comparisons). The Nokia 770's own DSP program boots, enables
 its four gateway tasks, plays the start-up tune correctly and decodes video: the Video player shows OS 2005's
-`IceAge2_trailer` (MPEG-4 and MP3) in real time on an i9-9820X (0.8 on a loaded host), see "Speed". The gateway stand-in stays the default.
+`IceAge2_trailer` (MPEG-4 and MP3) in real time on an i9-9820X (0.8 on a loaded host), see "Speed".
 
 | File | What |
 |---|---|
@@ -26,12 +26,12 @@ its four gateway tasks, plays the start-up tune correctly and decodes video: the
 | `../qemu-ngage/hw/arm/nokia770_dsp_bb5.h` | The BB5 phones' level 2.1 interrupts and SSI (voice and sound path) |
 | `../../tools/c55x/doff2coff.py`, `dsp_rom.py` | DSP programs out of a phone's image; the DSP's mask ROM tables |
 
-**BB5 phones** (Nokia 6630, 6680, N70, N72, N90; `--dsp c55x`): their DSP/BIOS Bridge loads the program and its nodes itself. Ring
+**BB5 phones** (Nokia 6630, 6680, N70, N72, N90): their DSP/BIOS Bridge loads the program and its nodes itself. Ring
 tones equal ffmpeg's decode (correlation 0.9999; the N72's HE-AAC tone only below 8.5 kHz, the core decodes no SBR; the N90's mono tone
 differs by a constant quarter of a sample, its resampler's). The 6630 records video, with sound that is **bit-exact** AMR 12.2 against
 opencore-amrnb. In real time also while the video encoder runs (21.3 s of sound for a 21.0 s clip).
 
-**Nokia 9500 and 7710** (OMAP1510, `--dsp c55x`): the same Bridge, but sound goes through DSP DMA and McBSP1 to the AIC23 codec, as
+**Nokia 9500 and 7710** (OMAP1510): the same Bridge, but sound goes through DSP DMA and McBSP1 to the AIC23 codec, as
 on the 770, clocked by the codec (docs/devices/nokia-9500-ra2/bring-up.md "Sound and video").
 
 ## Sources
@@ -94,7 +94,8 @@ One DSP program can run in three ways, with the same result to the bit:
 3. **The recompiler:** blocks of DSP code become x86-64 code. Frequent instructions are native, the rest call the
    interpreter's function for them. Blocks jump to each other directly; a block compares its code with memory when code
    may have changed, and several versions are kept per address, because the programs load overlays. A block ends early
-   (`C55x.brk`) after I/O and after writes to CPU registers in memory or to code.
+   (`C55x.brk`) after I/O and after writes to CPU registers in memory or to code. Code is interpreted 16 times before a
+   block is made of it (`jit_cold`): making one costs more than running the code once.
 
 | Run (i9-9820X) | Original | Now |
 |---|---|---|
@@ -128,11 +129,10 @@ PC-relative branches: 2792; target on an instruction start if base = next insn: 
 absolute P24 branches/calls: 1218, on an instruction start: 1218 (100.0%)
 ```
 
-## On the 770 board: `-M nokia770,...,dsp=c55x`
+## On the 770 board
 
-The board property `dsp=c55x` (`src/qemu-ngage/hw/arm/nokia770.c`) runs the DSP program on this core instead
-of the gateway stand-in. Without the property, nothing changes. The glue is in `nokia770_dsp.c`, in the block
-"draft C55x core":
+The DSP program runs on this core unless the board property `dsp=stub` (`src/qemu-ngage/hw/arm/nokia770.c`) asks for the
+gateway stand-in. The glue is in `nokia770_dsp.c`, in the block "The DSP program itself on the C55x core":
 
 - **Bus.** Program bytes and data words go through the existing `dsp_rd`/`dsp_wr`: internal RAM directly,
   the rest through the DSP MMU's TLB. Data word W is DSP byte 2W. The program byte at an even address is
@@ -193,6 +193,7 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 | Music in wrong pieces | the third byte of a fused pair (9Ah) taken for the port-write qualifier: a load read an I/O port |
 | 44.1 kHz sound at -21 dB distortion (9500, 7710) | the DMA model read the frame count live: the next block's, 839 or 840, changed the running one |
 | N800: left and right exchanged in some runs | the board took the side from a count of all samples; now from the place in the DMA block |
+| 9500: blank screen in 3 of 10 boots, `0102` to the ARM ("_MSG_toDSPFxn, no MSG frame available") | the recompiler made a block of all code at its first run, so the starting DSP fell behind the ARM's messages (`ra2_dsp_cold_code`) |
 | ST1 read with M40 set | a dual MAC with "40" set the bit before it read its operands, one of which can be ST1 |
 | Recompiler against the general way, one random program in 100,000 | with SATD and without SXMD a shift by 0 saturates too; a branch sees what its address-phase partner loads; a CDP moved by the partner (`run_regressions`) |
 | 200 Hz modulation of everything | the DMA model kept ENDPROG set and played the half-buffer that the DSP was refilling |

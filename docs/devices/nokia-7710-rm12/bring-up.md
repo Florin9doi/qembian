@@ -165,8 +165,8 @@ Tools: `objstride=2` in the model (the 7710 kernel's object-container entries ar
 - Unanswered modem requests at the Desk: `35 02`, `1C 10`, `17 08/0A` (obj 0x51, the DSY), `19 0A`, `09 1F`,
   `5A 00`, `1B 00 {41}` (IMEI), `09 0F`, `31 30`, `54 0D`, `DB 01/05`, `1C 2D` (answered since 2026-12-24), subscriptions of 0x40, 0x4D,
   0x53, 0x64.
-- Clock 12:00 am at boot (no RTC hand-over); no network, MMC; sound only with `--dsp c55x`.
-- Sound (2026-12-24, opt-in): `--dsp c55x` runs the phone's own DSP program, as on the 9500 (its bring-up.md "Sound and video").
+- Clock 12:00 am at boot (no RTC hand-over); no network, MMC.
+- Sound (2026-12-24): the phone's own DSP program runs, as on the 9500 (its bring-up.md "Sound and video").
   Profiles > Personalise > Play tone: "Nokia tune.aac" is ffmpeg's decode of the same file through a fixed equaliser
   (coherence 0.9999 up to 10 kHz, no gaps) [V run]. The camera and video were not tried on this phone.
 - Short taps (0.4 s) were sometimes judged inconsistent by the calibration app while the window was also

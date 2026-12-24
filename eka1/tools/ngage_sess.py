@@ -40,10 +40,6 @@ def sdir(name):
     return ROOT / 'build/ngage' / ('sess-' + name)
 
 
-# the phones whose Dsp_image.dof runs on src/c55x and takes tables from the DSP's mask ROM (.dsp in nokia9500.c)
-BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokia9500', 'nokia7710')
-
-
 def qemu_failure(d):
     """The message for a QEMU that exited before its gdb stub answered: QEMU's own words (qemu.out)."""
     out = (d / 'qemu.out').read_text(errors='replace').strip() if (d / 'qemu.out').exists() else ''
@@ -136,28 +132,12 @@ class Daemon:
         with open(self.d / 'daemon.log', 'a') as f:
             print(time.strftime('%H:%M:%S'), *m, file=f)
 
-    def dsp_rom(self):
-        """The mask ROM the DSP programs of the N800 / N810 (MP3, AMR) and of the 6630's family (video, AAC, AMR) take
-        their tables from (tools/c55x/dsp_rom.py)."""
-        if self.a.dsp != 'c55x' or nr.M.get('machine') not in ('nokian800', 'nokian810', *BB5_DSP):
-            return ''
-        sys.path.insert(0, str(ROOT / 'tools/c55x'))
-        import dsp_rom
-        bb5 = nr.M.get('machine') in BB5_DSP
-        p = dsp_rom.ensure_bb5() if bb5 else dsp_rom.ensure()
-        if bb5 and p != dsp_rom.OUT_BB5:
-            self.log('no video and AAC tables for the DSP ROM (needs eka1/rm12, the Nokia 7710): recorded video will be damaged')
-        if bb5 and not dsp_rom.OUT.exists() or not p:
-            self.log('no DSP ROM (needs eka1/n800_2006 or n800_2007): MP3 and AMR will be silent in OS 2008, the 6630 cannot '
-                     'record sound')
-        return ',dsp-rom=%s' % p if p else ''
-
     def run(self):
         a, d = self.a, self.d
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
         mach = nr.machine_arg(nr.M) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') \
-            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + self.dsp_rom() + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
+            + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + nr.dsp_rom(a.dsp, self.log) + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
         irda_udp = a.irda.startswith('udp:')
         if irda_udp:
@@ -488,7 +468,8 @@ def main():
     ap.add_argument('--flash', default='', help="the phone's flash file (kept across boots, Q55); default none")
     ap.add_argument('--nos', default='', choices=['', 'standin', 'real'],
                     help='DCT4 boards: real = the phone\'s own NOS (descrambled ROM, nos_descramble.py)')
-    ap.add_argument('--dsp', help="nos=real: the DSP stand-in's reply table (default: the model's)")
+    ap.add_argument('--dsp', help="stub: without the phone's own DSP program, for comparisons (%s); nos=real: the DSP "
+                    "stand-in's reply table (default: the model's)" % ', '.join(nr.C55X_DSP))
     ap.add_argument('--sim', default='', help='nos=real: the SIM card: none (empty slot) or a file of EF contents '
                     '(default: the test card; H-nos-sim)')
     ap.add_argument('--mmc', default='', help='memory card image (E:), eka1/tools/ngage_card.py; default none')

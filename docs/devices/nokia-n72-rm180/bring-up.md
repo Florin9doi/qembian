@@ -18,7 +18,7 @@ folders open (Imaging: Camera, Movie, RealPlayer, Img. print). **A second boot f
 screen (the city kept). Since 2026-11-26 the board answers the RTC time read `19 0A` with QEMU's clock in UTC
 (H-rm84-rtc, docs/research/n70-rtc.md): the second boot asks no Time or Date and shows the host's time in the home
 city's zone [V run]; a factory-fresh boot still asks (the queries' defaults then win until the next boot). No catches (fatal, pabt, dabt,
-undef) in either boot. Sound with `--dsp c55x` (below). No network, SIM, DRM, secure environment or memory card. Evidence:
+undef) in either boot. Sound ("Sound" below). No network, SIM, DRM, secure environment or memory card. Evidence:
 build/evidence/rm180-*.png.
 
     python3 eka1/tools/ngage_phone.py --model nokian72 --phone NAME [--fresh]   # the window
@@ -79,8 +79,8 @@ the N90 also shows.
 
 ## Sound: the phone's own DSP program (2026-12-24)
 
-`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
-src/c55x/README.md). Ring tones [V equal to ffmpeg below 8.5 kHz: the tone is HE-AAC and the program decodes its core only]. Off by default. The mask ROM is made at the first start from
+The phone's own DSP program runs on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md; `--dsp stub` leaves it out;
+src/c55x/README.md). Ring tones [V equal to ffmpeg below 8.5 kHz: the tone is HE-AAC and the program decodes its core only]. The mask ROM is made at the first start from
 other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
 
 ## Next

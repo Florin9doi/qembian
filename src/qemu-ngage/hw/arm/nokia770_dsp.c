@@ -174,7 +174,7 @@ static void dsp_mmu_flush(bool one)             /* the entry CAM names, or all b
     }
 }
 
-static void c55_lock(void);      /* the C55x core's thread reads the MMU; no-ops without dsp=c55x */
+static void c55_lock(void);      /* the C55x core's thread reads the MMU; no-ops with dsp=stub */
 static void c55_unlock(void);
 static void c55_remap(void);
 
@@ -968,7 +968,7 @@ static void dsp_command(uint16_t w, uint16_t data)
     }
 }
 
-/* ---- dsp=c55x: the DSP program itself on the C55x core (src/c55x), draft ----------------------------------------
+/* ---- The DSP program itself on the C55x core (src/c55x), the default; dsp=stub: the stand-in above ----------------
  *
  * Instead of answering the gateway, the core runs avs_kernel.out where the ARM loaded it. What is modelled:
  * - memory: data word W is DSP byte 2W, through the same internal RAM and MMU as the stand-in (dsp_rd/dsp_wr); a
@@ -1047,12 +1047,22 @@ static struct {
     uint32_t boots;
     int64_t busy_us;                /* host time spent in slices */
     bool polled;                    /* the DSP waits for the ARM to empty the mailbox */
+    bool posted;                    /* a message to the ARM the DSP's thread has not given it time for (c55_let_others) */
     int64_t next_report;            /* QEMU time of the next status line, us */
 } c55s;
 
+bool n770_dsp_wanted(const char *machine, const char *mode)
+{
+    if (mode && strcmp(mode, "c55x") && strcmp(mode, "stub")) {
+        error_report("%s: dsp=%s: c55x (the phone's own DSP program, the default) or stub (without it)", machine, mode);
+        exit(1);
+    }
+    return !mode || !strcmp(mode, "c55x");
+}
+
 void n770_dsp_select(const char *mode)
 {
-    c55_mode = mode && !strcmp(mode, "c55x");
+    c55_mode = n770_dsp_wanted("nokia770/n800", mode);
     if (getenv("N770_C55X_MBOX_VEC")) {
         c55_mbox_vec = atoi(getenv("N770_C55X_MBOX_VEC"));
     }
@@ -1866,6 +1876,10 @@ static void c55_iowrite(void *o, uint16_t a, uint16_t v)
         c55s.msgs_to_arm++;
         qemu_log_mask(LOG_UNIMP, "n770-c55x: DSP to ARM %04x %04x\n", v, c55s.d2a_data);
         qemu_bh_schedule(c55t.bh);
+        if (c55_bridge) {
+            c55s.posted = true;
+            qatomic_set(&c55.yield, 1);
+        }
         return;
     }
     if (a == 0x2800) {
@@ -2296,9 +2310,28 @@ static int c55_part(int n)
 }
 
 /* Without the lock: until those that wait for it have it.  That takes a few microseconds; g_usleep(1) here took 50 and more,
- * a fifth of the thread's time while the 770 plays a video. */
+ * a fifth of the thread's time while the 770 plays a video.
+ *
+ * A message to the ARM comes first, for C55_POST_US at most.  Its interrupt goes through QEMU's main loop, but what the DSP
+ * writes to memory is there at once, so the ARM could see the two in the wrong order.  The bridge's program reports 0101h
+ * ("started") and then clears the word the driver's start waits for; the driver ignores 0101h until that wait is over and
+ * takes it for a crash of the DSP afterwards: it ends every node with -39 [V 9500 Ehwaomap.pdd 507E5ACCh, 507E333Ch], and
+ * DeviceManagementServer died of that in 3 of 10 boots ("ra2_dsp_started_late"). */
+#define C55_POST_US     1000
 static void c55_let_others(void)
 {
+    if (c55s.posted) {
+        int64_t end = get_clock() + C55_POST_US * 1000;
+
+        for (int i = 0; qatomic_read(&c55s.d2a_full) && !qatomic_read(&c55t.quit) && get_clock() < end; i++) {
+            if (i < 2000) {
+                cpu_relax();
+            } else {
+                g_usleep(1);
+            }
+        }
+        c55s.posted = false;
+    }
     for (int i = 0; qatomic_read(&c55t.waiters); i++) {
         if (i < 2000) {
             cpu_relax();
@@ -2338,7 +2371,8 @@ static void c55_slice(void)
         c55x_code_changed();
     }
     c55s.polled = false;
-    while (c55_part(end - c55s.insns) == C55X_OK && !c55s.polled && c55s.insns < end && qatomic_read(&c55t.waiters)) {
+    while (c55_part(end - c55s.insns) == C55X_OK && !c55s.polled && c55s.insns < end &&
+           (c55s.posted || qatomic_read(&c55t.waiters))) {
         qemu_mutex_unlock(&c55t.lock);
         c55_let_others();
         qemu_mutex_lock(&c55t.lock);
@@ -2409,7 +2443,7 @@ static void *c55_thread(void *o)
             c55s.busy_us += (get_clock() - t) / 1000;
             c55_report(now);
         }
-        if (!due || qatomic_read(&c55t.waiters)) {
+        if (!due || c55s.posted || qatomic_read(&c55t.waiters)) {
             qemu_mutex_unlock(&c55t.lock);
             if (!due) {
                 g_usleep(on ? C55_SLICE_US / 2 : 1000);
@@ -2469,7 +2503,10 @@ static uint64_t c55_mbox_rd(hwaddr addr)
     switch (addr) {
     case 0x08: return c55s.d2a_data;
     case 0x0c:                                  /* reading the command empties DSP2ARM1 */
-        c55s.d2a_full = false;
+        if (c55_bridge && c55s.d2a_full) {
+            qemu_log_mask(LOG_UNIMP, "n770-c55x: the ARM took %04x\n", c55s.d2a_cmd);
+        }
+        qatomic_set(&c55s.d2a_full, false);
         c55_arm_irq();
         return c55s.d2a_cmd;
     case 0x18:
@@ -2632,7 +2669,6 @@ static void c55_init(void)
         c55s.tick = timer_new_us(QEMU_CLOCK_VIRTUAL, c55_tick, NULL);
         timer_mod(c55s.tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 1000);
     }
-    warn_report("dsp=c55x: the DSP program runs on the draft C55x core (no gateway stand-in)");
 }
 
 /* 0xFFFCF000: ARM2DSP1 data, command; DSP2ARM1 the same; DSP2ARM2 the same; then the three "full" flags */
@@ -2690,7 +2726,7 @@ static struct {
     uint32_t enable, status;
 } mb2;
 
-static uint32_t dsp_mbox2_level(void)           /* dsp=c55x: "has a message"; dsp_mbox2_irq adds the room bit */
+static uint32_t dsp_mbox2_level(void)           /* the C55x core: "has a message"; dsp_mbox2_irq adds the room bit */
 {
     return n8.fifo[1].n != 0;
 }
