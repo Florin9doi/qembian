@@ -54,6 +54,7 @@ ISASW code runs at flash offset + 0x63100000. It is a close relative of the N95'
 | MmfAudioServer dies, aamdaif.dll 0xf84b8922 | F3/33 at offset 12 is a status, 0 = OK; the N95's reply has 2 there |
 | MmfAudioServer dies, address 0x4000 into a buffer | the audio buffer (F3/31) must be a multiple of the stream's 5 ms unit (0x780): 0x3c00 |
 | `FAULT: ISIMultiplexer` | "played" (F3/35) answered at once: the audio server span. Half a ring (20 ms) is played first |
+| screen black for a moment every few seconds | the driver checks the panel's status (DCS 09) against its own settings and sets the panel up again when they differ; it read 0 [V code, V run: gone with the real status] |
 | time and date asked at each boot | Retu registers 5 and 6 are kept by the backup battery; ISASW stores a fingerprint of them |
 
 ## Keys

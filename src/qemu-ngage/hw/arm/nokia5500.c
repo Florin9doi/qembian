@@ -774,9 +774,9 @@ static void th_i2c_init(ThI2c *b, MemoryRegion *sys, hwaddr base, uint32_t irq)
 static struct {
     MemoryRegion mr;
     uint32_t regs[0x10], fb[LCD_W * LCD_H], pack;
-    uint8_t cmd, par[4], fmt, npack;
+    uint8_t cmd, par[4], fmt, npack, madctl;
     unsigned n, x, y, x0, x1, y0, y1, rd;
-    bool on, awake, dirty;
+    bool on, awake, dirty, partial, idle, tear;
     QemuConsole *con;
 } lcd = { .fmt = 5, .x1 = LCD_W - 1, .y1 = LCD_H - 1 };
 
@@ -832,7 +832,8 @@ static void lcd_command(uint8_t c)
     lcd.n = lcd.rd = lcd.npack = 0;
     switch (c) {
     case 0x01:
-        lcd.on = lcd.awake = false;
+        lcd.on = lcd.awake = lcd.partial = lcd.idle = lcd.tear = false;
+        lcd.madctl = 0;
         break;
     case 0x10:
     case 0x11:
@@ -841,6 +842,18 @@ static void lcd_command(uint8_t c)
     case 0x28:
     case 0x29:
         lcd.on = c & 1;
+        break;
+    case 0x12:
+    case 0x13:
+        lcd.partial = c == 0x12;
+        break;
+    case 0x34:
+    case 0x35:
+        lcd.tear = c & 1;
+        break;
+    case 0x38:
+    case 0x39:
+        lcd.idle = c & 1;
         break;
     case 0x2c:
         lcd.x = lcd.x0;
@@ -855,6 +868,9 @@ static void lcd_param(uint8_t v)
     if (lcd.cmd == 0x3a && lcd.n == 0) {
         lcd.fmt = v & 7;
         th_log("lcd format %u\n", lcd.fmt);
+    }
+    if (lcd.cmd == 0x36 && lcd.n == 0) {
+        lcd.madctl = v;
     }
     if (lcd.n < 4) {
         lcd.par[lcd.n] = v;
@@ -872,6 +888,17 @@ static void lcd_param(uint8_t v)
     }
 }
 
+/*
+ * Command 0x09, the DCS display status. The driver reads it every few seconds and compares it with what it has set up
+ * (0xf8198754, expected value 0xf81980a4 [V]); on a difference, or bit 31 clear, it sets the panel up again: the
+ * screen went black every few seconds while this read 0.
+ */
+static uint32_t lcd_status(void)
+{
+    return (lcd.awake ? 0x80020000u : 0) | (uint32_t)(lcd.madctl >> 1) << 24 | (uint32_t)lcd.fmt << 20
+        | (lcd.idle ? 0x80000 : 0) | (lcd.partial ? 0x40000 : 0x10000) | (lcd.on ? 0x400 : 0) | (lcd.tear ? 0x200 : 0);
+}
+
 static uint64_t lcd_read(void *opaque, hwaddr a, unsigned size)
 {
     static const uint8_t id[4] = { 0x00, 0x83, 0x00, 0x00 };    /* one of the two panels the driver tells apart */
@@ -880,6 +907,11 @@ static uint64_t lcd_read(void *opaque, hwaddr a, unsigned size)
     case 0x08:
         return lcd.regs[2] | 0xc;
     case 0x10:
+        if (lcd.cmd == 0x09 && lcd.rd < 5) {    /* a dummy byte, then the four of the status, high first */
+            unsigned i = lcd.rd++;
+
+            return i ? extract32(lcd_status(), (4 - i) * 8, 8) : 0;
+        }
         return lcd.cmd == 0x04 && lcd.rd < 4 ? id[lcd.rd++] : 0;
     }
     return a < sizeof lcd.regs ? lcd.regs[a / 4] : 0;
