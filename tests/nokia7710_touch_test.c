@@ -31,8 +31,35 @@ static void round_trip(const int32_t w[6])
     }
 }
 
+/* regression "pen_up_lost" (2026-12-24): a pen-up while exyin had the pin masked was dropped, the button stayed pressed */
+static void pen_up_lost(void)
+{
+    Rm12PenLine l = { 0 };
+
+    /* not masked: the line follows at once */
+    assert(!rm12_pen_line(&l, true, false) && l.low);
+    assert(!rm12_pen_line(&l, false, false) && !l.low);
+    /* up in a burst: the line stays low until the burst ends, then rises (an edge the driver sees) */
+    assert(!rm12_pen_line(&l, true, false) && l.low);
+    for (int i = 0; i < 60; i++) {                  /* 12 ms, a long burst */
+        assert(rm12_pen_line(&l, false, true) && l.low);
+    }
+    assert(!rm12_pen_line(&l, false, false) && !l.low && !l.waited);
+    /* up and down again within one burst: no edge, nothing left waiting */
+    assert(!rm12_pen_line(&l, true, false) && l.low);
+    assert(rm12_pen_line(&l, false, true) && l.low);
+    assert(!rm12_pen_line(&l, true, true) && l.low && !l.waited);
+    /* the pin masked for good (driver off): the wait ends */
+    int n = 0;
+    while (rm12_pen_line(&l, false, true)) {
+        n++;
+    }
+    assert(n == RM12_PEN_WAIT_MAX && !l.low);
+}
+
 int main(void)
 {
+    pen_up_lost();
     /* the first-boot calibration screen: the defaults [V: super page before calibration] */
     round_trip(rm12_cal_default);
     /* after a calibration the words change: still exact (taps land where the window server expects) */

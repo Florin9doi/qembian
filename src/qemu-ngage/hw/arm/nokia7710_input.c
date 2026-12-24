@@ -24,6 +24,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "hw/core/irq.h"
@@ -41,11 +42,15 @@
 
 #define RM12_W 640
 #define RM12_H 320
+#define RM12_MPUIO_MASKIT 0xfffb502c    /* GPIO_MASKIT: no side effect when read */
+#define RM12_PENIRQ_BIT 4
 #define RM12_CAL_PHYS 0x10565994        /* the calibration words (see above) */
 
 typedef struct {
     struct omap_mpuio_s *mpuio;
     qemu_irq penirq;
+    Rm12PenLine line;
+    QEMUTimer *line_timer;
     uint8_t cmd;
     bool down;
     int sx, sy;             /* screen pixels */
@@ -109,13 +114,27 @@ static uint16_t rm12ts_receive(void *opaque, int len)
     return v;
 }
 
+/* bring /PENIRQ to the pen's state, after the driver's burst of samples (nokia7710_touch.h) */
+static void rm12_line_update(void *opaque)
+{
+    Rm12Input *s = opaque;
+    uint16_t mask = address_space_lduw_le(&address_space_memory, RM12_MPUIO_MASKIT, MEMTXATTRS_UNSPECIFIED, NULL);
+
+    if (rm12_pen_line(&s->line, s->down, mask >> RM12_PENIRQ_BIT & 1)) {
+        timer_mod(s->line_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RM12_PEN_POLL_NS);
+        return;
+    }
+    timer_del(s->line_timer);
+    qemu_set_irq(s->penirq, !s->line.low);
+}
+
 static void rm12_pen(Rm12Input *s, int sx, int sy, bool down)
 {
     s->sx = MIN(MAX(sx, 0), RM12_W - 1);
     s->sy = MIN(MAX(sy, 0), RM12_H - 1);
     if (down != s->down) {
         s->down = down;
-        qemu_set_irq(s->penirq, !down);     /* /PENIRQ: low while touched */
+        rm12_line_update(s);
     }
 }
 
@@ -221,6 +240,8 @@ static void rm12_input_reset(void *opaque)
     Rm12Input *s = opaque;
 
     s->down = false;
+    s->line = (Rm12PenLine) { 0 };
+    timer_del(s->line_timer);
     qemu_irq_raise(s->penirq);              /* pen up: the line idles high */
 }
 
@@ -263,7 +284,8 @@ void rm12_input_init(Object *machine, struct omap_mpu_state_s *mpu)
 
     rm12_in = s;
     s->mpuio = mpu->mpuio;
-    s->penirq = omap_mpuio_in_get(mpu->mpuio)[4];
+    s->penirq = omap_mpuio_in_get(mpu->mpuio)[RM12_PENIRQ_BIT];
+    s->line_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rm12_line_update, s);
     omap_uwire_attach(mpu->microwire, 0, rm12ts_send, rm12ts_receive, s);
     omap_uwire_attach(mpu->microwire, 3, rm12_panel_send, rm12_panel_receive, s);
     object_property_add_str(machine, "touch", rm12_get_touch, rm12_set_touch);

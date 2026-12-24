@@ -183,9 +183,12 @@ and listed in RealPlayer. Not tried: opening the saved photos in Images, playing
 
 ## Open
 
-- **Taps sometimes stick (not new):** about one pen-up in three is lost (8 of 25 also with the build before the camera; edge register
-  0xFFFB501C bit 4 stays 1) [V run]; the button stays pressed until the next tap. Probable cause: QEMU's MPUIO drops an edge that comes
-  while exyin.dll has the pin masked [inferred].
+- **Taps that stuck: fixed 2026-12-24.** About one pen-up in three was lost and the button stayed pressed until the next tap. exyin.dll
+  masks the pen's pin for each burst of samples (~10 ms of every 20 while the pen is down) and QEMU's MPUIO drops an edge under the mask
+  (9 of 25 pen-ups lost, 9 of 25 made while masked) [V run]. /PENIRQ now changes after the burst (`rm12_pen_line`, H-rm12-touch): 0 of 50
+  lost on the Desk, 0 of 20 in Camera [V run]. Test: `tests/nokia7710_touch_test.c` (pen_up_lost).
+- [doubt] The first tap on Record after Video is opened for the first time since the boot does nothing (2 of 2 boots); the driver
+  delivers it (pen down and up at the right place [V trace of 0x500C85FC]), so the application drops it. Later taps work. Not looked into.
 - [doubt] Two boots with many trace breakpoints on a loaded host failed in the telephony start-up (a fault in ISA_IF_DRIVER.LDD, a
   phoneApp panic); all boots without them came up. Not looked into.
 
