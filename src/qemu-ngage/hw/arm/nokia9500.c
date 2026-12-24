@@ -35,6 +35,7 @@
 #include "hw/arm/machines-qom.h"
 #include "system/address-spaces.h"
 #include "target/arm/cpu.h"
+#include "target/arm/cpregs.h"
 #include "qemu/cutils.h"
 #include "qemu/bswap.h"
 #include "system/reset.h"
@@ -1453,6 +1454,7 @@ typedef struct Rm1Phone {
     int camera;                             /* campdd.pdd's camera (nokia6630_cam.c): RM1_CAM_NONE / _6630 / _N90 */
     int keys;                               /* ekeyp.dll's key list (nokia6630_keys.h): RM1_KEYS_6630 / _N70 / _N90 */
     bool dsp;                               /* its DSP program (baseimage.dof) runs on the C55x core */
+    bool wlan;                              /* a Wi-Fi chip on McBSP2 (nokia6630_wlan.c) */
 } Rm1Phone;
 static const Rm1Phone *rm1_phone;
 
@@ -1649,6 +1651,9 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
         rm1_omap1710_ids(sys);
         rm1_spi_init(sys, mpu);
     }
+    if (ph->wlan) {
+        rm1_wlan_init(sys, mpu);
+    }
     {
         g_autofree char *nand = g_build_filename(ra2_images, "nand.img", NULL);
 
@@ -1776,6 +1781,17 @@ static const Rm1Phone rm1_phone_n72 = { "nokian72", "eka1/rm180/core", rm1_patch
 /* H-rm42-display: the N90's 352x416 main display behind a controller on SoSSI (genericlcd_lcd.ldd) */
 static const Rm1Phone rm1_phone_n90 = { "nokian90", "eka1/rm42/core", rm1_patches_n90, true, 352, 416, true, RM1_CAM_N90, RM1_KEYS_N90, true };
 
+/*
+ * Nokia E61i (RM-227 V 3.0633.69, S60 3rd, Symbian 9.1): Nokia's own EKA2 kernel on the N70's OMAP1710. The bootstrap's
+ * tables: ROM at 0x10100000 (VA 0xF8000000), RAM from 0x10000000, 64 MB unless PRODUCT_ID_MSB says 0xB65F; the
+ * peripherals 0xFFFBxxxx.. at VA 0x630Bxxxx.. [V] (docs/devices/nokia-e61i-rm227/bring-up.md). No core patches.
+ */
+static void rm1_patches_none(uint8_t *core, gsize len)
+{
+}
+
+static const Rm1Phone rm1_phone_e61i = { "nokiae61i", "eka1/rm227/core", rm1_patches_none, true, 320, 240, false, RM1_CAM_NONE, RM1_KEYS_E61I, true, true };
+
 static void nokia6630_init(MachineState *machine)
 {
     rm1_board_init(machine, &rm1_phone_6630);
@@ -1817,6 +1833,104 @@ static void nokian90_init(MachineState *machine)
     n90_cover_init();
     n90_apply_switches();
     n90_switches_live = true;
+}
+
+/*
+ * H-rm227-pll: the clocks as the boot loader leaves them. The kernel only reads them (kaomap 0xF80508EC): with the PLL
+ * off, McBSP2 counts as slower than the Wi-Fi chip's 13750 kHz SPI clock x 2 and MCBSPSPI.DLL refuses every transfer
+ * (-5) [V]. 19.2 MHz crystal (0xFFFE1130 bit 0) x 23 / 2 = 220.8 MHz, the one crystal and multiplier that gives
+ * 13750 x 16 [I].
+ */
+static uint64_t e61i_osc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return addr == 0;
+}
+
+static void e61i_osc_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+}
+
+static const MemoryRegionOps e61i_osc_ops = {
+    .read = e61i_osc_read,
+    .write = e61i_osc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
+static void e61i_pll_reset(void *opaque)
+{
+    address_space_stw_le(&address_space_memory, 0xfffecf00, 0x2bb1, MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+/*
+ * UART1 (the Bluetooth chip's) above the 16550 registers QEMU has: the OMAP's own ones, MDR1 (0x20) first. The driver
+ * (bc02_uart1, 0xF809E8CC) writes MDR1 = 7 (off) and reads it back with interrupts' DFCs held until it is there [V]: with
+ * nothing mapped the whole phone stopped when Bluetooth's port closed. Kept as written; SYSS (0x58) reads "reset done".
+ */
+static uint8_t e61i_uart1_ext[0x80];
+
+static uint64_t e61i_uart1_ext_read(void *opaque, hwaddr addr, unsigned size)
+{
+    addr += 0x20;
+    return addr == 0x58 ? 1 : addr == 0x44 ? 0 : addr < sizeof(e61i_uart1_ext) ? e61i_uart1_ext[addr] : 0;
+}
+
+static void e61i_uart1_ext_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    if (addr + 0x20 < sizeof(e61i_uart1_ext)) {
+        e61i_uart1_ext[addr + 0x20] = val;
+    }
+}
+
+static const MemoryRegionOps e61i_uart1_ext_ops = {
+    .read = e61i_uart1_ext_read,
+    .write = e61i_uart1_ext_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
+static void e61i_uart1_ext_reset(void *opaque)
+{
+    memset(e61i_uart1_ext, 0, sizeof(e61i_uart1_ext));
+    e61i_uart1_ext[0x20] = 7;       /* MDR1: off */
+}
+
+static void nokiae61i_init(MachineState *machine)
+{
+    MemoryRegion *osc = g_new(MemoryRegion, 1);
+    MemoryRegion *uart1 = g_new(MemoryRegion, 1);
+
+    /* H-rm227-nand: a 128 MB chip mednand.pdd knows (its small-page table 0x64018F58: 98/78, 8192 blocks) [I: which] */
+    rm1_nand_set_chip(0x98, 0x78, 8192);
+    rm1_board_init(machine, &rm1_phone_e61i);
+    rm1_gptimer_pace(1);                    /* H-rm227-mstick */
+    memory_region_init_io(osc, NULL, &e61i_osc_ops, NULL, "nokiae61i.osc", 4);
+    memory_region_add_subregion_overlap(get_system_memory(), 0xfffe1130, osc, 10);
+    qemu_register_reset(e61i_pll_reset, NULL);
+    memory_region_init_io(uart1, NULL, &e61i_uart1_ext_ops, NULL, "nokiae61i.uart1-ext", 0x7e0);
+    memory_region_add_subregion(get_system_memory(), 0xfffb0020, uart1);
+    qemu_register_reset(e61i_uart1_ext_reset, NULL);
+    /*
+     * H-rm227-pasubtoc: the boot loader leaves PASUBTOC at 0x100F1000: {offset, size, .., name at +20} records of 32
+     * bytes, the end marked by 0xFF at +20; SecLdd.LDD walks it without a limit and faults on zeros [V 0xF810E97C]. One
+     * record, the protected program our secure ROM answers for (nokia6630_secrom.c); the offset is never read from.
+     */
+    {
+        uint8_t *toc = (uint8_t *)memory_region_get_ram_ptr(machine->ram) + 0xf1000;
+
+        memset(toc, 0, 0x20);
+        stl_le_p(toc, 0x100);
+        stl_le_p(toc + 4, 0x100);
+        strcpy((char *)toc + 20, "PA_CRYPT");
+        memset(toc + 0x20, 0xff, 0x20);
+    }
+    rm1_secrom_init(get_system_memory());
+    /* the OMAP1710's caches (32 KB + 16 KB, 4-way, write-back class 0xE): the EKA2 kernel faults ("CacheFault") on
+     * QEMU's class 0 [V] */
+    {
+        ARMCPRegInfo *ctr = (ARMCPRegInfo *)get_arm_cp_reginfo(ARM_CPU(first_cpu)->cp_regs,
+                                                               ENCODE_CP_REG(15, 0, 1, 0, 0, 0, 1));
+
+        ctr->resetvalue = 0x1d152192;       /* the CPU is realized inside omap1610_mpu_init */
+    }
 }
 
 static void nokia9300_init(MachineState *machine)
@@ -2185,6 +2299,27 @@ static const TypeInfo nokian90_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+static void nokiae61i_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    rm1_class_props(oc);
+    mc->desc = "Nokia E61i (RM-227, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board";
+    mc->init = nokiae61i_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
+    mc->default_ram_size = 64 * MiB;        /* bootstrap RAM size function (ROM +0x1560) [V] */
+    mc->default_ram_id = "nokiae61i.sdram";
+}
+
+static const TypeInfo nokiae61i_type = {
+    .name = MACHINE_TYPE_NAME("nokiae61i"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokiae61i_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void nokia9500_register(void)
 {
     type_register_static(&nokia9300_type);
@@ -2195,6 +2330,7 @@ static void nokia9500_register(void)
     type_register_static(&nokian70_type);
     type_register_static(&nokian72_type);
     type_register_static(&nokian90_type);
+    type_register_static(&nokiae61i_type);
     type_register_static(&nokia7710_type);
 }
 

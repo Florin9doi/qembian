@@ -570,6 +570,22 @@ word, no replaced driver. What the board makes up:
 | **H-5500-panel (2026-12-24):** the panel identifies itself as 00 83 00 00 [I]; only the window and memory-write commands act, no backlight | `nokia5500.c` LCD block | the panel controller |
 | **H-5500-catchall (2026-12-24):** registers with no model keep what is written; five PLL lock bits always read as set | `nokia5500.c` `other`, `th_ready` | the RAPGSM's clock and power blocks |
 
+## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i)
+
+Evidence: [devices/nokia-e61i-rm227/bring-up.md](devices/nokia-e61i-rm227/bring-up.md). No patched word, no replaced driver. The
+board's hacks for the 6630 / N70 hold here too (H-rm1-*), without their code patches. Its own:
+
+| Hack | Where | Real implementation |
+|---|---|---|
+| **H-rm227-mstick (2026-12-24):** the kernel's 1 ms timer waits at each match until the handler has written the next one and read the counter back, and makes up the time at four times the speed: the kernel faults when an interrupt is served over 1.2 ms late, which a busy host does | `nokia6630_gpt.h` `GptPace` | a host that is never late |
+| **H-rm227-nand (2026-12-24):** the NAND is a 98/78 128 MB chip [I: which]; each program or erase takes 100 us; the BML's own tables are ours, C: is blank | `nokia9500.c` `nokiae61i_init`, `nokia6630_soc.c`, `eka1/tools/rm227_nand.py` | a dump of a phone's NAND |
+| **H-rm227-pasubtoc (2026-12-24):** the table of protected programs the boot loader leaves in RAM has one record of ours, PA_CRYPT | `nokia9500.c` `nokiae61i_init` | the boot-loader chain |
+| **H-rm227-secrom (2026-12-24):** the secure ROM is answered in C: start, random numbers, a made-up chip identity and PA_CRYPT with a made-up device key; every other service "not done". Content protected for a real phone cannot be opened | `nokia6630_secrom.c` | TI's secure ROM and Nokia's signed programs |
+| **H-rm227-pll (2026-12-24):** crystal 19.2 MHz and the PLL at 220.8 MHz [I] from reset | `nokia9500.c` `e61i_osc_ops`, `e61i_pll_reset` | the boot loader |
+| **H-rm227-wlan (2026-12-24):** the Wi-Fi chip takes its firmware and answers the start handshake, but runs nothing: frames are logged and dropped | `nokia6630_wlan.c` | the CX3110x with an access point |
+| **H-rm227-uart1 (2026-12-24):** UART1's registers above 0x1F keep what is written; no Bluetooth chip behind it | `nokia9500.c` `e61i_uart1_ext` | the OMAP UART, a BC02 |
+| **H-rm227-isi (2026-12-24):** modem replies: the N70's table with the E61's answers and "no SIM card" in front | `isi-replies-rm227.txt` | the modem |
+
 ## Nokia 9210 Communicator (RAE-3, Series 80 1st, Symbian 6.0, EKA1) on its own board (-M nokia9210, src/qemu-ngage/hw/arm/nokia9210.c)
 
 Evidence: [devices/nokia-9210-rae3/bring-up.md](devices/nokia-9210-rae3/bring-up.md). An undocumented Nokia ASIC

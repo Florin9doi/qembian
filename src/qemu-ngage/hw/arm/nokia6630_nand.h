@@ -6,7 +6,8 @@
  *
  * Registers (offsets): 04 data (8/16/32, little-endian byte stream), 08 address (page << 9 | column;
  * erase: (row & 0xff) | (row >> 8) << 9), 10 control (CE#, FIFO modes: plain), 18 FIFO status (bits 2
- * and 3 always set), 1C ready (bit 0), 20 command + address, 24 command only, 2C ECC of the bytes moved
+ * and 3 always set; bit 0: the chip became ready, write 1 to clear), 14 interrupt enable (bit 0: ready;
+ * the E61i's driver programs and erases that way, the older ones poll), 1C ready (bit 0), 20 command + address, 24 command only, 2C ECC of the bytes moved
  * since the last 50 bit-0 write, 54 FIFO data (= 04), 58/5C/8C/90 plain, 64 control (bit 1 soft reset,
  * done at once), 68 reset done (bit 0).
  * Commands: 00/01/50 read pointer (area A, B, spare), 80 program setup, 10 program, 60/D0 erase,
@@ -34,8 +35,13 @@
 enum { RM1_NAND_IDLE, RM1_NAND_READ, RM1_NAND_PROG, RM1_NAND_ID, RM1_NAND_STATUS };
 
 typedef struct Rm1Nand {
-    uint8_t *store;                 /* RM1_NAND_SIZE bytes, page after page (main + spare) */
+    uint8_t *store;                 /* rm1_nand_size() bytes, page after page (main + spare) */
+    uint32_t pages;                 /* 0: RM1_NAND_PAGES */
+    uint8_t maker, device;          /* 0: 0xEC 0x76 */
     void (*flush)(struct Rm1Nand *n, uint32_t first_page, uint32_t pages);   /* after program/erase */
+    void (*busy)(struct Rm1Nand *n);        /* program/erase began with the interrupt on: call rm1_nand_ready later */
+    void (*irq)(struct Rm1Nand *n, bool level);
+    uint8_t irq_en, irq_st;
     void *opaque;
     uint32_t addr, ctrl, fifo_cfg, cfg5c, cfg8c, cfg90, ctl64;
     uint32_t row, col;
@@ -46,6 +52,27 @@ typedef struct Rm1Nand {
     uint16_t ecc_lo, ecc_hi;
     uint32_t ecc_idx;
 } Rm1Nand;
+
+static inline void rm1_nand_irq_update(Rm1Nand *n)
+{
+    if (n->irq) {
+        n->irq(n, n->irq_en & n->irq_st & 1);
+    }
+}
+
+/* The chip's R/B# line went back to ready after a program or an erase */
+static inline void rm1_nand_ready(Rm1Nand *n)
+{
+    n->irq_st |= 1;
+    rm1_nand_irq_update(n);
+}
+
+static inline void rm1_nand_started(Rm1Nand *n)
+{
+    if ((n->irq_en & 1) && n->busy) {
+        n->busy(n);
+    }
+}
 
 static inline void rm1_ecc_reset(uint16_t *lo, uint16_t *hi, uint32_t *idx)
 {
@@ -92,15 +119,25 @@ static inline void rm1_ecc_pack(uint32_t r, uint8_t out[3])
     out[2] = ((r >> 8) & 0x0f) | ((r >> 20) & 0xf0);
 }
 
+static inline uint32_t rm1_nand_pages(const Rm1Nand *n)
+{
+    return n->pages ? n->pages : RM1_NAND_PAGES;
+}
+
+static inline uint64_t rm1_nand_size(const Rm1Nand *n)
+{
+    return (uint64_t)rm1_nand_pages(n) * RM1_NAND_RAW;
+}
+
 static inline uint8_t *rm1_nand_page(Rm1Nand *n, uint32_t row)
 {
-    return n->store + (uint64_t)(row % RM1_NAND_PAGES) * RM1_NAND_RAW;
+    return n->store + (uint64_t)(row % rm1_nand_pages(n)) * RM1_NAND_RAW;
 }
 
 static inline uint8_t rm1_nand_data_in(Rm1Nand *n)
 {
     uint8_t v = 0xff;
-    static const uint8_t id[4] = { 0xec, 0x76, 0xc0, 0xff };
+    const uint8_t id[4] = { n->maker ? n->maker : 0xec, n->device ? n->device : 0x76, 0xc0, 0xff };
 
     switch (n->mode) {
     case RM1_NAND_ID:
@@ -160,8 +197,9 @@ static inline void rm1_nand_command(Rm1Nand *n, uint8_t cmd, bool with_addr)
                 p[i] &= n->pbuf[i];
             }
             if (n->flush) {
-                n->flush(n, n->row % RM1_NAND_PAGES, 1);
+                n->flush(n, n->row % rm1_nand_pages(n), 1);
             }
+            rm1_nand_started(n);
         }
         n->mode = RM1_NAND_IDLE;
         break;
@@ -169,12 +207,13 @@ static inline void rm1_nand_command(Rm1Nand *n, uint8_t cmd, bool with_addr)
         n->row = (a & 0xff) | ((a >> 9) << 8);
         break;
     case 0xd0: {                                /* erase */
-        uint32_t first = (n->row % RM1_NAND_PAGES) & ~(uint32_t)(RM1_NAND_PPB - 1);
+        uint32_t first = (n->row % rm1_nand_pages(n)) & ~(uint32_t)(RM1_NAND_PPB - 1);
 
         memset(rm1_nand_page(n, first), 0xff, RM1_NAND_PPB * RM1_NAND_RAW);
         if (n->flush) {
             n->flush(n, first, RM1_NAND_PPB);
         }
+        rm1_nand_started(n);
         n->mode = RM1_NAND_IDLE;
         break;
     }
@@ -204,7 +243,8 @@ static inline uint32_t rm1_nand_read(Rm1Nand *n, uint32_t off, unsigned size)
         return v;
     case 0x08: return n->addr;
     case 0x10: return n->ctrl;
-    case 0x18: return 0x0c;                     /* FIFO: read data there, write room */
+    case 0x14: return n->irq_en;
+    case 0x18: return 0x0c | n->irq_st;         /* FIFO: read data there, write room */
     case 0x1c: return 1;                        /* R/B#: ready */
     case 0x2c: return n->ecc_lo | (uint32_t)n->ecc_hi << 16;
     case 0x58: return n->fifo_cfg;
@@ -227,7 +267,14 @@ static inline void rm1_nand_write(Rm1Nand *n, uint32_t off, uint32_t v, unsigned
         break;
     case 0x08: n->addr = v; break;
     case 0x10: n->ctrl = v; break;
-    case 0x18: break;                           /* FIFO acknowledgements */
+    case 0x14:
+        n->irq_en = v & 1;
+        rm1_nand_irq_update(n);
+        break;
+    case 0x18:                                  /* acknowledgements */
+        n->irq_st &= ~v;
+        rm1_nand_irq_update(n);
+        break;
     case 0x20: rm1_nand_command(n, v & 0xff, true); break;
     case 0x24: rm1_nand_command(n, v & 0xff, false); break;
     case 0x50:

@@ -69,4 +69,68 @@ static inline void gpt_core_set_match(GptCore *g, uint32_t v)
     }
 }
 
+/*
+ * H-rm227-mstick: the EKA2 kernel's 1 ms tick (kaomap.dll MsTickIsr, 0xF804FF88) panics when its interrupt is served
+ * more than 38 counts (1.2 ms) after the match, or when the count has reached the next match by the time it is
+ * written ("match precondition not met", "ISR took longer than o...") [V].  Real hardware is never that late; a host
+ * is.  In this mode the counter waits at the match until the handler writes the next one, only the match event itself
+ * takes it to the match (a register read stops one short), and the time held back is made up at four times the speed.
+ * The handler's last step is to read the counter and check that it is still before the match it just wrote, so the
+ * match event also waits for that read (GPT_PACE_HOLDS tries at most, for a guest that never reads).
+ */
+typedef struct {
+    int on, crossed;            /* crossed: the match was reached and no new one is written yet */
+    int fresh;                  /* tries left for the match event to wait for a read of the counter */
+    uint64_t backlog;           /* clocks not counted yet */
+} GptPace;
+
+#define GPT_PACE_SPEED 4
+#define GPT_PACE_HOLDS 3000     /* one clock (30 us) apart: 90 ms */
+
+static inline int gpt_pace_active(const GptCore *g, const GptPace *p)
+{
+    return p->on && (g->tclr & 0x41) == 0x41 && (p->crossed || (int32_t)(g->tmar - g->cnt) > 0);
+}
+
+/* `ticks` clocks passed; EVENT: called for the match event, not for a register access */
+static inline void gpt_pace_step(GptCore *g, GptPace *p, uint64_t ticks, int event)
+{
+    uint64_t want = ticks + p->backlog, n;
+    uint32_t room;
+
+    if (!gpt_pace_active(g, p)) {
+        p->backlog = 0;
+        gpt_core_step(g, ticks);
+        return;
+    }
+    if (event && p->fresh) {
+        p->fresh--;
+        event = 0;
+    }
+    room = p->crossed ? 0 : g->tmar - g->cnt - (event ? 0 : 1);
+    n = p->backlog ? ticks * GPT_PACE_SPEED : ticks;
+    n = n > want ? want : n;
+    n = n > room ? room : n;
+    p->backlog = want - n;
+    if (n) {
+        gpt_core_step(g, n);
+        p->crossed = g->cnt == g->tmar;
+    }
+}
+
+/* clocks of real time until the match event (0: none to wait for) */
+static inline uint64_t gpt_pace_next(const GptCore *g, const GptPace *p)
+{
+    uint64_t next;
+
+    if (!gpt_pace_active(g, p)) {
+        return gpt_core_next(g);
+    }
+    next = g->tmar - g->cnt;
+    if (p->backlog) {
+        next = (next + GPT_PACE_SPEED - 1) / GPT_PACE_SPEED;
+    }
+    return p->crossed ? 0 : next;
+}
+
 #endif

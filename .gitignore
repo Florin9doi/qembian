@@ -112,6 +112,9 @@ models/**/*.exe
 # Nokia 5500 (eka1/tools/rm86_nor.py)
 /eka1/rm86_rom/
 /eka1/rm86/
+# Nokia E61i (eka1/tools/rm227_nand.py)
+/eka1/rm227_rom/
+/eka1/rm227/
 
 # local material that must never be committed (firmware archives and extractions, games, perf data, scratch,
 # personal lists): 2026-11-28

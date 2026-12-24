@@ -123,7 +123,7 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'ngageqd': 'N-Gage QD', 'ngage': 'N-Gage', 'nokia6600': 'Nokia 6600',
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
           'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
-          'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90',
+          'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90', 'nokiae61i': 'Nokia E61i',
           'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
@@ -284,6 +284,17 @@ RM42_BUTTONS = [row[:] for row in BB5_BUTTONS] + [
 RM86_KEYS = {**RM84_KEYS, Qt.Key.Key_F12: 'f12'}
 RM86_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key A3', 'f9'), ('Key B6', 'f10'), ('Key B5', 'f11'), ('Key A2', 'f12')]]
 
+# Nokia E61i (nokia6630_keys.h RM227_KEYS): the QWERTY as typed (digits press the letter key that carries them), Enter = select,
+# Tab = the keyboard's Enter. The keys known only by scan code have it as their label [I which].
+RM227_KEYS = {**QWERTY, Qt.Key.Key_NumberSign: 'f8', Qt.Key.Key_Control: 'ctrl_r'}
+RM227_BUTTONS = [[('Left soft', 'f1'), ('▲', 'up'), ('Right soft', 'f2')],
+                 [('◀', 'left'), ('Select', 'ret'), ('▶', 'right')],
+                 [('Call', 'f3'), ('▼', 'down'), ('End', 'f4')],
+                 [('Menu', 'f5'), ('Enter', 'tab'), ('C', 'backspace')],
+                 [('Shift', 'shift'), ('Fn (18)', 'alt'), ('Fn (19)', 'alt_r')],
+                 [('Key A3', 'f6'), ('Key A2', 'f10'), ('Key AA', 'f9')],
+                 [('Key E4', 'f11'), ('Key E0', 'f12'), ('Key BA', 'f13')]]
+
 # Nokia 9210 (nokia9210_keys.h RAE3_KEYS maps the qcodes to EKeyb's matrix): the QWERTY as typed, F1-F4 the
 # command buttons beside the screen (F1 = the top one, OK), F9 Menu, F10 Help, F5-F8 / F11 / F12 / Insert /
 # Delete the application keys (Desk, Telephone, ... [I order])
@@ -383,6 +394,9 @@ class Phone(QtWidgets.QWidget):
         elif model == 'nokia5500':
             self.views = [('screen', {}, (208, 208), scale)]
             self.host_keys = RM86_KEYS
+        elif model == 'nokiae61i':
+            self.views = [('screen', {}, (320, 240), scale)]
+            self.host_keys = RM227_KEYS
         elif model in ('nokia6630', 'nokia6680'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
@@ -430,7 +444,7 @@ class Phone(QtWidgets.QWidget):
                 'nokia7650': N7650_BUTTONS, 'ngage': NGAGE_BUTTONS,
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia5500': RM86_BUTTONS, 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
-                'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS,
+                'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS, 'nokiae61i': RM227_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
                 'motoa925': A925_BUTTONS, 'motoa1000': A1000_BUTTONS, **dict.fromkeys(N800_MODELS, N800_BUTTONS), **dict.fromkeys(N810_MODELS, N810_BUTTONS),

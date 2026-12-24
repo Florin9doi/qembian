@@ -77,4 +77,40 @@ typedef struct {
     { Q(K), 3, 5, 0xf7 }, \
 }
 
+/*
+ * The Nokia E61i's ekeyp.dll scans 8 steps (column words 0xFFFE .. 0xFF7F) x 7 rows: scan code = table[step + row * 8]
+ * (0xF806F900) [V Ghidra]. Letters give their capital ASCII code, except the twelve that carry a digit, * or #, which
+ * give that one: R T Y U = 1 2 3 *, F G H J = 4 5 6 #, V B N M = 7 8 9 0. Host letters and digits both work. Enter =
+ * select (0xA7), Tab = the keyboard's Enter (0x03). F6 F9 F10 F11 F12 F13 = 0xA3 0xAA 0xA2 0xE4 0xE0 0xBA [I which keys].
+ */
+#define RM227_KEYS(QK) { \
+    { QK(Q), 3, 0, 0x51 }, { QK(W), 3, 1, 0x57 }, { QK(E), 2, 1, 0x45 }, { QK(A), 4, 0, 0x41 }, \
+    { QK(S), 4, 1, 0x53 }, { QK(D), 3, 2, 0x44 }, { QK(Z), 5, 0, 0x5a }, { QK(X), 5, 1, 0x58 }, \
+    { QK(C), 4, 2, 0x43 }, { QK(I), 2, 6, 0x49 }, { QK(O), 3, 6, 0x4f }, { QK(P), 3, 7, 0x50 }, \
+    { QK(K), 3, 5, 0x4b }, { QK(L), 4, 6, 0x4c }, { QK(R), 1, 2, 0x31 }, { QK(T), 1, 3, 0x32 }, \
+    { QK(Y), 1, 4, 0x33 }, { QK(U), 1, 5, 0x2a }, { QK(F), 2, 2, 0x34 }, { QK(G), 2, 3, 0x35 }, \
+    { QK(H), 2, 4, 0x36 }, { QK(J), 2, 5, 0x7f }, { QK(V), 4, 3, 0x37 }, { QK(B), 3, 3, 0x38 }, \
+    { QK(N), 3, 4, 0x39 }, { QK(M), 4, 4, 0x30 }, { QK(1), 1, 2, 0x31 }, { QK(2), 1, 3, 0x32 }, \
+    { QK(3), 1, 4, 0x33 }, { QK(4), 2, 2, 0x34 }, { QK(5), 2, 3, 0x35 }, { QK(6), 2, 4, 0x36 }, \
+    { QK(7), 4, 3, 0x37 }, { QK(8), 3, 3, 0x38 }, { QK(9), 3, 4, 0x39 }, { QK(0), 4, 4, 0x30 }, \
+    { QK(KP_MULTIPLY), 1, 5, 0x2a }, { QK(F7), 1, 5, 0x2a }, { QK(KP_DIVIDE), 2, 5, 0x7f }, { QK(F8), 2, 5, 0x7f }, \
+    { QK(LEFT), 0, 3, 0x0e }, { QK(RIGHT), 0, 5, 0x0f }, { QK(UP), 0, 6, 0x10 }, { QK(DOWN), 0, 7, 0x11 }, \
+    { QK(F1), 1, 0, 0xa4 }, { QK(F2), 1, 7, 0xa5 }, { QK(KP_ENTER), 0, 4, 0xa7 }, { QK(HOME), 0, 4, 0xa7 }, \
+    { QK(RET), 0, 4, 0xa7 }, { QK(F3), 2, 0, 0xc4 }, { QK(F4), 2, 7, 0xc5 }, { QK(ESC), 2, 7, 0xc5 }, \
+    { QK(F5), 1, 1, 0xb4 }, { QK(BACKSPACE), 4, 7, 0x01 }, { QK(TAB), 5, 7, 0x03 }, { QK(SPC), 5, 3, 0x05 }, \
+    { QK(SHIFT), 6, 1, 0x12 }, { QK(SHIFT_R), 6, 6, 0x13 }, { QK(CTRL_R), 5, 5, 0x17 }, { QK(ALT), 6, 7, 0x18 }, \
+    { QK(ALT_R), 6, 0, 0x19 }, { QK(COMMA), 6, 2, 0x79 }, { QK(DOT), 6, 3, 0x7a }, { QK(SLASH), 5, 4, 0x7b }, \
+    { QK(SEMICOLON), 4, 5, 0x7d }, { QK(APOSTROPHE), 5, 6, 0x7e }, { QK(F6), 0, 0, 0xa3 }, { QK(F9), 0, 2, 0xaa }, \
+    { QK(F10), 0, 1, 0xa2 }, { QK(F11), 1, 6, 0xe4 }, { QK(F12), 5, 2, 0xe0 }, { QK(F13), 6, 4, 0xba }, \
+}
+
+/*
+ * The E61i's joystick contacts are also on five GPIO lines, active low [V Ghidra, ekeyp.dll]; they only have to idle
+ * high, the arrows go through the matrix. Directions [I].
+ */
+#define RM227_GPIO_KEYS(Q) { \
+    { Q(KP_5), 1, 14, 0xa7 }, { Q(KP_4), 2, 1, 0x0e }, { Q(KP_6), 2, 2, 0x0f }, { Q(KP_8), 2, 3, 0x10 }, \
+    { Q(KP_2), 2, 7, 0x11 }, \
+}
+
 #endif

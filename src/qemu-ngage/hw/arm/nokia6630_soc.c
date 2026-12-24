@@ -43,6 +43,7 @@ typedef struct {
     qemu_irq irq;
     int index;
     GptCore c;              /* TCLR, TLDR, TMAR, TISR, TCRR */
+    GptPace pace;
     uint32_t tiocp, tier, twer, tcar, tsicr;
     int64_t last_ns;        /* virtual time of c.cnt */
 } Gpt;
@@ -53,7 +54,7 @@ static uint32_t gpt_hz(Gpt *g)
 }
 
 /* Bring the counter up to now, raising match/overflow status on the way. */
-static void gpt_advance(Gpt *g)
+static void gpt_advance_to(Gpt *g, bool event)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint32_t hz = gpt_hz(g);
@@ -68,12 +69,17 @@ static void gpt_advance(Gpt *g)
     }
     ticks = muldiv64(now - g->last_ns, hz, NANOSECONDS_PER_SECOND);
     g->last_ns += muldiv64(ticks, NANOSECONDS_PER_SECOND, hz);
-    gpt_core_step(&g->c, ticks);
+    gpt_pace_step(&g->c, &g->pace, ticks, event);
+}
+
+static void gpt_advance(Gpt *g)
+{
+    gpt_advance_to(g, false);
 }
 
 static void gpt_update(Gpt *g)
 {
-    uint64_t next = gpt_core_next(&g->c);
+    uint64_t next = gpt_pace_next(&g->c, &g->pace);
 
     qemu_set_irq(g->irq, (g->c.tisr & g->tier & 7) != 0);
     if (next) {
@@ -87,7 +93,7 @@ static void gpt_tick(void *opaque)
 {
     Gpt *g = opaque;
 
-    gpt_advance(g);
+    gpt_advance_to(g, true);
     gpt_update(g);
 }
 
@@ -95,6 +101,9 @@ static void gpt_reset(Gpt *g)
 {
     g->tiocp = g->tier = g->twer = g->tcar = g->tsicr = 0;
     memset(&g->c, 0, sizeof(g->c));
+    g->pace.crossed = 0;
+    g->pace.fresh = 0;
+    g->pace.backlog = 0;
     g->last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     timer_del(g->timer);
     qemu_set_irq(g->irq, 0);
@@ -113,7 +122,7 @@ static uint64_t gpt_read(void *opaque, hwaddr addr, unsigned size)
     case 0x1c: v = g->tier; break;
     case 0x20: v = g->twer; break;
     case 0x24: gpt_advance(g); v = g->c.tclr; gpt_update(g); break;
-    case 0x28: gpt_advance(g); v = g->c.cnt; gpt_update(g); break;
+    case 0x28: gpt_advance(g); v = g->c.cnt; g->pace.fresh = 0; gpt_update(g); break;
     case 0x2c: v = g->c.tldr; break;
     case 0x30: v = 0xffffffff; break;      /* TTGR reads all ones */
     case 0x34: v = 0; break;               /* TWPS: no write pending */
@@ -165,7 +174,11 @@ static void gpt_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case 0x28: g->c.cnt = v; break;
     case 0x2c: g->c.tldr = v; break;
     case 0x30: g->c.cnt = g->c.tldr; break;    /* TTGR: reload now */
-    case 0x38: gpt_core_set_match(&g->c, v); break;
+    case 0x38:
+        g->pace.crossed = false;
+        g->pace.fresh = GPT_PACE_HOLDS;
+        gpt_core_set_match(&g->c, v);
+        break;
     case 0x40: g->tsicr = v; break;
     default:
         qemu_log_mask(LOG_UNIMP, "nokia6630: GP timer %d write %02x %08x\n", g->index + 1,
@@ -204,6 +217,11 @@ void rm1_gptimers_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu)
         rm1_gpt[i] = g;
         qemu_register_reset(gpt_reset_cb, g);
     }
+}
+
+void rm1_gptimer_pace(int timer)
+{
+    rm1_gpt[timer - 1]->pace.on = true;
 }
 
 void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at)
@@ -582,6 +600,27 @@ static void nand_flush(Rm1Nand *n, uint32_t first, uint32_t pages)
     }
 }
 
+/* tPROG / tBERS: the driver marks the chip busy only after the command, so the interrupt must not be at once */
+#define NAND_BUSY_NS 100000
+
+static QEMUTimer *nand_timer;
+static qemu_irq nand_irq;
+
+static void nand_busy(Rm1Nand *n)
+{
+    timer_mod(nand_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NAND_BUSY_NS);
+}
+
+static void nand_ready_cb(void *opaque)
+{
+    rm1_nand_ready(opaque);
+}
+
+static void nand_set_irq(Rm1Nand *n, bool level)
+{
+    qemu_set_irq(nand_irq, level);
+}
+
 static uint64_t nand_mmio_read(void *opaque, hwaddr addr, unsigned size)
 {
     return rm1_nand_read(&rm1_nand, addr, size);
@@ -606,9 +645,17 @@ static void nand_reset_cb(void *opaque)
 
     n->mode = RM1_NAND_IDLE;
     n->ptr_area = 0;
+    n->irq_en = n->irq_st = 0;
     for (int i = 0; i < 2; i++) {
         memcpy(rm1_sram + 0x100 + i * RM1_NAND_PAGE, rm1_nand_page(n, 0x100 + i), RM1_NAND_PAGE);
     }
+}
+
+void rm1_nand_set_chip(uint8_t maker, uint8_t device, uint32_t blocks)
+{
+    rm1_nand.maker = maker;
+    rm1_nand.device = device;
+    rm1_nand.pages = blocks * RM1_NAND_PPB;
 }
 
 void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *pristine,
@@ -618,15 +665,15 @@ void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *
     g_autofree gchar *img = NULL;
     gsize len = 0;
 
-    rm1_nand.store = g_malloc(RM1_NAND_SIZE);
-    memset(rm1_nand.store, 0xff, RM1_NAND_SIZE);
+    rm1_nand.store = g_malloc(rm1_nand_size(&rm1_nand));
+    memset(rm1_nand.store, 0xff, rm1_nand_size(&rm1_nand));
     if (flash) {
         rm1_nand_fd = open(flash, O_RDWR | O_CREAT, 0644);
         if (rm1_nand_fd < 0) {
             error_report("nokia6630: cannot open the NAND file %s", flash);
             exit(1);
         }
-        if (pread(rm1_nand_fd, rm1_nand.store, RM1_NAND_SIZE, 0) == (ssize_t)RM1_NAND_SIZE) {
+        if (pread(rm1_nand_fd, rm1_nand.store, rm1_nand_size(&rm1_nand), 0) == (ssize_t)rm1_nand_size(&rm1_nand)) {
             pristine = NULL;            /* the kept NAND */
         }
         {
@@ -637,17 +684,21 @@ void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *
         }
     }
     if (pristine) {
-        if (!g_file_get_contents(pristine, &img, &len, NULL) || len != RM1_NAND_SIZE) {
+        if (!g_file_get_contents(pristine, &img, &len, NULL) || len != rm1_nand_size(&rm1_nand)) {
             error_report("nokia6630: %s is not a %llu-byte NAND image (eka1/tools/rm1_nand.py)", pristine,
-                         (unsigned long long)RM1_NAND_SIZE);
+                         (unsigned long long)rm1_nand_size(&rm1_nand));
             exit(1);
         }
-        memcpy(rm1_nand.store, img, RM1_NAND_SIZE);
+        memcpy(rm1_nand.store, img, rm1_nand_size(&rm1_nand));
         if (rm1_nand_fd >= 0) {
-            nand_flush(&rm1_nand, 0, RM1_NAND_PAGES);
+            nand_flush(&rm1_nand, 0, rm1_nand_pages(&rm1_nand));
         }
     }
     rm1_nand.flush = nand_flush;
+    rm1_nand.busy = nand_busy;
+    rm1_nand.irq = nand_set_irq;
+    nand_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, nand_ready_cb, &rm1_nand);
+    nand_irq = qdev_get_gpio_in(mpu->ih[1], 63);
     rm1_sram = memory_region_get_ram_ptr(&mpu->imif_ram);
     memory_region_init_io(mr, NULL, &nand_ops, NULL, "omap1610.nand", 0x100);
     memory_region_add_subregion_overlap(sys, 0xfffbcc00, mr, 10);
@@ -991,6 +1042,12 @@ static void ssi_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
     switch (a) {
     case 0x080:                             /* SST channel 0: a control word */
         ssi_log(s, "phone->", a, v);
+        if (v == 0xcaaccaaa && !s->link.up) {
+            /* the E61i's xbus.ldd (S60 3rd) knocks with this word every second until SSRCtrl or a hello comes; it
+             * cleared our first SSRCtrl while it set the port up [V 0xF80ACCB0, 0xF80ABDD0] */
+            qemu_irq_raise(s->ctrl);
+            return;
+        }
         rm1_ssi_from_phone(&s->link, v);
         ssi_irqs(s);
         return;
@@ -1071,6 +1128,8 @@ static const Rm1Key rm1_keys_6630[] = RM1_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_n70[] = RM84_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_n90[] = RM42_KEYS(RM1_Q);
 static const Rm1GpioKey rm1_gpio_keys_n90[] = RM42_GPIO_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_e61i[] = RM227_KEYS(RM1_Q);
+static const Rm1GpioKey rm1_gpio_keys_e61i[] = RM227_GPIO_KEYS(RM1_Q);
 static const Rm1Key *rm1_keys;
 static unsigned rm1_nkeys;
 static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), outside the matrix */
@@ -1128,6 +1187,8 @@ void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
         [RM1_KEYS_N70]  = { rm1_keys_n70, ARRAY_SIZE(rm1_keys_n70) },
         [RM1_KEYS_N90]  = { rm1_keys_n90, ARRAY_SIZE(rm1_keys_n90),
                             rm1_gpio_keys_n90, ARRAY_SIZE(rm1_gpio_keys_n90) },
+        [RM1_KEYS_E61I] = { rm1_keys_e61i, ARRAY_SIZE(rm1_keys_e61i),
+                            rm1_gpio_keys_e61i, ARRAY_SIZE(rm1_gpio_keys_e61i) },
     };
 
     rm1_keys = lists[variant].keys;

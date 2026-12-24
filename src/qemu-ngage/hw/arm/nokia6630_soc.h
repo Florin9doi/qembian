@@ -17,15 +17,23 @@ void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at);
 void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl);
 
 /* GPIO modules 1-4 (0xFFFBE400, 0xFFFBEC00, 0xFFFBB400, 0xFFFBBC00); module 0..3, line 0..15 */
+/* TIMER (1..8) waits for the handler of its match interrupt (nokia6630_gpt.h H-rm227-mstick) */
+void rm1_gptimer_pace(int timer);
 void rm1_gpio_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
 void rm1_gpio_set_input(int module, int line, bool level);
 
+/* another small-page chip than the 64 MB Samsung (before rm1_nand_init) */
+void rm1_nand_set_chip(uint8_t maker, uint8_t device, uint32_t blocks);
 /* NAND controller + chip (0xFFFBCC00); PRISTINE = rm1_nand.py image, FLASH = kept copy (or NULL) */
 void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *pristine,
                    const char *flash);
 
 /* OMAP1710 SPI (0xFFFB0C00, level-2 line 49): transfers complete at once; the panels answer RDDID */
 void rm1_spi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
+
+/* nokia6630_wlan.c: McBSP2 as an SPI port with the Nokia E61i's Wi-Fi chip */
+void rm1_wlan_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
+void rm1_secrom_init(MemoryRegion *sys);      /* nokia6630_secrom.c */
 void rm1_spi_attach(unsigned dev, void (*tx)(void *opaque, uint16_t w, int nbits), void *opaque);
 
 /* memory card slot: FILE (or NULL: empty) in the chip's own MMC/SD controller 1 (0xFFFB7800) */
@@ -47,7 +55,7 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 
 /* keypad: host keys to the MPUIO matrix ekeyp.dll scans (nokia6630_keys.h): the 6630's, the N70's (two more keys),
    the N90's (6 columns) */
-enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90 };
+enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I };
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
 
 #endif

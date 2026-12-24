@@ -8,7 +8,7 @@
  * one byte a read, the first a dummy), 14 reorder table (first word after the 08 bit-5 pulse tells RGB565
  * 0x9AC5A928 from 4444 0x92859CC5), 18 tearing, 1C B-channel count (0: next 20 write is a command; else
  * bit 18 + (n - 1) parameter bytes follow), 20 B FIFO (command byte, parameters LSB first, 4 a word).
- * Panel: 2A CASET / 2B RASET (0, start, 0, end), 2C RAMWR, 04 RDDID (dummy, 45 00 00), 09 RDDST
+ * Panel: 2A CASET / 2B RASET (start, end; 16 bits, high byte first), 2C RAMWR, 04 RDDID (dummy, 45 00 00), 09 RDDST
  * (dummy, A0 02 04 00) [V checks in lcd.ldd; I which panel]; other commands change nothing shown.
  * LCD DMA (16-bit registers from 0xBC0): C0 CSDP (bits 0-1 element size: 1 = 16, 2 = 32 bits), C2 CCR
  * (bit 7 enable/busy, bits 12-13 = 3 double-indexed source), C4 CTRL (bit 1 interrupt enable, bit 3 block
@@ -188,12 +188,12 @@ static inline void rm1_lcd_cmd_done(Rm1Lcd *l)
     }
     switch (l->cmd) {
     case 0x2a:
-        l->xs = rm1_lcd_clamp(l->prm[1], rm1_lcd_w(l));
-        l->xe = rm1_lcd_clamp(l->prm[3], rm1_lcd_w(l));
+        l->xs = rm1_lcd_clamp(l->prm[0] << 8 | l->prm[1], rm1_lcd_w(l));
+        l->xe = rm1_lcd_clamp(l->prm[2] << 8 | l->prm[3], rm1_lcd_w(l));
         break;
     case 0x2b:
-        l->ys = rm1_lcd_clamp(l->prm[1], rm1_lcd_h(l));
-        l->ye = rm1_lcd_clamp(l->prm[3], rm1_lcd_h(l));
+        l->ys = rm1_lcd_clamp(l->prm[0] << 8 | l->prm[1], rm1_lcd_h(l));
+        l->ye = rm1_lcd_clamp(l->prm[2] << 8 | l->prm[3], rm1_lcd_h(l));
         break;
     }
 }
