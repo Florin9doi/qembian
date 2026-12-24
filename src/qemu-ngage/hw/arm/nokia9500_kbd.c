@@ -29,6 +29,8 @@
 #include "qom/object.h"
 #include "standard-headers/linux/input-event-codes.h"
 #include "ui/input.h"
+#include "nokia9500_aic23.h"
+#include "nokia770_dsp.h"
 #include "nokia9500_kbd.h"
 
 #define TYPE_RA2_KBC "nokia9500-kbc"
@@ -316,6 +318,9 @@ static int aic23_send(I2CSlave *i2c, uint8_t data)
         s->first = data;
     } else {
         s->reg[(s->first >> 1) & 15] = (s->first & 1) << 8 | data;
+        if ((s->first >> 1 & 15) == AIC23_RATE && aic23_dac_rate(s->reg[AIC23_RATE])) {
+            n770_dsp_codec_rate(aic23_dac_rate(s->reg[AIC23_RATE]));
+        }
         qemu_log_mask(LOG_UNIMP, "nokia9500-aic23: reg %u = %03x\n", (s->first >> 1) & 15,
                       s->reg[(s->first >> 1) & 15]);
     }

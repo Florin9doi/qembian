@@ -97,7 +97,7 @@ blank or white for a long time. **That is not a hang.** It happens once: the pho
 | Nokia 9210 | ~95 s to the Home city query (the DataFlash driver scans all 8192 pages and writes its reserve table) | under a minute, straight to the Desk | |
 | Nokia 7710 / 9500 | a few seconds (the C: image is ready-made) | same | |
 
-Sound on the Nokia 6630, 6680, N70, N72 and N90 needs `--dsp c55x`: the phone's own DSP program (each bring-up.md "Sound").
+Sound on the Nokia 9500, 7710, 6630, 6680, N70, N72 and N90 needs `--dsp c55x`: the phone's own DSP program (each bring-up.md "Sound").
 `tests/ngage-boot-check.py` makes a missing kept flash by itself with such a first boot, and keeps it in `build/ngage/phones/`.
 
 How to tell it is formatting, without disturbing the phone: `ngage_sess.py -s SESSION status` shows `hit: null` and a

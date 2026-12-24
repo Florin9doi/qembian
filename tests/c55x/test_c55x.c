@@ -1219,6 +1219,29 @@ static void test_dma_waits_for_endprog(void)
     CHECKEQ(dma_writes, 0);
 }
 
+/* Regression dma_next_block_length (Nokia 9500 / 7710, 2026-12-24): all 44.1 kHz sound was distorted (-21 dB). The program
+ * writes the next block's count and indexes while a block runs; the model read them live, so the running block ended a
+ * frame early or late whenever 839 and 840 frames alternated. */
+static void test_dma_next_block_length(void)
+{
+    C55Dma d;
+    dma_play(&d, 3, C55_DMA_BLOCK, 0xD9E8);
+    DMA_XMIT(&d);
+    c55_dma_write(&d, DMA1 + DMA_CSSA_L, 0x40);             /* the next block: 2 frames */
+    c55_dma_write(&d, DMA1 + DMA_CFN, 2);
+    c55_dma_write(&d, DMA1 + DMA_CDFI, (uint16_t)-1);       /* and DXR1 first in its second frame */
+    c55_dma_write(&d, DMA1 + DMA_CCR, c55_dma_read(&d, DMA1 + DMA_CCR) | C55_DMA_ENDPROG);
+    CHECKEQ(DMA_XMIT(&d), 0);                               /* the running block keeps its 3 frames ... */
+    CHECKEQ(dma_port[2], 0x112);
+    CHECKEQ(DMA_XMIT(&d), 2);
+    CHECKEQ(dma_port[2], 0x114);                            /* ... and its indexes */
+    CHECKEQ(dma_port[3], 0x115);
+    CHECKEQ(DMA_XMIT(&d), 0);
+    CHECKEQ(dma_port[2], 0x120);
+    CHECKEQ(DMA_XMIT(&d), 2);
+    CHECKEQ(dma_port[3], 0x122);
+}
+
 static void test_dma_one_shot_and_repeat(void)
 {
     C55Dma d;
@@ -2162,6 +2185,7 @@ int main(void)
     test_dualmac_hi_lo_coefficients();
     test_dma_frames_and_interrupts();
     test_dma_waits_for_endprog();
+    test_dma_next_block_length();
     test_dma_one_shot_and_repeat();
     test_dma_memory_to_memory();
     test_dma_bytes();

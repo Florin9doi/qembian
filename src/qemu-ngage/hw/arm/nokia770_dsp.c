@@ -997,7 +997,9 @@ static void dsp_command(uint16_t w, uint16_t data)
 #define C55_BOOT_ADR    0x7f00                  /* DSP byte address of the direct-boot vector [inferred] */
 
 static bool c55_mode;
-static bool c55_bridge;         /* TI's DSP/BIOS Bridge instead of Nokia's DSP Gateway: the BB5 phones */
+static bool c55_bridge;         /* TI's DSP/BIOS Bridge instead of Nokia's DSP Gateway: the BB5 phones, 9500, 7710 */
+static bool c55_bb5;            /* and the BB5 phones' surroundings, nokia770_dsp_bb5.h: sound goes through the modem */
+static unsigned c55_codec_hz;   /* the codec clocks McBSP1 at this rate (9500, 7710); 0: McBSP1's own generator does */
 static int c55_tlb_valid(void);
 static bool c55_ring_mode;
 static void c55_ring_dump(void);
@@ -1030,6 +1032,7 @@ static struct {
     int64_t last_us;                /* virtual time of the last poll */
     C55Dma dma;
     int64_t frame_acc;              /* McBSP1 frames due, in 1/1000000 */
+    unsigned voice_hz;              /* the rate .voice was opened with */
     SWVoiceOut *voice;              /* McBSP1's sound: a ring of stereo frames between the DMA and QEMU's audio */
     int16_t ring[4096][2];
     unsigned ring_rd, ring_n;
@@ -1075,7 +1078,7 @@ static uint32_t c55_gen = 1;
 
 static bool b5_ssi_page(hwaddr pa)              /* the BB5 phones: the SSI to the modem */
 {
-    return c55_bridge && pa >= B5_SSI && pa < B5_SSI + B5_SSI_SIZE;
+    return c55_bb5 && pa >= B5_SSI && pa < B5_SSI + B5_SSI_SIZE;
 }
 
 static uint8_t *c55_ram(uint32_t a)
@@ -1715,7 +1718,7 @@ static uint16_t c55_ioread(void *o, uint16_t a)
     if (a >= C55_DMA_BASE && a < C55_DMA_BASE + 0x20 * C55_DMA_CH) {
         return c55_dma_read(&c55s.dma, a);
     }
-    if (c55_bridge && b5_intc_is(a)) {
+    if (c55_bb5 && b5_intc_is(a)) {
         return b5_intc_read(&b5_intc, a);
     }
     switch (a) {
@@ -1811,7 +1814,7 @@ static void c55_iowrite(void *o, uint16_t a, uint16_t v)
         c55_dma_copy(a);
         return;
     }
-    if (c55_bridge && b5_intc_is(a)) {
+    if (c55_bb5 && b5_intc_is(a)) {
         b5_intc_write(&b5_intc, a, v);
         if (b5_intc_output(&b5_intc)) {
             c55x_set_irq(&c55, B5_VEC_FIQ, 1);
@@ -2042,7 +2045,16 @@ static void c55_boot(uint32_t pc)
 
 static uint16_t c55_dma_rd(void *o, int port, uint32_t a)
 {
-    return port == 3 ? 0 : c55_rd(a & 0xfffffe);        /* DRR: silence, no microphone */
+    /* DRR1, the frame's second word: the microphone's sample; DRR2 the same [inferred: a mono microphone on both] */
+    static int16_t mic;
+
+    if (port != 3) {
+        return c55_rd(a & 0xfffffe);
+    }
+    if ((a >> 1 & 0xffff) == MCBSP1) {
+        mic = b5_mic_sample();
+    }
+    return mic;                                 /* silence without N770_C55X_MIC */
 }
 
 static void c55_dma_wr(void *o, int port, uint32_t a, uint16_t v)
@@ -2056,6 +2068,21 @@ static void c55_dma_wr(void *o, int port, uint32_t a, uint16_t v)
 }
 
 static const C55DmaBus c55_dma_bus = { NULL, c55_dma_rd, c55_dma_wr };
+
+/* McBSP1's frames per second: the codec's clock when the frame sync is an input (PCR bit 11, FSXM, clear) [V 9500:
+ * _Configure_McBSP_I2S writes PCR = 3 and leaves the generator's registers at values that give no rate] */
+static unsigned c55_frame_hz(void)
+{
+    unsigned hz = qatomic_read(&c55_codec_hz);
+
+    return hz && !(c55s.io[MCBSP1 + 18] & 1 << 11) ? hz :
+           c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]);
+}
+
+void n770_dsp_codec_rate(unsigned hz)
+{
+    qatomic_set(&c55_codec_hz, hz);
+}
 
 static void c55_voice_cb(void *o, int avail)
 {
@@ -2082,9 +2109,14 @@ static void c55_audio(bool on)
     if (!dsp_audio || on == c55s.playing) {
         return;
     }
+    unsigned hz = dsp_mmu.omap2 || c55_bb5 ? N8_AUDIO_HZ : c55_frame_hz();
+    if (on && c55s.voice && c55s.voice_hz != hz) {      /* the codec has been set to another rate */
+        audio_be_close_out(dsp_audio, c55s.voice);
+        c55s.voice = NULL;
+    }
     if (on && !c55s.voice) {
-        struct audsettings as = { .freq = dsp_mmu.omap2 || c55_bridge ? N8_AUDIO_HZ :
-                                          c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]), .nchannels = 2,
+        c55s.voice_hz = hz;
+        struct audsettings as = { .freq = hz, .nchannels = 2,
                                   .fmt = AUDIO_FORMAT_S16, .big_endian = HOST_BIG_ENDIAN };
         c55s.voice = audio_be_open_out(dsp_audio, NULL, "nokia770.mcbsp1", NULL, c55_voice_cb, &as);
     }
@@ -2144,7 +2176,7 @@ static void c55_mcbsp_slice(void)
         c55s.frame_acc = 0;
         return;
     }
-    c55s.frame_acc += (int64_t)C55_SLICE_US * c55_mcbsp_rate(c55s.io[MCBSP1 + 11], c55s.io[MCBSP1 + 10]);
+    c55s.frame_acc += (int64_t)C55_SLICE_US * c55_frame_hz();
     while (c55s.frame_acc >= 1000000) {
         unsigned irq = 0;
 
@@ -2232,7 +2264,7 @@ static void c55_slice(void)
         c55x_set_irq(&c55, C55_TIMER_VEC, 1);
         c55s.next_timer_us += C55_TIMER_PERIOD_US;
     }
-    if (c55_bridge) {
+    if (c55_bb5) {
         b5_slice();
     } else if (!dsp_mmu.omap2) {
         c55_mcbsp_slice();
@@ -2759,10 +2791,11 @@ void n770_dsp_init(MemoryRegion *sys, qemu_irq irq, const char *audiodev, bool o
     memory_region_add_subregion_overlap(sys, 0xfffed200, &mmu, 20);
 }
 
-void n770_dsp_init_bridge(MemoryRegion *sys, qemu_irq irq, qemu_irq mmu_irq, const char *audiodev)
+void n770_dsp_init_bridge(MemoryRegion *sys, qemu_irq irq, qemu_irq mmu_irq, const char *audiodev, bool bb5)
 {
     dsp_fault.irq = mmu_irq;
     c55_bridge = true;
+    c55_bb5 = bb5;
     n770_dsp_select("c55x");
     n770_dsp_init(sys, irq, audiodev, false);
 }

@@ -30,6 +30,9 @@ tones equal ffmpeg's decode (correlation 0.9999; the N72's HE-AAC tone only belo
 differs by a constant quarter of a sample, its resampler's). The 6630 records video, with sound that is **bit-exact** AMR 12.2 against
 opencore-amrnb. Not in real time while the video encoder runs, see "Next steps" 1.
 
+**Nokia 9500 and 7710** (OMAP1510, `--dsp c55x`): the same Bridge, but sound goes through DSP DMA and McBSP1 to the AIC23 codec, as
+on the 770, clocked by the codec (docs/devices/nokia-9500-ra2/bring-up.md "Sound and video").
+
 ## Sources
 
 - TI SPRU374G (mnemonic instruction set): Table 6-1 opcodes, Table 6-2 fields, and the per-instruction pages
@@ -163,6 +166,7 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 | Broken semaphores and queues, jumps into data | the address-phase order in pairs, see "Model" |
 | Noise instead of sound | the 98h suffix of a dual MAC selects LO/HI(Cmem); ARMS applied to dual pointers of fused pairs |
 | Music in wrong pieces | the third byte of a fused pair (9Ah) taken for the port-write qualifier: a load read an I/O port |
+| 44.1 kHz sound at -21 dB distortion (9500, 7710) | the DMA model read the frame count live: the next block's, 839 or 840, changed the running one |
 | 200 Hz modulation of everything | the DMA model kept ENDPROG set and played the half-buffer that the DSP was refilling |
 | N800: stack overwritten by `_EAP_submix` | `MOV *AR3+ .. \|\| MOV XAR3,..` stored the old pointer, see "Post-modified pointers" |
 | N800 OS 2008: MP3 runs but is silent | not the core: the tables are in the OMAP2420 DSP's mask ROM (`tools/c55x/dsp_rom.py`) |

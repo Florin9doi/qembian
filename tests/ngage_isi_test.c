@@ -619,10 +619,41 @@ static void test_rm1_settings_kills_ctelserver(void)
     }
 }
 
+/*
+ * Regression ra2_sound_server_dies (Nokia 9500 and 7710, 2026-12-24): with the DSP running, ASC1510.dll asks the modem
+ * 1C 2D and waits 10 s for 1C 2E; unanswered, its open fails (-33) and DeviceManagementServer dies on a null object.
+ */
+static void test_ra2_sound_server_dies(void)
+{
+    static const char *const tables[] = { "src/qemu-ngage/isi-replies-ra2.txt", "src/qemu-ngage/isi-replies-rm12.txt" };
+    static const uint8_t req[] = { 0x00, 0x00, 0x00, 0x1c, 0x0a, 0x00, 0x00, 0x65, 0x01, 0x2d, 0x00, 0x00, 0, 0, 0, 0 };
+
+    for (int i = 0; i < 2; i++) {
+        int st;
+        pid_t pid = fork();
+
+        assert(pid >= 0);
+        if (pid == 0) {
+            ngage_isi_load(tables[i]);
+            ngage_isi_isa_send(req, sizeof(req));
+            while (fetch()) {
+                if (got[3] == 0x1c && got[9] == 0x2e) {
+                    assert(got[8] == 0x01 && got[10] == 0x01 && got[11] == 0x01);
+                    _exit(0);
+                }
+            }
+            _exit(1);
+        }
+        assert(waitpid(pid, &st, 0) == pid);
+        assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+}
+
 int main(void)
 {
     shim_log = g_string_new(NULL);
     test_rm1_settings_kills_ctelserver();   /* first: no table loaded yet */
+    test_ra2_sound_server_dies();
     load("reply 00 01 02 00 82   # comment\n"
          "reply 00 00 01 00 00 00\n"
          "ind 84 54 15 C0 01 03\n"

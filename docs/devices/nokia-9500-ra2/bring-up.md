@@ -171,9 +171,42 @@ polling and keeps the connection, so the script saves a job after 2 s without da
 
 Files of any size go through (8 KB tried: four 2048-byte frames). The phone is the IrLAP primary when it sends and the secondary when it receives; both switch 9600 -> 115200
 after UA. Receiving an item kills MMFControllerProxyServer ("Program closed", KERN-EXEC 3: a NULL load at
-0x507D95C8 while it plays the message tone with no audio backend); the item is in the Inbox and the phone goes on,
+0x507D95C8 while it plays the message tone with no audio backend; not with `--dsp c55x`); the item is in the Inbox and the phone goes on,
 but a debug session's `dabt` catch freezes the machine there (`ngage_sess.py del dabt`, `cont`).
 Tests: `tests/nokia9500_ir_test.c`, `tests/nokia9500_board_test.py` Ra2Irda.
+
+### Sound and video: `--dsp c55x` (2026-12-24, opt-in)
+
+    python3 eka1/tools/ngage_phone.py --model nokia9500 --phone NAME --dsp c55x
+
+The phone's own DSP program (Dsp_image.dof, loaded by its own Ehwaomap.pdd) runs on `src/c55x`; H-ra2-dsp-boot and
+H-ra2-bal are left out. Without the option the stand-ins stay; only the modem's new answers (`1C 2D`, `0B 14`, `0B 19`) apply
+to both. What runs [V run on the 9500, 2026-12-24]:
+
+| What | Result |
+|---|---|
+| Message tone (an item received over infrared) | plays; MMFControllerProxyServer no longer dies |
+| Music player: WAV 8 and 44.1 kHz, MP3 32, 44.1 and 48 kHz | right pitch, length and channels; everything but the tone -47 to -50 dB (ffmpeg's decode: -49 dB) |
+| Camera with "Camera sounds" On | shutter tone plays, photo saved, back to the viewfinder |
+| Camera, video mode | opens, records to the counter's end; Video.3gp is H.263 176x144, 129 frames in 11.7 s, no decode error in ffmpeg. **Its sound is one 40 ms frame**, see below |
+
+How it differs from the BB5 phones: no SSI and no level 2.1 interrupt controller. DSP DMA channel 1 feeds McBSP1, whose
+clock and frames come from the TLV320AIC23 codec (PCR 0003h: external), so the rate is the codec's register 8 (05Dh =
+48 kHz, `nokia9500_aic23.h`), not what the port's own generator registers say. The key click is not the DSP's: `1F 01/04`
+to the modem, still silent.
+
+**Not working: the microphone.** Once the modem answers `0B 14` and `0B 19` (ASC1510.dll), the DSP starts a port at I/O 9000h
+(writes 9000h, 9001h = 800Fh, 9006h = 003Fh at 2A367Dh) [V run]: the OMAP1510's MCSI2, voice from the modem's side [inferred].
+It is not modelled, so nothing is recorded. The recorded clip was checked on the host only: RealPlayer refused it on that kept flash (below). AMR playback was not tried [doubt].
+
+Found on the way:
+- DeviceManagementServer died 10 s after the DSP's start: ASC1510.dll waits for the modem's answer to `1C 2D`.
+- All 44.1 kHz sound was at -21 to -25 dB distortion: the DMA model read the frame count live, and the program sets the next
+  block's (839 or 840 frames) while one runs. `c55_dma_load` takes counts and indexes now; every phone with the DSP has it.
+
+[doubt] On a kept flash (second boot and later, with and without the DSP) Chr + Right says "Unable to find the specified object"
+and received or recorded media is refused: "Unable to open protected file: no rights" / "unknown file type". On the first
+boot, after the wizard, both work [V run]. Not looked into; perhaps one cause, a DRM or start-up server missing.
 
 ### Camera (2026-12-22)
 
@@ -189,6 +222,8 @@ What CamPdd needs from the board, each found as a hang:
 - A frame is as long as the size in sensor register 3 says, not as the DMA (which is longer), and a 640x480 frame has
   to arrive whole: the driver compares the byte count and asks again. Without that: "Saving to Images" for ever.
 
+With `--dsp c55x` the two limits below are gone (recorded video still has no sound, see "Sound and video"). Without it:
+
 **Set "Camera sounds" to Off first** (Camera: Options > Settings; it is On by default, and the profile makes no
 difference [V owner]). With it On, the shutter tone kills Camera's MMFControllerProxyServer thread (NULL load at
 0x507D95C8 in BridgeApi.dll, no DSP: H-ra2-bal); the photo is saved, then Camera waits for that thread for ever [V run].
@@ -196,11 +231,9 @@ A debug session's `dabt` catch freezes the whole machine there; the windows (nga
 Probable cause [inferred]: the stand-in skips Bal ord 9 (load the node from Dsp_image.dof), but ords 20 / 21, which read
 that node's data through BridgeApi ord 15, are still the phone's own. Returning 0 from them too was not tried [doubt].
 
-**Video does not work and needs the DSP:** Options > Change mode > Video kills the application's
+**Video does not work without the DSP:** Options > Change mode > Video kills the application's
 MMFControllerProxyServer thread (NULL load at 0x507D9610 in BridgeApi.dll: the DSP node enumeration, no DSP object,
 H-ra2-bal) and Camera then waits for ever [V run]; which node it asks for (H.263, AMR) was not read [doubt].
-The way there is the phone's own Dsp_image.dof on the C55x core (`src/c55x`, so far on the Nokia 770 / N800 boards),
-in place of H-ra2-dsp-boot and H-ra2-bal; that would give sound as well.
 
 Test: `tests/nokia9500_cam_test.c` (written, not yet run).
 
@@ -215,10 +248,10 @@ Test: `tests/nokia9500_cam_test.c` (written, not yet run).
 | H-ra2-xbus-modem | the cellular modem: a peer on UART2 speaking XBUS framing, ISI answered from `src/qemu-ngage/isi-replies-ra2.txt` (a table, not a modem model: no network, no calls, no SMS) |
 | H-ra2-kbc | the QWERTY keyboard controller (I2C 0x56) as a byte FIFO; other controller events (0xF0-0xF3) and writes from EKeyb not modelled |
 | H-ra2-cam | the camera: a test pattern as the picture, the sensor a register store (zoom, brightness, contrast have no effect); no video recording |
-| H-ra2-aic23 | the TLV320AIC23 codec on I2C 0x1A: registers kept, **no audio** |
+| H-ra2-aic23 | the TLV320AIC23 codec on I2C 0x1A: registers kept; register 8 sets the DSP's sound rate with `--dsp c55x`, else **no audio** |
 | H-ra2-dsp-boot | the C55x DSP is not emulated: the boot-word poll in Ehwaomap.pdd is patched out |
 | H-ra2-ir | OMAP UART3's IrDA (SIR) block: a model of what Euart3.pdd reads; the end of a TX frame is its echo (IIR bit 2); UDP link only |
-| H-ra2-bal | Bal.dll node/stream/message/power exports return success without a DSP; DeviceManagementServer: "ready" guard and no open retry; Dasfgwc commands accepted without a DSP reply. **No sound** anywhere (key clicks, tones, ring) |
+| H-ra2-bal | (not with `--dsp c55x`) Bal.dll node/stream/message/power exports return success without a DSP; DeviceManagementServer: "ready" guard and no open retry; Dasfgwc commands accepted without a DSP reply. **No sound** anywhere (key clicks, tones, ring) |
 
 QEMU OMAP1 model fixes (not hacks; patches 0003-0017 in patches/qemu-ngage/): 0009 DMA channel state for
 diagnostics, 0010 DMA CPC per frame, 0011 DMA interrupts masked by CICR, 0012 Microwire IRQs/DRQ (+ write log),
@@ -235,7 +268,7 @@ state), DSY audio `0B 11`/`0B 00` values, `23 04` bytes 1-13, SpeDe voltage `17 
 `31 19`, SIM `09 3D`/`09 09`/`09 1D` (IMSI 001010000000001), lock-code verify `08 01 -> 02`, LightServer
 `3A 03/05`, `15 14`. Unanswered and probably harmless so far: `19 0A`, `D1 04`, `1B 00 {41}` (IMEI), `5A 00`,
 `DB 01`, `31 30`, `02 14`, `17 0C`, `17 08/0A`, `1C 10`, `0B 14`, `09 29`, `09 E0`, `01 A4` (PhoneTsy,
-repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
+repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65; answered since 2026-12-24).
 
 ### Not done / known problems
 
@@ -245,10 +278,11 @@ repeated), `1F 01/04` (object 0x54), `1C 2D` (object 0x65, data looks stale).
   Select -> Save ("Contacts not ready": the SIM phonebook path is not answered).
 - No persistence (see H-ra2-doc); the clock is the host's (the RTC holds UTC: the board runs QEMU in the UTC
   time zone, H-ra2-rtc-utc; before, it showed local + twice the host offset); no network/calls/SMS,
-  no audio, camera without video (above), no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
+  no audio and camera without video unless `--dsp c55x` (above), no MMC, no Bluetooth/WLAN/USB (IrDA: see above).
 - The start-up logo appears only on the inner display; whether the real phone shows one on the cover
   is not known.
-- The 0x1C 2D request of object 0x65 carries what looks like stale DSP-plug-in text; owner unknown.
+- The 0x1C 2D request of object 0x65 is ASC1510.dll's (the sound server's component in DeviceManagementServer), 0x5013267C [V];
+  answered since 2026-12-24. The bytes after its first two are stale buffer contents [inferred].
 - Isolation checks (N-Gage, 7650, 6600) passed after patch 0014 and the reply-table change; not re-run
   after 0015-0017 (OMAP-only code, which the other EKA1 boards do not use).
 - Tools: `ngage_sess.py stack` cannot resolve threads whose process owner reads as 0 (the cover UI

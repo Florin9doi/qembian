@@ -40,7 +40,8 @@ def sdir(name):
     return ROOT / 'build/ngage' / ('sess-' + name)
 
 
-BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90')     # the BB5 phones whose DSP program runs (Rm1Phone .dsp in nokia9500.c)
+# the phones whose Dsp_image.dof runs on src/c55x and takes tables from the DSP's mask ROM (.dsp in nokia9500.c)
+BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokia9500', 'nokia7710')
 
 
 def qemu_failure(d):
@@ -54,6 +55,7 @@ def qemu_failure(d):
 class Rsp:
     def __init__(self, port):
         self.s = socket.create_connection(('127.0.0.1', port))
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)    # ack + command: 40 ms a register without it
         self.buf = b''
         self.stop_reply = None
 

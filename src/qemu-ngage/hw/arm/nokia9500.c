@@ -61,6 +61,8 @@ static char *ra2_isi;               /* -M nokia9500,isi=FILE */
 static char *ra2_flash;             /* -M nokia9500,flash=FILE: C: kept across boots */
 static char *ra2_irda;              /* -M nokia9500,irda=udp:HOST:PORT@[LHOST]:LPORT: the IR link */
 static int ra2_flash_fd = -1;
+static char *ra2_dsp;               /* dsp=: NULL = no DSP, "c55x" = src/c55x runs the phone's program (every phone here) */
+static char *ra2_dsp_rom;           /* dsp-rom=FILE: the DSP's mask ROM (the BB5 phones' video, AAC and AMR tables) */
 
 /* ---- catch-all for unmodelled chip selects (as ngage.c's) ---------------------------------- */
 
@@ -211,6 +213,7 @@ typedef struct {
     const uint8_t *bal_stub;        /* bal_standin_ra2.S assembled at 0x50925ECC + bal_delta */
     size_t bal_stub_len;
     void (*patches)(void);          /* phone-specific ROM patches at reset */
+    bool dsp;                       /* its DSP program (baseimage.dof) runs on the C55x core: dsp=c55x allowed */
     void (*devices)(MachineState *machine, struct omap_mpu_state_s *mpu);
 } Ra2Phone;
 
@@ -663,6 +666,9 @@ static void ra2_bal_standin(void)
 
 static void ra2_patches_dsp(void)
 {
+    if (ra2_dsp) {                  /* there is one: the phone's own bridge, Bal.dll and server do the work */
+        return;
+    }
     ra2_dsp_boot_patch();
     ra2_bal_standin();
 }
@@ -1324,7 +1330,7 @@ static const Ra2Phone ra2_phone_9500 = {
     .doc_stub = ngage_ra2_doc_nos_stub, .doc_stub_len = sizeof(ngage_ra2_doc_nos_stub),
     .doc_stub_va = NGAGE_RA2_DOC_NOS_STUB_VA,
     .bal_stub = ngage_ra2_bal_nos_stub, .bal_stub_len = sizeof(ngage_ra2_bal_nos_stub),
-    .patches = ra2_patches_dsp,
+    .patches = ra2_patches_dsp, .dsp = true,
     .devices = ra2_devices_9500,
 };
 
@@ -1343,9 +1349,38 @@ static const Ra2Phone ra2_phone_7710 = {
     .bal_delta = 0x50115540 - 0x50925c30,       /* Bal.dll (Dasfgwc.dll the same) */
     .dms_delta = 0x50366b70 - 0x50935090,       /* DeviceManagementServer.exe */
     .bal_stub = ngage_rm12_bal_nos_stub, .bal_stub_len = sizeof(ngage_rm12_bal_nos_stub),
-    .patches = ra2_patches_dsp,
+    .patches = ra2_patches_dsp, .dsp = true,
     .devices = ra2_devices_7710,
 };
+
+/*
+ * dsp=c55x: the phone's own DSP program on the C55x core, loaded and started by its Ehwaomap.pdd (nokia770_dsp.c, bridge
+ * mode).  Another phone of this file: try it, then set .dsp in its Ra2Phone / Rm1Phone.
+ */
+#define RA2_IH1_DSP_MMU     7               /* "Lv1_DSPMMUAbort" [V 6630] */
+#define RA2_IH1_DSP_MAILBOX 10              /* "Lv1_DSPMailBox1" [V Ehwaomap.pdd's name; the OMAP's interrupt map] */
+
+static void ra2_dsp_reset(void *opaque)
+{
+    n770_dsp_reset();
+}
+
+static void ra2_dsp_init(MachineState *machine, struct omap_mpu_state_s *mpu, const char *name, bool ok, bool bb5)
+{
+    if (!ra2_dsp) {
+        return;
+    }
+    if (strcmp(ra2_dsp, "c55x") || !ok) {
+        error_report("%s: dsp=%s: %s", name, ra2_dsp,
+                     strcmp(ra2_dsp, "c55x") ? "only c55x is known" : "not brought up on this phone yet");
+        exit(1);
+    }
+    n770_dsp_rom(ra2_dsp_rom);
+    n770_dsp_init_bridge(get_system_memory(), qdev_get_gpio_in(mpu->ih[0], RA2_IH1_DSP_MAILBOX),
+                         qdev_get_gpio_in(mpu->ih[0], RA2_IH1_DSP_MMU), machine->audiodev, bb5);
+    omap1_dsp_control = n770_dsp_control;
+    qemu_register_reset(ra2_dsp_reset, NULL);
+}
 
 static void ra2_board_init(MachineState *machine, const Ra2Phone *ph)
 {
@@ -1363,6 +1398,7 @@ static void ra2_board_init(MachineState *machine, const Ra2Phone *ph)
     mpu = omap310_mpu_init(machine->ram, machine->cpu_type);
     ra2_uart_init(sys, mpu);
     ph->devices(machine, mpu);
+    ra2_dsp_init(machine, mpu, ph->machine, ph->dsp, false);
 
     /* CS0: the boot stub, then the catch-all for the rest of the chip select */
     memory_region_init_rom(boot, NULL, "nokia9500.boot", 0x1000, &error_fatal);
@@ -1414,8 +1450,6 @@ typedef struct Rm1Phone {
     bool dsp;                               /* its DSP program (baseimage.dof) runs on the C55x core: dsp=c55x allowed */
 } Rm1Phone;
 static const Rm1Phone *rm1_phone;
-static char *rm1_dsp_rom;                   /* the dsp-rom= property: the DSP's mask ROM, for the AMR tables */
-static char *rm1_dsp;                       /* the dsp= property: NULL = no DSP, "c55x" = src/c55x runs the phone's program */
 
 /*
  * H-rm84-omap1710: the Nokia N70's SoC is an OMAP1710 (custom.ldd names 1610/1611/1710). Its kernel types the
@@ -1469,7 +1503,7 @@ static bool rm1_patch(uint8_t *core, gsize len, const char *hack, uint32_t va, u
     static const char *const no_dsp[] = { "-dsp-boot", "-dsp-timeout", "-dsp-wait", "-bal-run", "-eapgwc" };
     uint32_t off = va - 0x50000000;
 
-    for (unsigned i = 0; rm1_dsp && i < ARRAY_SIZE(no_dsp); i++) {
+    for (unsigned i = 0; ra2_dsp && i < ARRAY_SIZE(no_dsp); i++) {
         if (g_str_has_suffix(hack, no_dsp[i])) {
             return true;
         }
@@ -1560,35 +1594,6 @@ static void rm1_set_lens(Object *obj, bool value, Error **errp)
     rm1_gpio_set_input(3, 5, value);
 }
 
-/*
- * dsp=c55x: the phone's own DSP program on the C55x core, loaded and started by its EHWAOMAP.pdd (nokia770_dsp.c, bridge
- * mode).  Another phone of this board: try it, then set .dsp in its Rm1Phone.
- */
-#define RM1_IH1_DSP_MMU     7               /* "Lv1_DSPMMUAbort" [V the same] */
-#define RM1_IH1_DSP_MAILBOX 10              /* "Lv1_DSPMailBox1" [V EHWAOMAP.pdd's name; the 1610's interrupt map] */
-
-static void rm1_dsp_reset(void *opaque)
-{
-    n770_dsp_reset();
-}
-
-static void rm1_dsp_init(MachineState *machine, struct omap_mpu_state_s *mpu, const Rm1Phone *ph)
-{
-    if (!rm1_dsp) {
-        return;
-    }
-    if (strcmp(rm1_dsp, "c55x") || !ph->dsp) {
-        error_report("%s: dsp=%s: %s", ph->name, rm1_dsp,
-                     strcmp(rm1_dsp, "c55x") ? "only c55x is known" : "not brought up on this phone yet");
-        exit(1);
-    }
-    n770_dsp_rom(rm1_dsp_rom);
-    n770_dsp_init_bridge(get_system_memory(), qdev_get_gpio_in(mpu->ih[0], RM1_IH1_DSP_MAILBOX),
-                         qdev_get_gpio_in(mpu->ih[0], RM1_IH1_DSP_MMU), machine->audiodev);
-    omap1_dsp_control = n770_dsp_control;
-    qemu_register_reset(rm1_dsp_reset, NULL);
-}
-
 static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *sys = get_system_memory();
@@ -1620,7 +1625,7 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     }
     rm1_wdt_init(sys);
     rm1_ssi_init(sys, mpu, ra2_isi);
-    rm1_dsp_init(machine, mpu, ph);
+    ra2_dsp_init(machine, mpu, ph->name, ph->dsp, true);
     rm1_keys_init(mpu, ph->keys);
     if (ph->keys == RM1_KEYS_N70 || !strcmp(ph->name, "nokia6680")) {
         object_property_add_bool(OBJECT(machine), "slide-closed", rm1_get_lens, rm1_set_lens);
@@ -1863,6 +1868,28 @@ static void ra2_set_irda(Object *obj, const char *value, Error **errp)
     ra2_irda = *value ? g_strdup(value) : NULL;
 }
 
+static char *ra2_get_dsp(Object *obj, Error **errp)
+{
+    return g_strdup(ra2_dsp ? ra2_dsp : "");
+}
+
+static void ra2_set_dsp(Object *obj, const char *value, Error **errp)
+{
+    g_free(ra2_dsp);
+    ra2_dsp = *value ? g_strdup(value) : NULL;
+}
+
+static char *ra2_get_dsp_rom(Object *obj, Error **errp)
+{
+    return g_strdup(ra2_dsp_rom ? ra2_dsp_rom : "");
+}
+
+static void ra2_set_dsp_rom(Object *obj, const char *value, Error **errp)
+{
+    g_free(ra2_dsp_rom);
+    ra2_dsp_rom = *value ? g_strdup(value) : NULL;
+}
+
 static void ra2_class_props(ObjectClass *oc)
 {
     object_class_property_add_str(oc, "irda", ra2_get_irda, ra2_set_irda);
@@ -1873,36 +1900,9 @@ static void ra2_class_props(ObjectClass *oc)
     object_class_property_set_description(oc, "isi", "the modem's ISI reply table (ngage_isi.c format)");
     object_class_property_add_str(oc, "flash", ra2_get_flash, ra2_set_flash);
     object_class_property_set_description(oc, "flash", "C: (partition 0) kept in this file across boots");
-}
-
-static char *rm1_get_dsp(Object *obj, Error **errp)
-{
-    return g_strdup(rm1_dsp ? rm1_dsp : "");
-}
-
-static void rm1_set_dsp(Object *obj, const char *value, Error **errp)
-{
-    g_free(rm1_dsp);
-    rm1_dsp = *value ? g_strdup(value) : NULL;
-}
-
-static char *rm1_get_dsp_rom(Object *obj, Error **errp)
-{
-    return g_strdup(rm1_dsp_rom ? rm1_dsp_rom : "");
-}
-
-static void rm1_set_dsp_rom(Object *obj, const char *value, Error **errp)
-{
-    g_free(rm1_dsp_rom);
-    rm1_dsp_rom = *value ? g_strdup(value) : NULL;
-}
-
-static void rm1_class_props(ObjectClass *oc)
-{
-    ra2_class_props(oc);
-    object_class_property_add_str(oc, "dsp-rom", rm1_get_dsp_rom, rm1_set_dsp_rom);
+    object_class_property_add_str(oc, "dsp-rom", ra2_get_dsp_rom, ra2_set_dsp_rom);
     object_class_property_set_description(oc, "dsp-rom", "dsp=c55x: the DSP's mask ROM (tools/c55x/dsp_rom.py)");
-    object_class_property_add_str(oc, "dsp", rm1_get_dsp, rm1_set_dsp);
+    object_class_property_add_str(oc, "dsp", ra2_get_dsp, ra2_set_dsp);
     object_class_property_set_description(oc, "dsp", "c55x: run the phone's DSP program on the C55x core; default: no DSP, "
                                           "no sound");
 }
@@ -1991,7 +1991,7 @@ static void nokia6630_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    rm1_class_props(oc);
+    ra2_class_props(oc);
     mc->desc = "Nokia 6630 (RM-1, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
     mc->init = nokia6630_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2011,7 +2011,7 @@ static void nokia6680_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    rm1_class_props(oc);
+    ra2_class_props(oc);
     mc->desc = "Nokia 6680 (RM-36, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
     mc->init = nokia6680_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2031,7 +2031,7 @@ static void nokian70_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    rm1_class_props(oc);
+    ra2_class_props(oc);
     mc->desc = "Nokia N70 (RM-84, BB5 OMAP1610, S60 2nd FP3, Symbian 8.1a EKA1) bring-up board";
     mc->init = nokian70_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2053,7 +2053,7 @@ static void nokian72_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    rm1_class_props(oc);
+    ra2_class_props(oc);
     mc->desc = "Nokia N72 (RM-180, BB5 OMAP1710, S60 2nd FP3, Symbian 8.1a EKA1) bring-up board";
     mc->init = nokian72_init;
     mc->ignore_memory_transaction_failures = true;
@@ -2124,7 +2124,7 @@ static void nokian90_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    rm1_class_props(oc);
+    ra2_class_props(oc);
     object_class_property_add_bool(oc, "fold-closed", n90_get_fold, n90_set_fold);
     object_class_property_set_description(oc, "fold-closed", "clamshell fold closed (GPIO 61 high)");
     object_class_property_add_bool(oc, "twisted", n90_get_twisted, n90_set_twisted);

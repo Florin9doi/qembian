@@ -50,3 +50,11 @@ reply 08 01 02 00 00                                      # security code verify
 reply 1B 04 05 echo                                       # product-profile write (SpeDeServer, the chosen language on first start: sub-block 47 08 .. 19 01): status 00 + the request's sub-blocks echoed, as the 1B 02 read [I]
 reply 1B 02 03 d2=47 d3=08 d6=19 00 01 47 08 00 01 19 01 00 00   # product-profile read of item 0x19 = the chosen language (SpeDeServer obj 0x66; Startup 0x50F61D1C parses it and asks 'Language selection' when it differs from User::Language()) [V 9300]; 01 = English, the only language in the list: a dummy, the table keeps no 1B 04 writes. With the echo (00) every boot asked again and the Desk's Images shortcut then failed ('Unable to find the specified object', 9300 2026-11-29)
 reply 19 0A 0B 01 00 00 00 00 00 07 D6 00 01 00 00 00 00 00 00 01   # Custom.ldd req 3 (network time, trans 0x98; DosServer fn 304 <- Startup state 4, 0x50F6136C, synchronous): handler 0x500ABE8C (9300) wants msg 0B; data[0] 01 + data[16] 01/03 -> the clients get 1 = 'network time available' [V]. Unanswered, Startup never finished (empty Startup screen / splash, no Desk); value 0 makes Startup ask 'Time and date' on every boot [V]. Frame bytes 16..22 are the date (year BE, month, day, h, m, s) and a valid one sets the clock, which froze the kernel tick queue (every RTimer::After stopped, 9300 2026-11-29) [V]: month 00 here is invalid on purpose, so the clock is left alone [hack]
+# ASC1510.dll (object 0x65, the audio server component in DeviceManagementServer): `1C 2D {00 00}`, then a wait of 10 s
+# (0x5013267C); unanswered, its open fails with -33 and DeviceManagementServer dies on a null object. The 9500's parser is
+# 0x50132910 (data[0] 1..2, as the 6630's asc.dll); (1,1) as for the 6630 [I meaning].
+reply 1C 2D 2E 01 01 00
+# Audio set-up before a recording (ASC1510.dll, the same object): unanswered, the DSP's microphone port was never started and a
+# recorded video had one 40 ms sound frame [V run, dsp=c55x]; the 6630's answer [I for the 9500]
+reply 0B 14 15 00 00
+reply 0B 19 1A 00 00                                      # the next step of the same set-up, sent only after 0B 15 [V run]; the 6630 answer [I]

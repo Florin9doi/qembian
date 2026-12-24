@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "../../src/qemu-ngage/hw/arm/nokia770_dsp_bb5.h"
+#include "../../src/qemu-ngage/hw/arm/nokia9500_aic23.h"
 #include <stdio.h>
 
 static int fails, checks;
@@ -142,12 +143,28 @@ static void test_sound_block_is_planar(void)
     CHECKEQ(B5_SOUND_RIGHT(479), 1);
 }
 
+/* The 9500's and 7710's codec clocks the DSP's sound port. Their sound driver writes 05Dh: 96 kHz halved [V run]; the
+ * port's own generator registers, which the program also fills, would say another rate. */
+static void test_aic23_rate(void)
+{
+    CHECKEQ(aic23_dac_rate(0x05d), 48000);
+    CHECKEQ(aic23_dac_rate(0x001), 48000);              /* USB mode, 12 MHz */
+    CHECKEQ(aic23_dac_rate(0x000), 48000);
+    CHECKEQ(aic23_dac_rate(0x023), 44100);
+    CHECKEQ(aic23_dac_rate(0x021), 0);                  /* 44.1 kHz needs BOSR in USB mode */
+    CHECKEQ(aic23_dac_rate(0x003), 0);
+    CHECKEQ(aic23_dac_rate(0x019), 32000);
+    CHECKEQ(aic23_dac_rate(0x00d), 8000);
+    CHECKEQ(aic23_dac_rate(0x011), 0);                  /* a code the codec doesn't have */
+}
+
 int main(void)
 {
     test_intc();
     test_ssi_words();
     test_ssi_paths();
     test_sound_block_is_planar();
+    test_aic23_rate();
     printf("bb5: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

@@ -31,8 +31,12 @@ enum { DMA_CSDP, DMA_CCR, DMA_CICR, DMA_CSR, DMA_CSSA_L, DMA_CSSA_U, DMA_CDSA_L,
 
 typedef struct {
     uint16_t r[C55_DMA_CH][0x20];
-    struct { uint32_t src, dst; uint32_t el, fr; int on; } w[C55_DMA_CH];       /* the running transfer;
-                                                 * on: 1 running, 2 waiting for ENDPROG */
+    struct {
+        uint32_t src, dst; uint32_t el, fr;
+        int on;                                 /* 1 running, 2 waiting for ENDPROG */
+        uint16_t cen, cfn;                      /* the block's own counts and indexes, see c55_dma_load */
+        int16_t sei, sfi, dei, dfi;
+    } w[C55_DMA_CH];                            /* the running transfer */
 } C55Dma;
 
 typedef struct {
@@ -56,6 +60,15 @@ static inline void c55_dma_load(C55Dma *d, int ch)
     d->w[ch].src = (uint32_t)r[DMA_CSSA_U] << 16 | r[DMA_CSSA_L];
     d->w[ch].dst = (uint32_t)r[DMA_CDSA_U] << 16 | r[DMA_CDSA_L];
     d->w[ch].el = d->w[ch].fr = 0;
+    /* the counts and indexes too: a program sets up the next block while this one runs [V 9500/7710 program: 44.1 kHz
+     * sound comes in blocks of 839 or 840 frames; with the count read live, the running block took the next one's
+     * length, and every change of length moved the sound by one sample] */
+    d->w[ch].cen = r[DMA_CEN];
+    d->w[ch].cfn = r[DMA_CFN];
+    d->w[ch].sei = r[DMA_CSEI];
+    d->w[ch].sfi = r[DMA_CSFI];
+    d->w[ch].dei = r[DMA_CDEI];
+    d->w[ch].dfi = r[DMA_CDFI];
     /* taking the register set clears ENDPROG: free to be programmed again [V 770 program: _DAD_FrameCompleted writes the
      * next source address and then sets the bit again, for every block (10BA42h, 10BADFh)] */
     d->r[ch][DMA_CCR] &= (uint16_t)~C55_DMA_ENDPROG;
@@ -114,14 +127,14 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
     unsigned irq = 0;
     for (int ch = 0; ch < C55_DMA_CH; ch++) {
         uint16_t *r = d->r[ch];
-        if (d->w[ch].on != 1 || (r[DMA_CCR] & 0x1f) != event || !r[DMA_CEN] || !r[DMA_CFN]) {
+        if (d->w[ch].on != 1 || (r[DMA_CCR] & 0x1f) != event || !d->w[ch].cen || !d->w[ch].cfn) {
             continue;
         }
         uint16_t st = 0;
         int size = 1 << (r[DMA_CSDP] & 3);      /* 1, 2 or 4 bytes */
         size = size > 4 ? 4 : size;
         int from = r[DMA_CSDP] >> 2 & 15, to = r[DMA_CSDP] >> 9 & 15;
-        if (!d->w[ch].el && d->w[ch].fr == r[DMA_CFN] - 1u) {
+        if (!d->w[ch].el && d->w[ch].fr == d->w[ch].cfn - 1u) {
             st |= C55_DMA_LAST;
         }
         do {
@@ -131,16 +144,16 @@ static inline unsigned c55_dma_event(C55Dma *d, int event, const C55DmaBus *bus)
             for (int k = 0; k + 1 < size; k += 2) {
                 bus->wr(bus->opaque, to, d->w[ch].dst + k, bus->rd(bus->opaque, from, d->w[ch].src + k));
             }
-            int eof = ++d->w[ch].el >= r[DMA_CEN];
-            d->w[ch].src = c55_dma_next(d->w[ch].src, r[DMA_CCR] >> 12 & 3, size, r[DMA_CSEI], r[DMA_CSFI], eof);
-            d->w[ch].dst = c55_dma_next(d->w[ch].dst, r[DMA_CCR] >> 14 & 3, size, r[DMA_CDEI], r[DMA_CDFI], eof);
+            int eof = ++d->w[ch].el >= d->w[ch].cen;
+            d->w[ch].src = c55_dma_next(d->w[ch].src, r[DMA_CCR] >> 12 & 3, size, d->w[ch].sei, d->w[ch].sfi, eof);
+            d->w[ch].dst = c55_dma_next(d->w[ch].dst, r[DMA_CCR] >> 14 & 3, size, d->w[ch].dei, d->w[ch].dfi, eof);
             if (eof) {
                 d->w[ch].el = 0;
                 d->w[ch].fr++;
-                st |= C55_DMA_FRAME | (d->w[ch].fr == (r[DMA_CFN] + 1u) / 2 ? C55_DMA_HALF : 0);
+                st |= C55_DMA_FRAME | (d->w[ch].fr == (d->w[ch].cfn + 1u) / 2 ? C55_DMA_HALF : 0);
             }
         } while ((r[DMA_CCR] & C55_DMA_FS) && d->w[ch].el);
-        if (d->w[ch].fr >= r[DMA_CFN]) {
+        if (d->w[ch].fr >= d->w[ch].cfn) {
             st |= C55_DMA_BLOCK;
             /* auto-initialisation: with REPEAT at once, else when the program has set ENDPROG, before or after this */
             if ((r[DMA_CCR] & C55_DMA_AUTO) && (r[DMA_CCR] & (C55_DMA_REPEAT | C55_DMA_ENDPROG))) {

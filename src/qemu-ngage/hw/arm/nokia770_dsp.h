@@ -19,8 +19,10 @@ void n770_dsp_rstctrl(uint32_t val);       /* the N800: RM_RSTCTRL_DSP has been 
  * C55x core: there is no stand-in here for the bridge.  Call n770_dsp_control at every write of ARM_RSTCT1 or
  * DSP_BOOT_CONFIG (QEMU patch 0054, omap1_dsp_control).
  */
-/* irq: the mailbox; mmu_irq: the DSP MMU wants an entry */
-void n770_dsp_init_bridge(MemoryRegion *sys, qemu_irq irq, qemu_irq mmu_irq, const char *audiodev);
+/* irq: the mailbox; mmu_irq: the DSP MMU wants an entry; bb5: sound through the modem (nokia770_dsp_bb5.h), else through
+ * McBSP1 to a codec (the OMAP1510 of the Nokia 9500 and 7710) */
+void n770_dsp_init_bridge(MemoryRegion *sys, qemu_irq irq, qemu_irq mmu_irq, const char *audiodev, bool bb5);
+void n770_dsp_codec_rate(unsigned hz);      /* the codec is McBSP1's clock master and runs at hz frames a second */
 void n770_dsp_control(uint16_t rstct1, uint16_t boot_config);
 
 #endif
