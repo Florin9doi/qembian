@@ -207,6 +207,14 @@ uint32_t ngage_cam_rm1_frame_len(const NgageCam *c, uint32_t dma);
  * [V run], so every word is a byte palindrome. Values [I].
  */
 void ngage_cam_rm1_header(uint8_t *h);
+/*
+ * The header's first word: +1..+3 the sensor's frame counter, 7 bits each, low first [V campdd 0x500a0a98]; swapped = as
+ * the FIFO gives it when the driver will byte-reverse it (viewfinder and video, not the still). CamServerCore hands the
+ * difference from the first frame out as TFrameBuffer's frame index (0x501fc83c) and the video recorder computes each
+ * frame's time from it, index / 15 s (CAMCMEDIARECORDER 0xfda065b8) [V]: with a constant counter every frame was "at
+ * 0.00 s" and dropped, and the recording stayed at 00:00.
+ */
+void ngage_cam_rm1_counter(uint8_t *h, uint32_t frame, bool swapped);
 /* a whole frame for a DMA transfer of dma bytes (dst has room for ngage_cam_rm1_frame_len); returns its length */
 uint32_t ngage_cam_rm1_fill(NgageCam *c, uint8_t *dst, uint32_t dma);
 /*

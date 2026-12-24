@@ -35,6 +35,7 @@
 #define RM1_CAM_SDA      14         /* GPIO4 line */
 #define RM1_CAM_ST_FIFO  0x400      /* status: words wait in the FIFO */
 #define RM1_CAM_FRAME_NS (50 * 1000 * 1000)     /* 20 frames/s, as the DCT4 boards (ngage.c) */
+#define RM1_CAM_FRAME15_NS 66666667             /* the 6630 / 6680: 15 a second, as the recorder counts them [V, ngage_cam.h] */
 #define RM1_CAM_START_NS (5 * 1000 * 1000)      /* frame start to frame end */
 #define RM1_CAM_WAIT_NS  (1000 * 1000)          /* frame end waits for the DMA (QEMU runs it in steps) */
 #define RM1_CAM_WAITS    40
@@ -157,7 +158,8 @@ static void rm1_cam_update(Rm1Cam *s)
         s->in_frame = s->built = false;
     } else if (!timer_pending(s->timer)) {
         timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  (s->in_frame ? RM1_CAM_START_NS : RM1_CAM_FRAME_NS - RM1_CAM_START_NS));
+                  (s->in_frame ? RM1_CAM_START_NS :
+                   (s->variant == RM1_CAM_6630 ? RM1_CAM_FRAME15_NS : RM1_CAM_FRAME_NS) - RM1_CAM_START_NS));
     }
     /*
      * before the frame's first read the channel may still be arming (the frame-start DFC): high. The 6630 reads the

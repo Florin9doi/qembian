@@ -697,6 +697,37 @@ static uint32_t rm1_gain(const uint8_t *h)
     return (h[9] & 7u) << 7 | (h[8] & 0x7fu);
 }
 
+/* campdd's reader of the header's frame counter (0x500a0a98), after its byte reversal of the word (0x500a0cdc) or not */
+static uint32_t rm1_counter(const uint8_t *h, bool swap)
+{
+    return (h[swap ? 0 : 3] & 0x7fu) << 14 | (h[swap ? 1 : 2] & 0x7fu) << 7 | (h[swap ? 2 : 1] & 0x7fu);
+}
+
+/*
+ * Regression "rm1_frame_counter_constant": the header's frame counter never moved, so the 6630's video recorder took
+ * every frame for the one at 0.00 s and dropped it; the recording stayed at 00:00 and "Saving video clip" never ended.
+ */
+static void test_rm1_frame_counter(void)
+{
+    static uint8_t f[CAM_RM1_STILL + 4];
+    static const uint32_t at[] = { 0, 1, 127, 128, 16383, 16384, 0x1fffff };
+
+    reset();
+    ngage_cam_rm1_setup(&cam);
+    for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        cam.frames = at[i];
+        ngage_cam_rm1_fill(&cam, f, 0x962 * 16);                    /* the viewfinder: byte-reversed by the driver */
+        assert(rm1_counter(f, true) == at[i] && !(f[3] & 1) && (f[0] & f[1] & f[2] & f[3] & 0x80));
+        ngage_cam_rm1_fill(&cam, f, CAM_RM1_STILL & ~15u);          /* the still: as it comes */
+        assert(rm1_counter(f, false) == at[i] && !(f[0] & 1));
+    }
+    /* the sensor's frames move it by one */
+    cam.frames = 5;
+    ngage_cam_frame_end(&cam);
+    ngage_cam_rm1_fill(&cam, f, 0x962 * 16);
+    assert(rm1_counter(f, true) == 6);
+}
+
 /*
  * Regression "rm1_exif_zero_header": CamServerCore panicked (USER-EXEC 3, EUSER's TRealX: the logarithm of 0) right
  * after a still; it takes the exposure and the gain from the frame header (all zero), and campdd rewrites +8/+9 from
@@ -719,8 +750,8 @@ static void test_rm1_header(void)
     static uint8_t f[CAM_RM1_STILL + 4];
     reset();
     ngage_cam_rm1_setup(&cam);
-    assert(ngage_cam_rm1_fill(&cam, f, 0x962 * 16) == 0x962c && memcmp(f, h, sizeof(h)) == 0);
-    assert(ngage_cam_rm1_fill(&cam, f, CAM_RM1_STILL & ~15u) > CAM_HDR_CAMX && memcmp(f, h, sizeof(h)) == 0);
+    assert(ngage_cam_rm1_fill(&cam, f, 0x962 * 16) == 0x962c && memcmp(f + 4, h + 4, sizeof(h) - 4) == 0);
+    assert(ngage_cam_rm1_fill(&cam, f, CAM_RM1_STILL & ~15u) > CAM_HDR_CAMX && memcmp(f + 4, h + 4, sizeof(h) - 4) == 0);
     /* campdd's rewrite (0x500a09ac): +8 = shadow 0x5E | 0x80 (bit 6 clear), +9 = 0x80 | (0x5F & 3) << 1 | 0x5E >> 7 */
     uint8_t s5e = cam.regs[0x5e], s5f = cam.regs[0x5f];
     uint8_t b8 = (s5e & 0x40) ? s5e & 0x7f : s5e | 0x80, b9 = 0x80 | (s5f & 3) << 1 | s5e >> 7;
@@ -791,6 +822,7 @@ int main(void)
     test_rm1_frame_len();
     test_rm1_still();
     test_rm1_header();
+    test_rm1_frame_counter();
     test_rm1_drq();
     printf("ngage_cam_test: ok\n");
     return 0;

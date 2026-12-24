@@ -1182,13 +1182,22 @@ uint32_t ngage_cam_rm1_frame_len(const NgageCam *c, uint32_t dma)
 void ngage_cam_rm1_header(uint8_t *h)
 {
     static const uint8_t words[3][4] = {
-        { 0x80, 0x81, 0x81, 0x80 },     /* +0 flag (bit 0 clear), +1..+3 frame counter (constant) */
+        { 0x80, 0x81, 0x81, 0x80 },     /* +0 flag (bit 0 clear), +1..+3 frame counter (ngage_cam_rm1_counter) */
         { 0xb2, 0x81, 0x81, 0xb2 },     /* +4..+6 exposure (+6 & 7) << 14 | (+5 & 0x7F) << 7 | (+4 & 0x7F) */
         { 0x98, 0x81, 0x81, 0x98 },     /* +8/+9 gain (+9 & 7) << 7 | (+8 & 0x7F), +10 */
     };
 
     memset(h, 0x80, CAM_HDR_CAMX);
     memcpy(h, words, sizeof(words));
+}
+
+void ngage_cam_rm1_counter(uint8_t *h, uint32_t frame, bool swapped)
+{
+    uint8_t b[4] = { 0x80, 0x80 | (frame & 0x7f), 0x80 | (frame >> 7 & 0x7f), 0x80 | (frame >> 14 & 0x7f) };
+
+    for (unsigned i = 0; i < 4; i++) {
+        h[i] = b[swapped ? 3 - i : i];
+    }
 }
 
 uint32_t ngage_cam_rm1_fill(NgageCam *c, uint8_t *dst, uint32_t dma)
@@ -1200,6 +1209,9 @@ uint32_t ngage_cam_rm1_fill(NgageCam *c, uint8_t *dst, uint32_t dma)
     if (!c->no_hdr && n > cam_hdr(c)) {
         memset(dst, 0x80, cam_hdr(c));
         ngage_cam_rm1_header(dst);
+        if (!c->hdr) {                          /* the N90's (its own header size): its driver's order not read [doubt] */
+            ngage_cam_rm1_counter(dst, c->frames, !cam_rm1_dma_fits(c->still_bytes ? c->still_bytes : CAM_RM1_STILL, dma));
+        }
     }
     return n;
 }
