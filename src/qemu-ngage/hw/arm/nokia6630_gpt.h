@@ -55,4 +55,18 @@ static inline uint64_t gpt_core_next(const GptCore *g)
     return next;
 }
 
+/*
+ * TMAR written.  A free-running counter that has already passed the new value matches at once (H-rm1-gpt-late): the
+ * kernel's tick reads TCRR, picks the next tick at least 12 counts (366 us) ahead and writes it here [V N90 0x5000FD60];
+ * a host that holds the emulated CPU up between the two left the match behind the counter, and the next tick came after
+ * the wrap, 36 hours later: every User::After and timer of the phone stopped.  Real hardware is never that late.
+ */
+static inline void gpt_core_set_match(GptCore *g, uint32_t v)
+{
+    g->tmar = v;
+    if ((g->tclr & 0x41) == 0x41 && !g->tldr && (int32_t)(g->cnt - v) >= 0) {
+        g->tisr |= 1;
+    }
+}
+
 #endif

@@ -165,7 +165,7 @@ static void gpt_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case 0x28: g->c.cnt = v; break;
     case 0x2c: g->c.tldr = v; break;
     case 0x30: g->c.cnt = g->c.tldr; break;    /* TTGR: reload now */
-    case 0x38: g->c.tmar = v; break;
+    case 0x38: gpt_core_set_match(&g->c, v); break;
     case 0x40: g->tsicr = v; break;
     default:
         qemu_log_mask(LOG_UNIMP, "nokia6630: GP timer %d write %02x %08x\n", g->index + 1,
