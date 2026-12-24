@@ -1,0 +1,48 @@
+diff -ru a/hw/block/pflash_cfi02.c b/hw/block/pflash_cfi02.c
+--- a/hw/block/pflash_cfi02.c	2026-12-24 10:52:37.118506192 +0200
++++ b/hw/block/pflash_cfi02.c	2026-12-24 10:52:37.132245932 +0200
+@@ -104,6 +104,9 @@
+     int read_counter; /* used for lazy switch-back to rom mode */
+     int sectors_to_erase;
+     uint64_t erase_time_remaining;
++    /* qembian: the guest has read "erasing" (DQ7 0, DQ3 1) since the last sector erase command; else wait till then */
++    bool erase_seen;
++    int64_t erase_deadline;
+     unsigned long *sector_erase_map;
+     char *name;
+     void *storage;
+@@ -238,6 +241,15 @@
+             trace_pflash_erase_timeout(pfl->name, pfl->sectors_to_erase);
+             return;
+         }
++        /*
++         * qembian: an erase here takes 2^N us, on hardware 2^N ms (0.7 s). A driver that waits to see the erase
++         * running (the Nokia 3230's medint.pdd) missed all of it when the emulator paused between the command and
++         * the first read, and polled for ever. So it lasts until it was seen, at most the 0.7 s of the hardware.
++         */
++        if (!pfl->erase_seen && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < pfl->erase_deadline) {
++            timer_mod(&pfl->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + pflash_erase_time(pfl));
++            return;
++        }
+         trace_pflash_erase_complete(pfl->name);
+         bitmap_zero(pfl->sector_erase_map, pfl->total_sectors);
+         pfl->sectors_to_erase = 0;
+@@ -366,6 +378,9 @@
+         break;
+     case 0x10: /* Chip Erase */
+     case 0x30: /* Sector Erase */
++        if (pfl->cmd == 0x30 && (pfl->status & 0x08)) {
++            pfl->erase_seen = true;
++        }
+         /* Toggle bit 2 during erase, but not program. */
+         toggle_dq2(pfl);
+         /* fall through */
+@@ -422,6 +437,8 @@
+         pflash_update(pfl, offset, sector_len);
+     }
+     set_dq7(pfl, 0x00);
++    pfl->erase_seen = false;
++    pfl->erase_deadline = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 700 * SCALE_MS;
+     ++pfl->sectors_to_erase;
+     set_bit(sector_info.num, pfl->sector_erase_map);
+     /* Set (or reset) the 50 us timer for additional erase commands.  */
