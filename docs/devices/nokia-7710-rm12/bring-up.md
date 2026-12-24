@@ -156,7 +156,38 @@ Tools: `objstride=2` in the model (the 7710 kernel's object-container entries ar
 |---|---|---|---|
 | 5 | the owner's phone, started from its kept C:, stays black: 72 processes, Desk running, the LCD controller configured (640x320) but LCD_EN off; a fresh phone showed its first logo only late | reproduced on the owner's own flash file; a trace of the kernel's ModifyRegister (0x5003D8AC) on 0xFFFEC000 showed the fresh boot ending with an enable (0x5009A17C) and the kept boot with an extra power-up then two disables (0x5009A860, 0x5009AE20). VideoDriver's power-up state machine (+0x15C) reads the panel controller over Microwire CS 3 (words `reg << 8 | value`; register 0x0A = status) and in state 4 (0x5009A834) wants 0x40 (state 3: 0x20), else state 8 and the LCD off [V by runs + code]. Nothing answered on CS 3 (reads 0). A first suspect, the 9500's once-per-address palette-loaded interrupt (patch 0013), was tried (a re-arm after a power cycle) and was not needed [V by run without it] | H-rm12-panel: a panel controller on CS 3 that logs the words and reads 0x40 for register 0x0A (`nokia7710_input.c`); regression `test_rm12_kept_c_panel_status`. The owner's phone boots to the Desk again; the NOKIA logo appears after ~3 s on both fresh and kept boots |
 
+## Camera (2026-12-24)
+
+Camera (photo and video) works with the board's test pattern. The bus address (I2C 0x3C) and the interface (0xFFFB6800, DMA
+request 20) are the 9500's; the sensor is another one, of the 7610's kind (`campdd.pdd` at 0x502DBC80, format table
+0x502E1184, function table 0x502E1B00). Model: `nokia9500_cam.c` (`rm12`), frame logic `nokia9500_camif.h` (`rm12_cam_*`).
+
+- Sensor register 4: bits 0-2 size (1 = 640x480, 2 = 320x240, 3 = 160x120, 4 = 128x96, 5 = 352x288, 6 = 176x144, 0 = still),
+  bit 3 RGB, bit 6 JPEG, bits 4-5 still size (0 = 1280x960 [V CamServerCore 0x502C9D46], 2 = 1152x864 [inferred]).
+- A frame is a 44-byte header (a 7-bit counter in it) and YUV data. The DMA is armed at the frame's begin; the interrupt of its
+  end stops the DMA and reads the last three words from the FIFO itself (0x502DC0E4).
+- "Normal" quality is a raw 640x480 frame, "High" a JPEG from the sensor: words byte-reversed, 0xA5 escapes, length in registers
+  0xF6-0xF8, 0xFA bits 6-7 = good (0x502DC6B8).
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Unable to open Camera" | the 7710 board had no camera: NACK on I2C | `ra2_cam_init(mpu, true)` |
+| empty viewfinder | picture size read from register 3 (the 9500's) | `rm12_cam_size` |
+| kernel fault PLAT 107 when the settings open | the frame's end came at once and was lost while the driver masked the events, the DMA stayed on | frames take time; an event waits while masked, 20 ms at most |
+| "Unable to save image" (High) | the JPEG length register already showed the next frame's | the length is published when the frame that was read ends |
+| blank viewfinder, greyed buttons after Desk -> Camera, every time | the driver's power-on is only the writes of ~90 registers (0x502DD0A8); in no time, the camera was ready before Camera's view was active, and the app then releases it (Camera.app 0x464: `GetActiveViewId` = KErrNotFound) [V trace] | I2C at its real 100 kHz (patch 0060) and 300 ms start-up of the sensor [inferred: H-rm12-camera] |
+
+Checked on a copy of a used C: [V runs]: viewfinder, zoom, settings, Normal and High photos saved, Desk and back five times, video recorded
+and listed in RealPlayer. Not tried: opening the saved photos in Images, playing the video. Tests: `tests/nokia9500_cam_test.c`,
+`tests/nokia7710-camera-check.py` (boots the phone).
+
 ## Open
+
+- **Taps sometimes stick (not new):** about one pen-up in three is lost (8 of 25 also with the build before the camera; edge register
+  0xFFFB501C bit 4 stays 1) [V run]; the button stays pressed until the next tap. Probable cause: QEMU's MPUIO drops an edge that comes
+  while exyin.dll has the pin masked [inferred].
+- [doubt] Two boots with many trace breakpoints on a loaded host failed in the telephony start-up (a fault in ISA_IF_DRIVER.LDD, a
+  phoneApp panic); all boots without them came up. Not looked into.
 
 - **Fixed 2026-11-19 (stall 5 below):** the owner's phone did not show anything when started from its kept C:,
   and a fresh phone showed its first logo late.
@@ -168,6 +199,6 @@ Tools: `objstride=2` in the model (the 7710 kernel's object-container entries ar
 - Clock 12:00 am at boot (no RTC hand-over); no network, MMC.
 - Sound (2026-12-24): the phone's own DSP program runs, as on the 9500 (its bring-up.md "Sound and video").
   Profiles > Personalise > Play tone: "Nokia tune.aac" is ffmpeg's decode of the same file through a fixed equaliser
-  (coherence 0.9999 up to 10 kHz, no gaps) [V run]. The camera and video were not tried on this phone.
+  (coherence 0.9999 up to 10 kHz, no gaps) [V run]. Camera and video: "Camera" above.
 - Short taps (0.4 s) were sometimes judged inconsistent by the calibration app while the window was also
   screendumping 10/s; 0.8 s taps always worked (exyin needs two sample bursts, 10 ticks each).

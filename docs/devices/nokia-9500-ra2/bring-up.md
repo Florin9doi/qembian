@@ -225,7 +225,7 @@ What CamPdd needs from the board, each found as a hang:
 
 The shutter tone ("Camera sounds", On by default) and video work; recorded video has no sound ("Sound and video").
 
-Test: `tests/nokia9500_cam_test.c` (written, not yet run).
+Test: `tests/nokia9500_cam_test.c`.
 
 ### Without the DSP program (`--dsp stub`)
 

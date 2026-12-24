@@ -10,6 +10,8 @@
  * profile [V owner]: there is no DSP to play the shutter tone, the thread that plays it dies (NULL load at 0x507D95C8 in
  * BridgeApi.dll, H-ra2-bal) and Camera, after saving the photo, waits for it for ever [V run].
  *
+ * The Nokia 7710 uses the same bus address and interface with another sensor (rm12_cam_frame, nokia9500_camif.h).
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
@@ -112,16 +114,33 @@ type_init(sensor_register)
 #define MODE_EN_DMA      0x100
 #define MODE_EN_FIFO_FULL 0x20000
 #define MODE_RAZ_FIFO    0x40000
+#define MODE_EN_EVENTS   0x30           /* frame begin and end */
 #define RA2_CAM_FRAME_NS (50 * 1000 * 1000)
+/* the 7710: a frame takes 40 ms, then 10 ms of blanking [I: the sensor's own rate is not known] */
+#define RM12_CAM_ACTIVE_NS (40 * 1000 * 1000)
+#define RM12_CAM_BLANK_NS  (10 * 1000 * 1000)
+#define RM12_CAM_MASKED_NS (1000 * 1000)
+#define RM12_CAM_MASKED_MAX 20
+#define RA2_CAM_I2C_ADDR 0x3c
+/*
+ * the 7710's sensor answers this long after its reset [I: assumed; H-rm12-camera]. The driver's power-on is only the
+ * writes of ~90 registers (0x502DD0A8, 0x502DDFA0). Without the wait the camera is ready before Camera, opened again
+ * from the Desk, has its view active, and the app then releases it for good (Camera.app 0x464: no active view) [V run]
+ */
+#define RM12_CAM_WAKE_NS (300 * 1000 * 1000)
 
 typedef struct Ra2CamIf {
     MemoryRegion mr;
     Ra2Sensor *sensor;
+    DeviceState *i2c;
     uint32_t regs[8];
     qemu_irq irq, drq;
     QEMUTimer *timer;
     uint8_t *buf;
     Ra2CamFrame frame;
+    bool rm12;                          /* the 7710's sensor */
+    uint32_t jpeg;                      /* 7710: the JPEG length of the still being sent */
+    unsigned masked;                    /* 7710: how often an event waited for the driver's mask */
 } Ra2CamIf;
 
 static bool camif_streaming(Ra2CamIf *s)
@@ -138,6 +157,34 @@ static void camif_update(Ra2CamIf *s)
     qemu_set_irq(s->drq, ra2_cam_frame_drq(&s->frame));
 }
 
+/* the 7710: a frame begins or ends; returns the time to the next event */
+static int64_t camif_tick_rm12(Ra2CamIf *s)
+{
+    uint8_t *regs = s->sensor->regs;
+
+    /* an event while the driver masks them for a moment would be lost (nokia9500_camif.h): it waits, 20 ms at most */
+    if (!(s->regs[CAMIF_MODE] & MODE_EN_EVENTS) && s->masked < RM12_CAM_MASKED_MAX) {
+        s->masked++;
+        return RM12_CAM_MASKED_NS;
+    }
+    s->masked = 0;
+    if (s->frame.in_frame) {
+        ra2_cam_frame_tick(&s->frame, 0);
+        if (!s->frame.in_frame) {
+            rm12_cam_frame_done(regs, &s->frame, s->jpeg);
+        }
+    } else {
+        uint32_t len = rm12_cam_frame(regs, s->buf, s->frame.frames, &s->jpeg);
+
+        if (len) {
+            ra2_cam_frame_tick(&s->frame, len);
+        }
+        qemu_log_mask(LOG_UNIMP, "nokia7710-cam: frame %u, %u bytes, sensor reg 04 = %02x\n", s->frame.frames, len,
+                      regs[RM12_CAM_REG_SIZE]);
+    }
+    return s->frame.in_frame ? RM12_CAM_ACTIVE_NS : RM12_CAM_BLANK_NS;
+}
+
 static void camif_tick(void *opaque)
 {
     Ra2CamIf *s = opaque;
@@ -145,6 +192,13 @@ static void camif_tick(void *opaque)
     unsigned w, h;
 
     if (!camif_streaming(s)) {
+        return;
+    }
+    if (s->rm12) {
+        int64_t next = camif_tick_rm12(s);
+
+        camif_update(s);
+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + next);
         return;
     }
     if (!ra2_cam_size(reg3, &w, &h)) {
@@ -194,12 +248,15 @@ static void camif_write(void *opaque, hwaddr a, uint64_t val, unsigned size)
     if (a >= 0x20 || a / 4 == CAMIF_IT_STATUS || a / 4 == CAMIF_CAMDATA) {
         return;
     }
+    if (s->rm12 && a / 4 == CAMIF_GPIO && (val & 1) && !(s->regs[CAMIF_GPIO] & 1)) {
+        omap_i2c_hold(s->i2c, RA2_CAM_I2C_ADDR, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RM12_CAM_WAKE_NS);
+    }
     s->regs[a / 4] = val;
     if (a / 4 == CAMIF_GPIO && !(val & 1)) {
         ra2_cam_sensor_reset(s->sensor->regs);
     }
     if (a / 4 == CAMIF_MODE && (val & MODE_RAZ_FIFO)) {
-        s->frame.in_frame = false;      /* reset the FIFO: the frame being sent is dropped */
+        ra2_cam_frame_drop(&s->frame);  /* reset the FIFO */
         s->regs[CAMIF_MODE] &= ~MODE_RAZ_FIFO;
     }
     if (camif_streaming(s)) {
@@ -208,7 +265,7 @@ static void camif_write(void *opaque, hwaddr a, uint64_t val, unsigned size)
         }
     } else {
         timer_del(s->timer);
-        s->frame.in_frame = false;
+        ra2_cam_frame_drop(&s->frame);
     }
     camif_update(s);
 }
@@ -220,17 +277,28 @@ static const MemoryRegionOps camif_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-void ra2_cam_init(struct omap_mpu_state_s *mpu)
+void ra2_cam_init(struct omap_mpu_state_s *mpu, bool rm12)
 {
-    I2CSlave *i2c = i2c_slave_create_simple(omap_i2c_bus(mpu->i2c[0]), TYPE_RA2_SENSOR, 0x3c);
+    I2CSlave *i2c = i2c_slave_create_simple(omap_i2c_bus(mpu->i2c[0]), TYPE_RA2_SENSOR, RA2_CAM_I2C_ADDR);
     Ra2CamIf *s = g_new0(Ra2CamIf, 1);
 
     s->sensor = RA2_SENSOR(i2c);
+    s->i2c = mpu->i2c[0];
+    if (rm12) {
+        /*
+         * the registers at their real speed: 12 MHz / (54 + 6 + 54 + 6) = 100 kHz [V run: PSC 0, SCLL = SCLH = 0x36;
+         * I: 12 MHz]; also what RM12_CAM_WAKE_NS needs
+         */
+        omap_i2c_set_timed(mpu->i2c[0], 12000000);
+    }
     ra2_cam_sensor_reset(s->sensor->regs);
     s->irq = qdev_get_gpio_in(mpu->ih[0], OMAP_INT_CAMERA);
     s->drq = mpu->drq[OMAP_DMA_CAMERA_IF_RX];
     omap_dma_cpc_last(mpu->dma, OMAP_DMA_CAMERA_IF_RX);
-    s->buf = g_malloc0(RA2_CAM_MAX);
+    s->rm12 = rm12;
+    s->frame.tail = rm12 ? RM12_CAM_TAIL : 0;
+    s->frame.timed = rm12;
+    s->buf = g_malloc0(rm12 ? RM12_CAM_MAX : RA2_CAM_MAX);
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, camif_tick, s);
     memory_region_init_io(&s->mr, NULL, &camif_ops, s, "omap1510.camif", 0x100);
     memory_region_add_subregion_overlap(get_system_memory(), RA2_CAMIF_BASE, &s->mr, 10);

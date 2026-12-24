@@ -1,0 +1,141 @@
+--- a/hw/i2c/omap_i2c.c
++++ b/hw/i2c/omap_i2c.c
+@@ -20,6 +20,7 @@
+ #include "qemu/osdep.h"
+ #include "qemu/log.h"
+ #include "qemu/module.h"
++#include "qemu/timer.h"
+ #include "hw/i2c/i2c.h"
+ #include "hw/core/irq.h"
+ #include "hw/core/qdev-properties.h"
+@@ -54,6 +55,10 @@
+     uint8_t divider;
+     uint8_t times[2];
+     uint16_t test;
++    uint32_t clock_hz;      /* qembian: the functional clock if transfers take their time, else 0 */
++    QEMUTimer *ardy;        /* qembian: the end of the transfer on the wire */
++    int64_t hold_until;     /* qembian: a slave holds the clock line until then (omap_i2c_hold) */
++    uint8_t hold_addr;
+ };
+ 
+ #define OMAP2_INTR_REV  0x34
+@@ -69,6 +74,37 @@
+         qemu_set_irq(s->drq[1], (s->stat >> 4) & 1);    /* XRDY */
+ }
+ 
++/*
++ * qembian: the end of a transfer (ARDY). With a clock (omap_i2c_set_timed) it comes when the bytes would have been on the
++ * wire, address byte included: 9 bits each plus start and stop, a bit = (SCLL + 6 + SCLH + 6) periods of the clock after
++ * the prescaler (Nokia 7710: ~90 camera sensor registers at 100 kHz are ~27 ms).
++ */
++static void omap_i2c_done(OMAPI2CState *s)
++{
++    int64_t start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    uint64_t bits;
++
++    if (!s->clock_hz) {
++        s->stat |= 1 << 2;                      /* ARDY */
++        return;
++    }
++    if (s->addr[1] == s->hold_addr) {
++        start = MAX(start, s->hold_until);
++    }
++    bits = 9 * (s->count + 1) + 2;
++    timer_mod(s->ardy, start +
++              muldiv64(bits * (s->times[0] + s->times[1] + 12) * (s->divider + 1), NANOSECONDS_PER_SECOND,
++                       s->clock_hz));
++}
++
++static void omap_i2c_ardy(void *opaque)
++{
++    OMAPI2CState *s = opaque;
++
++    s->stat |= 1 << 2;                          /* ARDY */
++    omap_i2c_interrupts_update(s);
++}
++
+ static void omap_i2c_fifo_run(OMAPI2CState *s)
+ {
+     int ack = 1;
+@@ -114,7 +150,7 @@
+             if (ack && s->count_cur && !s->txlen)
+                 s->stat |= 1 << 10;             /* XUDF */
+             if (!s->count_cur) {
+-                s->stat |= 1 << 2;              /* ARDY */
++                omap_i2c_done(s);
+                 s->control &= ~(1 << 10);       /* MST */
+             }
+         } else {
+@@ -134,7 +170,7 @@
+                 s->count_cur = s->count;
+                 s->txlen = 0;
+             } else {
+-                s->stat |= 1 << 2;              /* ARDY */
++                omap_i2c_done(s);
+                 s->control &= ~(1 << 10);       /* MST */
+             }
+         }
+@@ -149,6 +185,9 @@
+ {
+     OMAPI2CState *s = OMAP_I2C(dev);
+ 
++    if (s->ardy) {
++        timer_del(s->ardy);
++    }
+     s->mask = 0;
+     s->stat = 0;
+     s->dma = 0;
+@@ -182,7 +221,7 @@
+     case 0x08:  /* I2C_STAT */
+         {
+             static uint16_t last = 0xffff;      /* qembian: log changes, for bring-up */
+-            uint16_t v = s->stat | (i2c_bus_busy(s->bus) << 12);
++            uint16_t v = s->stat | ((i2c_bus_busy(s->bus) || (s->ardy && timer_pending(s->ardy))) << 12);
+ 
+             if (v != last) {
+                 last = v;
+@@ -248,7 +287,7 @@
+             s->stat &= ~(1 << 3);                           /* RRDY */
+             if (((s->control >> 10) & 1) &&                 /* MST */
+                             ((~s->control >> 9) & 1)) {     /* TRX */
+-                s->stat |= 1 << 2;                          /* ARDY */
++                omap_i2c_done(s);
+                 s->control &= ~(1 << 10);                   /* MST */
+             }
+         }
+@@ -581,6 +620,22 @@
+     type_register_static(&omap_i2c_info);
+ }
+ 
++void omap_i2c_set_timed(DeviceState *omap_i2c, uint32_t clock_hz)
++{
++    OMAPI2CState *s = OMAP_I2C(omap_i2c);
++
++    s->clock_hz = clock_hz;
++    s->ardy = timer_new_ns(QEMU_CLOCK_VIRTUAL, omap_i2c_ardy, s);
++}
++
++void omap_i2c_hold(DeviceState *omap_i2c, uint8_t addr, int64_t until_ns)
++{
++    OMAPI2CState *s = OMAP_I2C(omap_i2c);
++
++    s->hold_addr = addr;
++    s->hold_until = until_ns;
++}
++
+ I2CBus *omap_i2c_bus(DeviceState *omap_i2c)
+ {
+     OMAPI2CState *s = OMAP_I2C(omap_i2c);
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -344,6 +344,10 @@
+ 
+ /* omap_i2c.c */
+ I2CBus *omap_i2c_bus(DeviceState *omap_i2c);
++/* qembian: transfers take their time on the wire; clock_hz: the functional clock (patch 0060) */
++void omap_i2c_set_timed(DeviceState *omap_i2c, uint32_t clock_hz);
++/* qembian: with omap_i2c_set_timed, transfers to addr end after until_ns (virtual time) at the earliest */
++void omap_i2c_hold(DeviceState *omap_i2c, uint8_t addr, int64_t until_ns);
+ 
+ struct omap_mpu_state_s {
+     ARMCPU *cpu;

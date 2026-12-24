@@ -1,5 +1,5 @@
 /*
- * Nokia 9500 (RA-2) camera: the frame logic of the OMAP1510 camera interface as CamPdd.pdd uses it, QEMU-free
+ * Nokia 9500 (RA-2) and 7710 (RM-12) cameras: the frame logic of the OMAP1510 camera interface as CamPdd.pdd uses it, QEMU-free
  * (nokia9500_cam.c has the registers; host test tests/nokia9500_cam_test.c).
  *
  * The sensor's frames never stop: it sends one after the other as long as the interface runs, whether or not a DMA
@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include "ngage_cam.h"
 
 #define RA2_CAMIF_V_UP     0x01         /* IT_STATUS: a frame begins */
 #define RA2_CAMIF_V_DOWN   0x02         /* a frame ends */
@@ -26,6 +27,8 @@ typedef struct Ra2CamFrame {
     uint32_t seen;                      /* pos at the last tick */
     uint32_t frames;                    /* frames ended */
     uint32_t events;                    /* IT_STATUS */
+    uint32_t tail;                      /* the frame's last bytes, left in the FIFO for the ISR (RM12_CAM_TAIL; 9500: 0) */
+    bool timed;                         /* 7710: a frame ends at a tick, not when it has been read */
     bool in_frame;
 } Ra2CamFrame;
 
@@ -59,6 +62,90 @@ static inline void ra2_cam_sensor_reset(uint8_t regs[256])
     regs[1] = 0x02;                 /* the self-test (CamPdd 0x5010eb34) wants bit 1 of register 1 [V code; meaning I] */
 }
 
+/*
+ * The 7710 (campdd.pdd 0x502DBC80) has another sensor on the same bus and interface, the 7610's kind (ngage_cam.h):
+ * the size is in register 4, every frame starts with 44 header bytes, stills are JPEGs in the sensor's transport.
+ * - The DMA is armed in the ISR of a frame's begin, always for 0xC8020 bytes in 16-byte frames; the ISR of its end
+ *   (0x502DC0E4) counts what the DMA wrote and reads the last 3 words from the FIFO itself. All lengths of the format
+ *   table are 16 n + 12 (0x502E1184, 44-byte entries: +36 the length wanted, 0 = any, +40 the most) [V code].
+ * - A frame must last: after its begin the driver masks the events for a moment and unmasks them by reading IT_STATUS
+ *   away (0x502DF664, 0x502DF640). QEMU's DMA had the picture at once, the end fell into that window and was lost, the
+ *   DMA was not stopped and arming it at the next begin was a kernel fault (PLAT 107) [V run]. Hence Ra2CamFrame.timed.
+ * - Register 4, from that table [V]: bits 0-2 the size (0 = a still), bit 3 set in the RGB format, bit 6 JPEG,
+ *   bits 4-5 the still's size: 0 = format 0x52300000, 1280x960 [V CamServerCore 0x502C9D46], High quality in Camera; 2 =
+ *   format 0x4F300000, 1152x864 [I], not used by CamServerCore.
+ * - A still: every word byte-reversed (0x502DC920), 0xA5 escapes (0x502DC9B0), its length in registers 0xF6-0xF8, 0xFA
+ *   bits 6-7 = good (0x502DC6B8) [V code].
+ */
+#define RM12_CAM_REG_SIZE  4
+#define RM12_CAM_JPEG      0x40
+#define RM12_CAM_TAIL      12
+#define RM12_CAM_MAX       0xc802c      /* the table's longest: a still */
+
+static inline bool rm12_cam_size(uint8_t reg4, unsigned *w, unsigned *h)
+{
+    static const uint16_t SIZE[8][2] = {
+        [0] = { CAM_RM1_W, CAM_RM1_H }, [1] = { 640, 480 }, [2] = { 320, 240 }, [3] = { 160, 120 },
+        [4] = { 128, 96 }, [5] = { 352, 288 }, [6] = { 176, 144 },
+    };
+
+    *w = SIZE[reg4 & 7][0];
+    *h = SIZE[reg4 & 7][1];
+    if (!(reg4 & 7) && (reg4 >> 4 & 3) == 2) {
+        *w = CAM_CAMX_W;
+        *h = CAM_CAMX_H;
+    }
+    return *w && (reg4 & 7 || reg4 & RM12_CAM_JPEG);    /* the full size comes as a JPEG only */
+}
+
+/*
+ * A frame of the test pattern as the 7710's sensor sends it (buf: RM12_CAM_MAX bytes); its length, 0 = unknown size.
+ * *jpeg = a still's JPEG length, else 0: for rm12_cam_frame_done.
+ */
+static inline uint32_t rm12_cam_frame(const uint8_t regs[256], uint8_t *buf, uint32_t frame, uint32_t *jpeg)
+{
+    uint8_t reg4 = regs[RM12_CAM_REG_SIZE];
+    unsigned w, h;
+    uint32_t n;
+
+    *jpeg = 0;
+    if (!rm12_cam_size(reg4, &w, &h)) {
+        return 0;
+    }
+    ngage_cam_rm1_header(buf);
+    ngage_cam_rm1_counter(buf, frame, true);
+    if (!(reg4 & RM12_CAM_JPEG)) {
+        ngage_cam_pattern_wh(buf + CAM_HDR_CAMX, w, h, frame, reg4 & 8 ? CAM_FMT_RGB565 : CAM_FMT_YUV);
+        return CAM_HDR_CAMX + w * h * 2;
+    }
+    n = ngage_cam_camx_jpeg_wh(buf + CAM_HDR_CAMX, RM12_CAM_MAX - CAM_HDR_CAMX - 16, w, h, frame, true, jpeg);
+    if (!n) {
+        *jpeg = 0;
+        return 0;
+    }
+    n += CAM_HDR_CAMX;
+    while (n % 16 != RM12_CAM_TAIL) {   /* else the DMA stops short of the ISR's 3 words and the count is wrong */
+        buf[n++] = 0xa5;
+    }
+    return n;
+}
+
+/*
+ * After the end of a frame: a still that was read gives its JPEG length. The driver reads the registers some time after
+ * the end, so later frames, which nobody reads, must not change them: with the length set at a frame's begin the driver
+ * compared a still with the next one's length and Camera said "Unable to save image" [V run].
+ */
+static inline void rm12_cam_frame_done(uint8_t regs[256], const Ra2CamFrame *f, uint32_t jpeg)
+{
+    if (!jpeg || f->pos + f->tail < f->len) {
+        return;
+    }
+    regs[CAM_REG_CAMX_LEN] = jpeg >> 16;
+    regs[CAM_REG_CAMX_LEN + 1] = jpeg >> 8;
+    regs[CAM_REG_CAMX_LEN + 2] = jpeg;
+    regs[CAM_REG_CAMX_LEN + 4] = 0xc0;
+}
+
 static inline void ra2_cam_frame_end(Ra2CamFrame *f)
 {
     f->in_frame = false;
@@ -74,7 +161,7 @@ static inline void ra2_cam_frame_end(Ra2CamFrame *f)
 static inline bool ra2_cam_frame_tick(Ra2CamFrame *f, uint32_t len)
 {
     if (f->in_frame) {
-        if (f->pos != f->seen) {
+        if (f->pos != f->seen && f->pos + f->tail < f->len) {
             f->seen = f->pos;
         } else {
             ra2_cam_frame_end(f);
@@ -88,16 +175,23 @@ static inline bool ra2_cam_frame_tick(Ra2CamFrame *f, uint32_t len)
     return true;
 }
 
-/* one 32-bit read of the FIFO: the word's offset in the frame, -1 = no data; the last word ends the frame */
+/* the FIFO is reset: the frame being sent is dropped */
+static inline void ra2_cam_frame_drop(Ra2CamFrame *f)
+{
+    f->in_frame = false;
+    f->pos = f->len;
+}
+
+/* one 32-bit read of the FIFO: the word's offset in the frame, -1 = no data; the last word before the tail ends it */
 static inline int32_t ra2_cam_frame_read(Ra2CamFrame *f)
 {
     int32_t at = f->pos;
 
-    if (!f->in_frame || f->pos >= f->len) {
+    if (f->pos >= f->len || (!f->in_frame && f->len - f->pos > f->tail)) {
         return -1;
     }
     f->pos += 4;
-    if (f->pos >= f->len) {
+    if (f->in_frame && !f->timed && f->pos + f->tail >= f->len) {
         ra2_cam_frame_end(f);
     }
     return at;
@@ -106,7 +200,7 @@ static inline int32_t ra2_cam_frame_read(Ra2CamFrame *f)
 /* the DMA request */
 static inline bool ra2_cam_frame_drq(const Ra2CamFrame *f)
 {
-    return f->in_frame && f->pos < f->len;
+    return f->in_frame && f->pos + f->tail < f->len;
 }
 
 #endif

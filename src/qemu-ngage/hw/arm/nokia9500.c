@@ -1278,13 +1278,14 @@ static void ra2_devices_9500(MachineState *machine, struct omap_mpu_state_s *mpu
     ra2_cover_init(mpu);                /* the cover panel on Microwire CS0: graphic console 1 */
     ra2_kbd_init(OBJECT(machine), mpu); /* keyboard controller and lid on I2C 0x56, MPUIO 2 */
     ra2_codec_init(mpu);                /* TLV320AIC23 on I2C 0x1A */
-    ra2_cam_init(mpu);                  /* the camera sensor on I2C 0x3C */
+    ra2_cam_init(mpu, false);           /* the camera sensor on I2C 0x3C */
 }
 
 static void ra2_devices_7710(MachineState *machine, struct omap_mpu_state_s *mpu)
 {
     ra2_codec_init(mpu);                /* Aic23.ldd is in the ROM too [V module] */
     rm12_input_init(OBJECT(machine), mpu);  /* touch on Microwire CS 0 + MPUIO 4, keys on the MPUIO matrix */
+    ra2_cam_init(mpu, true);            /* the camera: another sensor on the 9500's bus and interface */
 }
 
 static const Ra2Phone ra2_phone_9300 = {
