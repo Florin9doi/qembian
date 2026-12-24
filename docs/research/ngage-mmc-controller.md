@@ -48,7 +48,8 @@ Correction to Q29: event bit 1 is a kernel timer (timeout), the IRQs are events 
 **Correction (2026-11-12, from the run logs):** +0x314 is the **source** and +0x320 the **destination** (the LCD
 channel moves RAM -> 0x10121208 and the MMC read channel 0x10120624 -> RAM with these), not the other way round
 as written below. Data phases are 0 = single/first block (go 0x21), 1 = middle (0x25), 2 = last with CMD12 (0x29),
-not 1/2/3 as in the command sequence above. `src/qemu-ngage/hw/arm/ngage_mmc.c` follows the corrected reading.
+not 1/2/3 as in the command sequence above. That holds for reads; **writes are one step higher: 0x15, 0x19,
+0x1D** [V: EPBUSM.DLL of the 7610, and its log] (0x11 is CMD7's busy response, not a data phase). `src/qemu-ngage/hw/arm/ngage_mmc.c` follows the corrected reading.
 +0x304 enable (1/0); +0x308 control: 2 = start (device-paced), 1 = mem-to-mem start, 0 = stop;
 reads nonzero while busy; +0x30C/+0x310 read once by the stop path, +0x310 written 0 at start;
 +0x314 destination address, +0x318 dest code (4 = memory, 0 = device), +0x31C dest burst (32 or

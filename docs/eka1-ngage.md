@@ -67,7 +67,12 @@ Related documents:
   (`ngage_mmc.c`): a card image (`eka1/tools/ngage_card.py OUT.img GAME_DIR`, MBR + FAT16) is
   identified, mounted and read (multi-block reads, the phone scans the game's files). Run:
   `python3 eka1/tools/ngage_phone.py --mmc build/ngage/games/snakes-card.img` (or
-  `ngage_sess.py start --mmc IMG`). Writes are modelled but untested.
+  `ngage_sess.py start --mmc IMG`).
+  **All nine DCT4 phones with a slot (2026-12-24):** 3650, 3660, N-Gage, QD, 6600, 3230, 6260, 6670, 7610 show the
+  card in their Memory card application and write "Backup phone memory" to it (`E:\Backup\Backup.arc`; `fsck.fat`
+  passes afterwards); the QD and 7610 also restored from it. Until then no write reached the card (the write go
+  words are one phase step above the read ones, `ngage_mmc_go.h`), which the 6670 and 7610 showed as "memory card
+  corrupted". The drivers write single blocks (CMD24) only in these runs, so CMD25 is still untried.
   The Nokia 6630, 6680, N70, N72 and N90 take the same images and option (another controller, read and written:
   docs/devices/nokia-6630-rm1/bring-up.md "Memory card").
 
@@ -313,7 +318,7 @@ $OD -D -b binary -m arm [-M force-thumb] --adjust-vma=0x50000000 \
 1. **Games.** Snakes runs (2026-11-12). Its abort at 0xFFE503E4 was the game's BTGetName error
    path (null object) after GetHostName returned -44: fixed by the Bluetooth module. Next: more
    games and their own needs. Do not answer SIM `09 23 {25}`: "not available" stopped start-up.
-2. **Game cards (MMC).** Done for plain FAT cards (above). A dump of a real game card next. Some N-Gage cards are
+2. **Game cards (MMC).** Done for plain FAT cards, read and written (above). A dump of a real game card next. Some N-Gage cards are
    copy-protected.
 3. **Time at boot.** The RTC hand-over passes the RTC's own unset time, so every boot asks
    for the time. Pass the host time in request 1 (Q49).

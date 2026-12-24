@@ -5,8 +5,8 @@
  *
  * MMC registers (offsets from 0x0C120600) [V unless marked]:
  *   +04 control/go: bit0 start (reads back 0: done at once), 2 = abort, 0x40 = init. Command: mode|1. Data phase:
- *       dir|phase<<2|1 [V log]: phase 0 = single or first block (the command in +1C goes with it: go 0x21),
- *       1 = middle, 2 = last (CMD12 in +1C goes with it, R1 after the data: go 0x29)
+ *       ngage_mmc_go.h (reads 0x21/0x25/0x29, writes 0x15/0x19/0x1D: single or first block, middle, last; the
+ *       command in +1C goes with the first, CMD12 in +1C with the last, its R1 after the data)
  *   +08 block length   +0C/+10/+14 timeouts and clock: stored
  *   +18 status: bit8 a response word waits, bit6 response timeout (no card / no answer); busy bits never set
  *   +1C command index  +20 W argument / R response words (MSB first; R2 = 4 words of bits 127:0)
@@ -36,6 +36,7 @@
 #include "migration/blocker.h"
 #include "system/reset.h"
 #include "ngage_mmc.h"
+#include "ngage_mmc_go.h"
 
 #define MMC_BLK 512
 
@@ -263,8 +264,8 @@ static void mmc_command(NgageMmc *s)
 
 static void mmc_go(NgageMmc *s, uint32_t v)
 {
-    int phase = (v >> 2) & 3;
-    bool data = (v & 0x30) != 0;    /* dir 0x10/0x20; phase 0 = a single block (CMD17/24: go 0x21) [V log] */
+    NgageMmcPhase phase = NGAGE_MMC_FIRST;
+    bool data = ngage_mmc_data_phase(v, &phase);
 
     if (s->ngo++ < 2000) {
         qemu_log_mask(LOG_UNIMP, "ngage-mmc: go %02x cmd %u arg %08x blk %u\n", v, s->cmd, s->arg, s->blklen);
@@ -273,11 +274,11 @@ static void mmc_go(NgageMmc *s, uint32_t v)
         mmc_command(s);
         return;
     }
-    if (phase == 0) {               /* single or first block: the command goes with it (go 0x21) */
+    if (phase == NGAGE_MMC_FIRST) { /* single or first block: the command goes with it */
         mmc_command(s);
-    } else if (phase == 1) {        /* middle block: no response word */
+    } else if (phase == NGAGE_MMC_MIDDLE) {             /* no response word */
         s->rp = s->nresp = 0;
-    } else {                        /* last block (go 0x29): CMD12 in +1C goes with it, its R1 after the data;
+    } else {                        /* last block: CMD12 in +1C goes with it, its R1 after the data;
                                        the transfer stops once this block has moved */
         s->rp = s->nresp = 0;
         if (s->cmd == 12) {
