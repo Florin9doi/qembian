@@ -115,6 +115,9 @@ models/**/*.exe
 # Nokia E61i (eka1/tools/rm227_nand.py)
 /eka1/rm227_rom/
 /eka1/rm227/
+# Nokia E50 (eka1/tools/rm170_flash.py)
+/eka1/rm170_rom/
+/eka1/rm170/
 # Nokia E60, the same tool
 /eka1/rm49_rom/
 /eka1/rm49/

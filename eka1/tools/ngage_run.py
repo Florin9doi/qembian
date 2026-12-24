@@ -356,6 +356,13 @@ MODELS = {
         rom=ROOT / 'eka1/rm86/core/ROM.bin', ppm=None, isi=None,
         arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
         sdram=(0x10000000, 0x04000000)),    # 64 MB
+    'nokiae50': dict(
+        # Nokia E50 (RM-170, S60 3rd Edition, Symbian 9.1): the 5500's board with a OneNAND and a 240x320 panel:
+        # docs/devices/nokia-e50-rm170/bring-up.md. flash.img is made by eka1/tools/rm170_flash.py.
+        machine='nokiae50', opts='nor=%s' % (ROOT / 'eka1/rm170/core/flash.img'), root=ROOT / 'eka1/rm170/core',
+        rom=ROOT / 'eka1/rm170/core/ROM.bin', ppm=None, isi=None,
+        arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        sdram=(0x10000000, 0x04000000)),    # 64 MB
     'nokiae61i': dict(
         # Nokia E61i (RM-227, S60 3rd Edition, Symbian 9.1 on an OMAP1710, the N70's board): docs/devices/nokia-e61i-rm227/
         # bring-up.md. nand.img is made by eka1/tools/rm227_nand.py. arch: Nokia's own EKA2 kernel, as the 5500.

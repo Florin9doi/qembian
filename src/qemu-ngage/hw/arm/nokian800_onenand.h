@@ -19,6 +19,8 @@
 #define N800_ONENAND_PAGES  (N800_ONENAND_BLOCKS * N800_ONENAND_PPB)
 #define N800_ONENAND_SIZE   ((size_t)N800_ONENAND_PAGES * N800_ONENAND_RAW)
 
+/* Before init, for another chip than the N800's: blocks, device ID, and where the array starts in the image files */
+void n800_onenand_chip(uint32_t blocks, uint16_t id, off_t at);
 /* The chip as a region for the GPMC; irq is its INT pin. image is the pristine array, own the device's (may be NULL) */
 MemoryRegion *n800_onenand_init(const char *image, const char *own, qemu_irq irq);
 void n800_onenand_reset(void);

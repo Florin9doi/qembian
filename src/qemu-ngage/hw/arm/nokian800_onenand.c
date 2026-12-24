@@ -9,7 +9,9 @@
 #include "hw/core/irq.h"
 #include "qemu/timer.h"
 #include "nokian800_onenand.h"
+#include "nokian800_onenand_ecc.h"
 
+#define CONFIG_NO_ECC (1 << 8)          /* system configuration 1: the chip leaves the ECC to the host */
 #define SECTORS 4                       /* 512 + 16 byte sectors a page */
 
 enum {                                  /* controller status */
@@ -25,6 +27,9 @@ typedef struct {
     qemu_irq irq;
     uint8_t *store, *otp;
     int fd;
+    uint32_t blocks;
+    uint16_t id;
+    off_t at;                           /* the array's place in the file */
     uint8_t *mem;                       /* buffer RAM: main at 0, spare at 0x10000 (word address 0x8000) */
     uint16_t addr[8], unlock[2], config[2], command, status, intstatus, wpstatus, start_buffer;
     uint8_t wp[N800_ONENAND_BLOCKS];
@@ -43,7 +48,19 @@ typedef struct {
 #define BUSY_PROG_NS    220000
 #define BUSY_ERASE_NS   500000
 
-static N800OneNand onenand;
+static N800OneNand onenand = { .blocks = N800_ONENAND_BLOCKS, .id = 0x0040 };   /* 2 Gbit, one die, muxed, 1.8 V */
+
+void n800_onenand_chip(uint32_t blocks, uint16_t id, off_t at)
+{
+    onenand.blocks = blocks;
+    onenand.id = id;
+    onenand.at = at;
+}
+
+static size_t array_size(N800OneNand *s)
+{
+    return (size_t)s->blocks * N800_ONENAND_PPB * N800_ONENAND_RAW;
+}
 
 uint8_t *n800_onenand_page(uint32_t page)
 {
@@ -80,7 +97,7 @@ static void flush(N800OneNand *s, uint32_t page, uint32_t pages)
     size_t len = (size_t)pages * N800_ONENAND_RAW;
 
     if (s->fd >= 0 && !s->otp_mode &&
-        pwrite(s->fd, n800_onenand_page(page), len, (off_t)page * N800_ONENAND_RAW) != (ssize_t)len) {
+        pwrite(s->fd, n800_onenand_page(page), len, s->at + (off_t)page * N800_ONENAND_RAW) != (ssize_t)len) {
         error_report("nokian800: flash write-through failed: %s", strerror(errno));
     }
 }
@@ -90,7 +107,7 @@ static uint8_t *array_page(N800OneNand *s, uint32_t block, uint32_t page)
     if (s->otp_mode) {
         return n800_onenand_otp(page);
     }
-    return block < N800_ONENAND_BLOCKS ? n800_onenand_page(block * N800_ONENAND_PPB + page) : NULL;
+    return block < s->blocks ? n800_onenand_page(block * N800_ONENAND_PPB + page) : NULL;
 }
 
 /* move sectors between a page and the buffer RAM; program = towards the array, where bits only go from 1 to 0 */
@@ -124,6 +141,14 @@ static bool transfer(N800OneNand *s, int block_reg, int page_reg, bool program, 
         for (int j = 0; j < 16; j++) {
             as[j] &= bs[j];
         }
+        if (main_area && !(s->config[0] & CONFIG_NO_ECC)) {
+            uint8_t ecc[3];
+
+            onenand_ecc(bm, ecc);
+            for (int j = 0; j < 3; j++) {
+                as[ONENAND_ECC_AT + j] &= ecc[j];
+            }
+        }
     }
     if (program) {
         flush(s, block * N800_ONENAND_PPB + page, 1);
@@ -153,7 +178,7 @@ static void soft_reset(N800OneNand *s, bool cold)
 static void lock_range(N800OneNand *s, uint8_t to)
 {
     for (uint32_t b = s->unlock[0]; b <= s->unlock[1]; b++) {
-        if (b >= N800_ONENAND_BLOCKS) {
+        if (b >= s->blocks) {
             s->status |= ERR_CMD;
             return;
         }
@@ -197,7 +222,7 @@ static void command(N800OneNand *s)
         lock_range(s, LOCK_TIGHT);
         break;
     case 0x27:
-        for (uint32_t b = 0; b < N800_ONENAND_BLOCKS; b++) {
+        for (uint32_t b = 0; b < s->blocks; b++) {
             if (s->wp[b] != LOCK_TIGHT) {
                 s->wp[b] = LOCK_UNLOCKED;
             }
@@ -209,7 +234,7 @@ static void command(N800OneNand *s)
     case 0x94: case 0x95: {             /* erase a block; one of several */
         uint32_t block = s->addr[0] & 0xfff;
 
-        if (s->otp_mode || block >= N800_ONENAND_BLOCKS || s->wp[block] != LOCK_UNLOCKED) {
+        if (s->otp_mode || block >= s->blocks || s->wp[block] != LOCK_UNLOCKED) {
             s->status |= ERR_CMD | ERR_ERASE;
         } else {
             memset(n800_onenand_page(block * N800_ONENAND_PPB), 0xff, N800_ONENAND_PPB * N800_ONENAND_RAW);
@@ -252,7 +277,7 @@ static uint64_t onenand_read(void *opaque, hwaddr addr, unsigned size)
     switch (r) {
     case 0x0000 ... 0xbffe: return lduw_le_p(s->mem + (addr & ~1));
     case 0xf000: return 0x00ec;         /* Samsung */
-    case 0xf001: return 0x0040;         /* 2 Gbit, one die, muxed, 1.8 V */
+    case 0xf001: return s->id;
     case 0xf002: return 0x0000;         /* version: the slowest speed grade (40 MHz) */
     case 0xf003: return N800_ONENAND_PAGE;
     case 0xf004: return 0x200;
@@ -270,7 +295,7 @@ static uint64_t onenand_read(void *opaque, hwaddr addr, unsigned size)
     case 0xf24d: return s->unlock[1];
     case 0xf24e:
         /* the state of the block in start address 1 [V Linux onenand_check_lock_status, NoLo "WP status"] */
-        return s->wp[s->addr[0] & (N800_ONENAND_BLOCKS - 1)];
+        return s->wp[s->addr[0] & (s->blocks - 1)];
     case 0xf006:                        /* technology: NAND SLC */
     case 0xff00 ... 0xff08: return 0;   /* no ECC errors */
     }
@@ -298,7 +323,7 @@ static void onenand_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
             s->boot_load = true;
         } else if (val == 0x90) {
             stw_le_p(s->mem, 0xec);
-            stw_le_p(s->mem + 2, 0x40);
+            stw_le_p(s->mem + 2, s->id);
             stw_le_p(s->mem + 4, s->wpstatus);
         }
         return;
@@ -321,9 +346,9 @@ static void onenand_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
         update_irq(s);
         return;
     case 0xf24c:
-        s->unlock[0] = s->unlock[1] = val & (N800_ONENAND_BLOCKS - 1);
+        s->unlock[0] = s->unlock[1] = val & (s->blocks - 1);
         return;
-    case 0xf24d: s->unlock[1] = val & (N800_ONENAND_BLOCKS - 1); return;
+    case 0xf24d: s->unlock[1] = val & (s->blocks - 1); return;
     }
     qemu_log_mask(LOG_GUEST_ERROR, "n800-onenand: write to unknown register %x = %x\n", r, (unsigned)val);
 }
@@ -341,19 +366,19 @@ void n800_onenand_reset(void)
     soft_reset(&onenand, true);
 }
 
-static bool read_file(const char *path, uint8_t *to)
+static bool read_file(N800OneNand *s, const char *path, uint8_t *to)
 {
     int fd = open(path, O_RDONLY);
-    size_t at = 0;
+    size_t at = 0, len = array_size(s);
     ssize_t n;
 
-    while (fd >= 0 && at < N800_ONENAND_SIZE && (n = read(fd, to + at, N800_ONENAND_SIZE - at)) > 0) {
+    while (fd >= 0 && at < len && (n = pread(fd, to + at, len - at, s->at + at)) > 0) {
         at += n;
     }
     if (fd >= 0) {
         close(fd);
     }
-    return at == N800_ONENAND_SIZE;
+    return at == len;
 }
 
 MemoryRegion *n800_onenand_init(const char *image, const char *own, qemu_irq irq)
@@ -364,7 +389,7 @@ MemoryRegion *n800_onenand_init(const char *image, const char *own, qemu_irq irq
     s->irq = irq;
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, command_timer, s);
     s->fd = -1;
-    s->store = g_malloc(N800_ONENAND_SIZE);
+    s->store = g_malloc(array_size(s));
     s->otp = g_malloc(N800_ONENAND_PPB * N800_ONENAND_RAW);
     memset(s->otp, 0xff, N800_ONENAND_PPB * N800_ONENAND_RAW);
     if (own) {
@@ -372,19 +397,19 @@ MemoryRegion *n800_onenand_init(const char *image, const char *own, qemu_irq irq
 
         s->fd = open(own, O_RDWR | O_CREAT, 0644);
         len = s->fd < 0 ? -1 : lseek(s->fd, 0, SEEK_END);
-        if (len != 0 && (len != (off_t)N800_ONENAND_SIZE || !read_file(own, s->store))) {
-            error_report("nokian800: %s is not a flash image of this board (%zu bytes)", own, N800_ONENAND_SIZE);
+        if (len != 0 && (len != s->at + (off_t)array_size(s) || !read_file(s, own, s->store))) {
+            error_report("nokian800: %s is not a flash image of this board (%zu bytes)", own, (size_t)s->at + array_size(s));
             exit(1);
         }
         fresh = len == 0;
     }
     if (fresh) {
-        if (!image || !read_file(image, s->store)) {
+        if (!image || !read_file(s, image, s->store)) {
             error_report("nokian800: give the flash image with -M nokian800,nand=eka1/n800_2008/nand.img[,flash=FILE] "
                          "(eka1/tools/n800_flash.py)");
             exit(1);
         }
-        for (uint32_t b = 0; b < N800_ONENAND_BLOCKS; b++) {
+        for (uint32_t b = 0; b < s->blocks; b++) {
             flush(s, b * N800_ONENAND_PPB, N800_ONENAND_PPB);
         }
     }

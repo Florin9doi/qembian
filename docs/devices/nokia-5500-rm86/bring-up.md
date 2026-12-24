@@ -55,6 +55,7 @@ ISASW code runs at flash offset + 0x63100000. It is a close relative of the N95'
 | MmfAudioServer dies, address 0x4000 into a buffer | the audio buffer (F3/31) must be a multiple of the stream's 5 ms unit (0x780): 0x3c00 |
 | `FAULT: ISIMultiplexer` | "played" (F3/35) answered at once: the audio server span. Half a ring (20 ms) is played first |
 | screen black for a moment every few seconds | the driver checks the panel's status (DCS 09) against its own settings and sets the panel up again when they differ; it read 0 [V code, V run: gone with the real status] |
+| keys dead and clock wrong after some idle time (seen on the E50, same `power.dll`) | the tick more than one tick overdue, and 0x20040100 at 32768 instead of 8192 Hz: [E50](../nokia-e50-rm170/bring-up.md) "Stalls"; not run on the 5500 since |
 | time and date asked at each boot | Retu registers 5 and 6 are kept by the backup battery; ISASW stores a fingerprint of them |
 
 ## Keys
@@ -68,5 +69,5 @@ F1/F2 softkeys, F5 Menu, F6 Edit, F3/F4 or Esc send/end, arrows, F7 `*`, F8 `#`)
 - [doubt] The clock runs on over a restart, but shows the chip's own time (host UTC) in the chosen city's zone, dated from
   2006-09-01, not the time typed at the first boot. The phone was always stopped by ending QEMU, never by its own power-off,
   which is probably when the offset is stored.
-- [doubt] The idle phone uses about half a host core; not looked into.
+- The idle phone uses about half a host core: the idle loop polls the interrupt controller ([E50](../nokia-e50-rm170/bring-up.md)) [V on the E50].
 - [I] Battery and temperature readings, Retu's type and status words: the N95's values.

@@ -16,6 +16,8 @@
  *
  * -M nokia5500,flash=FILE   FILE = the 96 MB NOR image (eka1/tools/rm86_nor.py), written back as the phone writes it
  *   [,nor=FACTORY]           FILE is made from this image when it does not exist
+ * -M nokiae50: the Nokia E50 (RM-170), the same chip with one NOR chip and a OneNAND at 0x04000000, a 240 x 320 panel and
+ * its own keypad (ThPhone below); docs/devices/nokia-e50-rm170/bring-up.md. FILE = eka1/tools/rm170_flash.py's.
  * Environment (debugging): RM86_XTI=FILE raw trace port writes; -d unimp logs unmodelled registers.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -40,13 +42,26 @@
 #include "ui/console.h"
 #include "ui/input.h"
 #include "standard-headers/linux/input.h"
+#include "nokian800_onenand.h"
 
-#define TH_FLASH_SIZE   (96 * MiB)      /* the file: physical 0..0x06000000, 0x02000000..0x04000000 unused */
 #define TH_CHIP_SIZE    (32 * MiB)
 #define TH_BANK         (256 * KiB)     /* unit of the read-while-write model, see TH_FLASH below */
 #define TH_SRAM_BASE    0x08000000u
 #define TH_SDRAM_BASE   0x10000000u
 #define TH_NOLO_ENTRY   0x00000a90u     /* image header 0x6c0 + its entry word (+0x148) 0x3d0 [V] */
+
+/* what differs between the phones */
+typedef struct {
+    const char *name, *tool;
+    off_t file_size;                    /* 5500: physical 0..0x06000000, 0x02000000..0x04000000 unused */
+    unsigned nor_chips;                 /* one: a OneNAND is on the second chip select, after the NOR in the file */
+    unsigned lcd_w, lcd_h;
+    uint8_t rows, cols, row[7], col[7]; /* keypad lines; key = its row * cols + its column */
+    uint32_t inputs;                    /* other input lines that read high */
+    const struct ThKey { int qcode; uint8_t key; } *keys;
+    unsigned nkeys;
+} ThPhone;
+static const ThPhone *th;
 
 static char *th_flash_file, *th_nor_file;
 static ARMCPU *th_cpu;
@@ -169,12 +184,21 @@ static const MemoryRegionOps intc_ops = {
 
 /* ---- timers ---------------------------------------------------------------------------------------- */
 /*
- * Two blocks of five down-counters: 0x20040100 (32768 Hz, lines 0x2a..0x2e: the modem's OS timer is counter 2) and
+ * Two blocks of five down-counters: 0x20040100 (8192 Hz, lines 0x2a..0x2e: the modem's OS timer is counter 2, the
+ * kernel's long sleep counter 3) and
  * 0x20040180 (9.6 MHz, lines 0x22..0x26: the kernel's 1 ms tick is counter 1, reload 9600; the modem's hal_timer
  * counter 2) [V: tick; I: the other lines, from the spacing]. +0x20+4n count (write = load), +0x40+4n add to the
  * running count (reads 0 once taken), +0x60+4n write pending (0). At 0 the line rises and the count goes on below
  * zero; a load or an add takes the line down, and up again when the result is already due.
+ * 8192 Hz: power.dll turns counter 3 into ticks with 8192 / 9600000 (0xf8086780 on the E50) [V]; the modem's counter 2 is on
+ * the same clock [I: its 245-tick sleep limit is then 30 ms]. At 32768 Hz the phone's clock ran up to four times too fast.
  */
+/*
+ * The kernel's tick as the CPU sees it is never more than TH_TICK_LATE overdue. Before a long sleep power.dll adds count - 211 +
+ * 9600 to the sleep as an unsigned number (0xf808673c..0xf8086764 [V]); a tick later than that makes the sum wrap, and the
+ * next tick came minutes later: no key, no timer until then [V run]. The chip is never that late, the emulated CPU is.
+ */
+#define TH_TICK_LATE    (9600 - 211)
 typedef struct {
     uint32_t hz, irq;
     bool running;
@@ -225,7 +249,9 @@ static uint64_t timer_read(void *opaque, hwaddr a, unsigned size)
     ThTimer *t = opaque;
 
     if (a >= 0x20 && a < 0x34) {
-        return (uint32_t)counter_left(&t->c[(a - 0x20) / 4]);
+        int32_t left = counter_left(&t->c[(a - 0x20) / 4]);
+
+        return (uint32_t)(t == &th_timer[1] && a == 0x24 ? MAX(left, -TH_TICK_LATE) : left);
     }
     if (a >= 0x40 && a < 0x74) {
         return 0;
@@ -766,19 +792,19 @@ static void th_i2c_init(ThI2c *b, MemoryRegion *sys, hwaddr base, uint32_t irq)
 /*
  * +0x04 control: 0x89940000 | bytes - 1 sends, 0x29f40000 receives; +0x08 configuration and status (4 = room, 8 = idle);
  * +0x10 pixels (DMA request 9) and bytes read; +0x1c bit 18 = parameter, clear = command, low bits = bytes - 1; +0x20 the
- * command or parameter [V]. The panel takes MIPI DCS commands, 208 x 208; pixel format 5 = 16 bits, 6 = 18 bits.
+ * command or parameter [V]. The panel takes MIPI DCS commands, 208 x 208 (E50: 240 x 320); pixel format 5 = 16 bits, 6 = 18 bits.
  */
-#define LCD_W   208
-#define LCD_H   208
+#define LCD_W   (th->lcd_w)
+#define LCD_H   (th->lcd_h)
 
 static struct {
     MemoryRegion mr;
-    uint32_t regs[0x10], fb[LCD_W * LCD_H], pack;
+    uint32_t regs[0x10], fb[240 * 320], pack;
     uint8_t cmd, par[4], fmt, npack, madctl;
     unsigned n, x, y, x0, x1, y0, y1, rd;
     bool on, awake, dirty, partial, idle, tear;
     QemuConsole *con;
-} lcd = { .fmt = 5, .x1 = LCD_W - 1, .y1 = LCD_H - 1 };
+} lcd = { .fmt = 5 };
 
 static void lcd_pixel(uint32_t rgb)
 {
@@ -1269,10 +1295,10 @@ static uint32_t pin_in(void)
  * 0xf8152d78 [V]: +0xcf4 / +0xcf8 release / drive low, +0xd88 the levels, +0xd90 / +0xd94 interrupt enable / disable,
  * +0xda0 the latched falling edges (write 1 clears). The scan reads it both ways round: while it finds the lines
  * 0..4 of a pressed row it drives that row instead. Key = (sense - 5) * 5 + line; the scan codes are the table at 0xf8153cd5 [V].
+ * E50: driven lines 4, 5, 7, 0, 12, sensed lines 1, 2, 3, 8, 9, 6, 11; key = driven * 7 + sensed, table 0xf805b7e1 [V].
  */
 #define TH_IRQ_KEYS     0xc8
-#define TH_KEYS_ALL     0x7ff
-static const struct { int qcode; uint8_t key; } th_keys[] = {
+static const struct ThKey rm86_keys[] = {
     { Q_KEY_CODE_5, 0 }, { Q_KEY_CODE_0, 1 }, { Q_KEY_CODE_BACKSPACE, 2 }, { Q_KEY_CODE_DOWN, 3 },
     { Q_KEY_CODE_F9, 4 },                       /* 0xa3 */
     { Q_KEY_CODE_6, 5 }, { Q_KEY_CODE_KP_DIVIDE, 6 }, { Q_KEY_CODE_F8, 6 }, { Q_KEY_CODE_F4, 7 }, { Q_KEY_CODE_ESC, 7 },
@@ -1284,20 +1310,56 @@ static const struct { int qcode; uint8_t key; } th_keys[] = {
     { Q_KEY_CODE_4, 25 }, { Q_KEY_CODE_KP_MULTIPLY, 26 }, { Q_KEY_CODE_F7, 26 }, { Q_KEY_CODE_F3, 27 }, { Q_KEY_CODE_UP, 28 },
     { Q_KEY_CODE_F12, 29 },                     /* 0xa2 */
 };
-static struct { uint32_t down, drive, level, enable, status; } kp = { .level = TH_KEYS_ALL };
+static const struct ThKey rm170_keys[] = {
+    { Q_KEY_CODE_F1, 0 }, { Q_KEY_CODE_F5, 1 }, { Q_KEY_CODE_3, 2 },
+    { Q_KEY_CODE_F9, 3 }, { Q_KEY_CODE_F12, 4 },    /* 0xa3, 0xa2 */
+    { Q_KEY_CODE_KP_DIVIDE, 5 }, { Q_KEY_CODE_F8, 5 }, { Q_KEY_CODE_KP_MULTIPLY, 6 }, { Q_KEY_CODE_F7, 6 },
+    { Q_KEY_CODE_F2, 7 }, { Q_KEY_CODE_F3, 8 }, { Q_KEY_CODE_F4, 9 }, { Q_KEY_CODE_ESC, 9 }, { Q_KEY_CODE_1, 10 },
+    { Q_KEY_CODE_0, 12 }, { Q_KEY_CODE_BACKSPACE, 13 },
+    { Q_KEY_CODE_F10, 16 },                         /* 0xaa */
+    { Q_KEY_CODE_4, 17 }, { Q_KEY_CODE_2, 18 }, { Q_KEY_CODE_9, 19 }, { Q_KEY_CODE_F6, 20 },
+    { Q_KEY_CODE_6, 24 }, { Q_KEY_CODE_8, 25 }, { Q_KEY_CODE_7, 26 }, { Q_KEY_CODE_5, 27 },
+    { Q_KEY_CODE_RET, 28 }, { Q_KEY_CODE_KP_ENTER, 28 }, { Q_KEY_CODE_DOWN, 29 }, { Q_KEY_CODE_UP, 30 },
+    { Q_KEY_CODE_LEFT, 31 }, { Q_KEY_CODE_RIGHT, 32 },
+};
+static const ThPhone rm86 = {
+    .name = "nokia5500", .tool = "rm86_nor.py", .file_size = 96 * MiB, .nor_chips = 2, .lcd_w = 208, .lcd_h = 208,
+    .rows = 6, .cols = 5, .row = { 5, 6, 7, 8, 9, 10 }, .col = { 0, 1, 2, 3, 4 },
+    .keys = rm86_keys, .nkeys = ARRAY_SIZE(rm86_keys),
+};
+#define E50_NAND_BLOCKS 1024
+static const ThPhone rm170 = {
+    .name = "nokiae50", .tool = "rm170_flash.py", .nor_chips = 1, .lcd_w = 240, .lcd_h = 320,
+    .file_size = TH_CHIP_SIZE + (off_t)E50_NAND_BLOCKS * N800_ONENAND_PPB * N800_ONENAND_RAW,
+    .rows = 5, .cols = 7, .row = { 4, 5, 7, 0, 12 }, .col = { 1, 2, 3, 8, 9, 6, 11 },
+    .inputs = 1 << 10,                  /* the memory card switch: high = no card [V epbusmv.dll 0xf8094acc]; low, each
+                                         * look at drive E: waited 4.5 s for the card and the start took for ever */
+    .keys = rm170_keys, .nkeys = ARRAY_SIZE(rm170_keys),
+};
+static uint32_t th_keys_all(void)
+{
+    uint32_t m = th->inputs;
+
+    for (int i = 0; i < 7; i++) {
+        m |= (i < th->rows ? 1u << th->row[i] : 0) | (i < th->cols ? 1u << th->col[i] : 0);
+    }
+    return m;
+}
+
+static struct { uint64_t down; uint32_t drive, level, enable, status; } kp;
 
 static void kp_update(void)
 {
     uint32_t low = kp.drive;
 
-    for (int k = 0; k < 30; k++) {
-        uint32_t s = 1u << (5 + k / 5), l = 1u << k % 5;
+    for (int k = 0; k < th->rows * th->cols; k++) {
+        uint32_t s = 1u << th->row[k / th->cols], l = 1u << th->col[k % th->cols];
 
-        if (kp.down & (1u << k)) {
+        if (kp.down & (1ull << k)) {
             low |= (kp.drive & s ? l : 0) | (kp.drive & l ? s : 0);
         }
     }
-    low = ~low & TH_KEYS_ALL;
+    low = ~low & th_keys_all();
     kp.status |= kp.level & ~low;               /* falling edges */
     kp.level = low;
     th_irq(TH_IRQ_KEYS, kp.status & kp.enable);
@@ -1321,16 +1383,16 @@ static void th_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt
 {
     int q = qemu_input_linux_to_qcode(evt->key.key);
 
-    for (int i = 0; i < ARRAY_SIZE(th_keys); i++) {
-        if (th_keys[i].qcode == q) {
-            kp.down = evt->key.down ? kp.down | 1u << th_keys[i].key : kp.down & ~(1u << th_keys[i].key);
+    for (int i = 0; i < th->nkeys; i++) {
+        if (th->keys[i].qcode == q) {
+            kp.down = evt->key.down ? kp.down | 1ull << th->keys[i].key : kp.down & ~(1ull << th->keys[i].key);
         }
     }
     kp_update();
 }
 
 static const QemuInputHandler th_key_handler = {
-    .name = "Nokia 5500 keypad", .mask = INPUT_EVENT_MASK_KEY, .event = th_key_event,
+    .name = "Nokia 5500 / E50 keypad", .mask = INPUT_EVENT_MASK_KEY, .event = th_key_event,
 };
 
 static uint32_t reg_read(uint32_t w)
@@ -1496,7 +1558,7 @@ static void flash_save(ThBank *b, uint32_t off, uint32_t len)
 {
     memory_region_flush_rom_device(&b->mr, off, len);
     if (pwrite(th_flash_fd, b->mem + off, len, b->base + off) != (ssize_t)len) {
-        error_report("nokia5500: writing the flash file failed: %s", strerror(errno));
+        error_report("%s: writing the flash file failed: %s", th->name, strerror(errno));
     }
 }
 
@@ -1649,7 +1711,8 @@ static const MemoryRegionOps flash_ops = {
 static void flash_init(MemoryRegion *sys)
 {
     if (!th_flash_file) {
-        error_report("nokia5500: no flash image: -M nokia5500,flash=FILE[,nor=FACTORY] (eka1/tools/rm86_nor.py makes one)");
+        error_report("%s: no flash image: -M %s,flash=FILE[,nor=FACTORY] (eka1/tools/%s makes one)", th->name, th->name,
+                     th->tool);
         exit(1);
     }
     if (th_nor_file && access(th_flash_file, F_OK)) {   /* a new phone: the factory flash, a clock that lost its battery */
@@ -1657,17 +1720,17 @@ static void flash_init(MemoryRegion *sys)
         gsize n;
 
         if (!g_file_get_contents(th_nor_file, &d, &n, NULL) || !g_file_set_contents(th_flash_file, d, n, NULL)) {
-            error_report("nokia5500: cannot make %s from %s", th_flash_file, th_nor_file);
+            error_report("%s: cannot make %s from %s", th->name, th_flash_file, th_nor_file);
             exit(1);
         }
         unlink(retu);
     }
     th_flash_fd = open(th_flash_file, O_RDWR | O_CLOEXEC);
-    if (th_flash_fd < 0 || lseek(th_flash_fd, 0, SEEK_END) != TH_FLASH_SIZE) {
-        error_report("nokia5500: %s: %s", th_flash_file, th_flash_fd < 0 ? strerror(errno) : "not 96 MB long");
+    if (th_flash_fd < 0 || lseek(th_flash_fd, 0, SEEK_END) != th->file_size) {
+        error_report("%s: %s: %s", th->name, th_flash_file, th_flash_fd < 0 ? strerror(errno) : "wrong length");
         exit(1);
     }
-    for (int i = 0; i < 2 * ARRAY_SIZE(th_chip[0].bank); i++) {
+    for (int i = 0; i < th->nor_chips * ARRAY_SIZE(th_chip[0].bank); i++) {
         ThChip *c = &th_chip[i / ARRAY_SIZE(th_chip[0].bank)];
         ThBank *b = &c->bank[i % ARRAY_SIZE(th_chip[0].bank)];
         g_autofree char *name = g_strdup_printf("n5500.nor%03x", i);
@@ -1677,10 +1740,14 @@ static void flash_init(MemoryRegion *sys)
         memory_region_init_rom_device(&b->mr, NULL, &flash_ops, b, name, TH_BANK, &error_fatal);
         b->mem = memory_region_get_ram_ptr(&b->mr);
         if (pread(th_flash_fd, b->mem, TH_BANK, b->base) != TH_BANK) {
-            error_report("nokia5500: reading %s failed", th_flash_file);
+            error_report("%s: reading %s failed", th->name, th_flash_file);
             exit(1);
         }
         memory_region_add_subregion_overlap(sys, b->base, &b->mr, 1);
+    }
+    if (th->nor_chips == 1) {                   /* its interrupt pin: not connected, medusii.pdd polls [I] */
+        n800_onenand_chip(E50_NAND_BLOCKS, 0x0030, TH_CHIP_SIZE);
+        memory_region_add_subregion_overlap(sys, 0x04000000, n800_onenand_init(NULL, th_flash_file, NULL), 1);
     }
 }
 
@@ -1711,11 +1778,14 @@ static const uint16_t nokia5500_bootrom[] = {
 static void th_reset(void *opaque)
 {
     cpu_reset(CPU(th_cpu));
+    if (th->nor_chips == 1) {
+        n800_onenand_reset();
+    }
     th_cpu->env.regs[13] = TH_SRAM_BASE + 0x7ff0;
     cpu_set_pc(CPU(th_cpu), TH_NOLO_ENTRY);
 }
 
-static void nokia5500_init(MachineState *machine)
+static void th_init(MachineState *machine)
 {
     MemoryRegion *sys = get_system_memory();
     MemoryRegion *sram = g_new(MemoryRegion, 1), *rom = g_new(MemoryRegion, 1);
@@ -1746,7 +1816,7 @@ static void nokia5500_init(MachineState *machine)
     memory_region_add_subregion_overlap(sys, 0, &other.mr, -10);
     memory_region_init_io(&intc.mr, NULL, &intc_ops, NULL, "n5500.intc", 0x100);
     memory_region_add_subregion_overlap(sys, 0x40000000, &intc.mr, 2);
-    th_timer_init(&th_timer[0], sys, 0x20040100, 32768, 0x2a);
+    th_timer_init(&th_timer[0], sys, 0x20040100, 8192, 0x2a);
     th_timer_init(&th_timer[1], sys, 0x20040180, 9600000, 0x22);
     memory_region_init_io(&cbus.mr, NULL, &cbus_ops, NULL, "n5500.cbus", 0x80);
     memory_region_add_subregion_overlap(sys, 0x20030700, &cbus.mr, 2);
@@ -1760,9 +1830,12 @@ static void nokia5500_init(MachineState *machine)
     memory_region_init_io(&lcd.mr, NULL, &lcd_ops, NULL, "n5500.lcd", 0x40);
     memory_region_add_subregion_overlap(sys, 0x20022200, &lcd.mr, 2);
     lcd.con = qemu_graphic_console_create(NULL, 0, &lcd_gfx, NULL);
+    lcd.x1 = LCD_W - 1;
+    lcd.y1 = LCD_H - 1;
     qemu_console_resize(lcd.con, LCD_W, LCD_H);
     dsp.queue = g_array_new(false, false, 4);
     dsp.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, NULL);
+    kp.level = th_keys_all();
     qemu_input_handler_activate(qemu_input_handler_register(NULL, &th_key_handler));
     dsp.ready = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_ready, NULL);
     for (uintptr_t i = 0; i < ARRAY_SIZE(dsp.play); i++) {
@@ -1782,6 +1855,18 @@ static void nokia5500_init(MachineState *machine)
         xti_file = fopen(getenv("RM86_XTI"), "w");
     }
     qemu_register_reset(th_reset, NULL);
+}
+
+static void nokia5500_init(MachineState *machine)
+{
+    th = &rm86;
+    th_init(machine);
+}
+
+static void nokiae50_init(MachineState *machine)
+{
+    th = &rm170;
+    th_init(machine);
 }
 
 static char *nokia5500_get_flash(Object *obj, Error **errp)
@@ -1819,3 +1904,12 @@ static void nokia5500_machine_init(MachineClass *mc)
 }
 
 DEFINE_MACHINE_ARM("nokia5500", nokia5500_machine_init)
+
+static void nokiae50_machine_init(MachineClass *mc)
+{
+    nokia5500_machine_init(mc);
+    mc->desc = "Nokia E50 (RM-170, Symbian 9.1, RAPGSM)";
+    mc->init = nokiae50_init;
+}
+
+DEFINE_MACHINE_ARM("nokiae50", nokiae50_machine_init)

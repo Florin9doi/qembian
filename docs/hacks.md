@@ -553,9 +553,10 @@ ISI reply table are the 6630's (every H-rm1-* that is not a core patch applies u
 Not modelled / not working (6680): as the 6630 (sound, network and SIM, DRM and the secure environment, Bluetooth,
 the front camera, camera video, USB, the boot-loader chain); the files the variant meant for the other core's executables are those of this core.
 
-## Nokia 5500 (RM-86, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, RAPGSM) on its own board (-M nokia5500, src/qemu-ngage/hw/arm/nokia5500.c)
+## Nokia 5500 (RM-86, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, RAPGSM) on its own board (-M nokia5500, src/qemu-ngage/hw/arm/nokia5500.c); also the Nokia E50 (RM-170, -M nokiae50)
 
-Evidence: [devices/nokia-5500-rm86/bring-up.md](devices/nokia-5500-rm86/bring-up.md). The flash runs unmodified: no patched
+Evidence: [devices/nokia-5500-rm86/bring-up.md](devices/nokia-5500-rm86/bring-up.md), for the E50
+[devices/nokia-e50-rm170/bring-up.md](devices/nokia-e50-rm170/bring-up.md). The flash runs unmodified: no patched
 word, no replaced driver. What the board makes up:
 
 | Hack | Where | Real implementation |
@@ -569,6 +570,9 @@ word, no replaced driver. What the board makes up:
 | **H-5500-radio (2026-12-24):** the FM radio (I2C 0x10, 0x11) acknowledges and reads zero; ISASW waits for ever without it. No camera answers on the other I2C bus | `nokia5500.c` `th_i2c` | the radio and camera chips |
 | **H-5500-panel (2026-12-24):** the panel identifies itself as 00 83 00 00 [I]; only the window and memory-write commands act, no backlight | `nokia5500.c` LCD block | the panel controller |
 | **H-5500-catchall (2026-12-24):** registers with no model keep what is written; five PLL lock bits always read as set | `nokia5500.c` `other`, `th_ready` | the RAPGSM's clock and power blocks |
+| **H-5500-tick-late (2026-12-24):** 5500 and E50: the kernel's tick counter never reads more than one tick (less 211 counts) overdue, so that `power.dll`'s unsigned sleep sum does not wrap when the emulated CPU is late | `nokia5500.c` `TH_TICK_LATE`, `timer_read` | a CPU model with the chip's timing |
+| **H-rm170-onenand (2026-12-24):** E50 only: the OneNAND is a 1 Gbit part (ID 0x0030) [I]; Samsung's XSR pool blocks and partition table are ours, C: is blank; the ECC the chip writes covers the main area only and its bit order is inferred | `nokia5500.c` `flash_init`, `nokian800_onenand_ecc.h`, `eka1/tools/rm170_flash.py` | a dump of a phone's OneNAND |
+| **H-rm170-card (2026-12-24):** E50 only: the memory card switch always reads "no card" | `nokia5500.c` `ThPhone.inputs` | the MMC controller and a card image |
 
 ## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i); also the Nokia E60 (RM-49, -M nokiae60)
 

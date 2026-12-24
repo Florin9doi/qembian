@@ -100,7 +100,7 @@ Symbian 6.1-7.0s phones run their own EKA1 kernel on QEMU boards in `src/qemu-ng
 QEMU's OMAP1510 made an OMAP1610 by patches 0021-0027; its devices in `nokia6630_soc.c`), `nokian70` (the 6630's board with the
 N70's phone description: OMAP1710 IDs, ISC modem replies; `nokian72` the same for the N72), `nokia9210` (Symbian 6.0; its own board modelled
 from the phone's code, `nokia9210.c`), `nokia5500` (S60 3rd: the phone's own EKA2 kernel
-and modem software unmodified on a RAPGSM board, `nokia5500.c`), `nokiae61i` and `nokiae60` (S60 3rd, their own EKA2
+and modem software unmodified on a RAPGSM board, `nokia5500.c`; `nokiae50` the same board with the E50's parts), `nokiae61i` and `nokiae60` (S60 3rd, their own EKA2
 kernel unmodified on the N70's board), `p910i`, `p900` and `p800`
 (a PNX4000 board modelled from the phone's code), `motoa925` (Motorola A920 / A925) and `motoa1000` (one OMAP1510 board,
 `moto_paragon*.c`); not Symbian: `nokia9000` (Nokia 9000/9000i, GEOS on x86,
