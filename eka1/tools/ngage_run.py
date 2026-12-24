@@ -563,6 +563,9 @@ def print_stack(mon, tname):
         if (f[2] == tid and read_name(mon, f[4]) == '$STK') or (
                 tname == 'Supervisor' and read_name(mon, f[4]) == 'SvStack'):
             size, top, base = f[8], f[9], f[10]
+            unmapped = size == 0xffffffff           # moving model, never at a run address now: +0x18 = the size [V 6630]
+            if unmapped:
+                size, top = f[6], 0
             break
     else:
         print('stack %s: no $STK chunk' % tname); return
@@ -572,7 +575,7 @@ def print_stack(mon, tname):
         # address (base); top is the run address of the committed end and +0x20 the committed
         # size, so the run base is top - size (0x00400000 for a first chunk, 0x00500000 for the
         # stack after a process's $DAT: Starter's)
-        run_base = top - size
+        run_base = None if unmapped else top - size
         top = base + size
     # read the mapped part only: a stack chunk is committed from its top down, the rest of its
     # reservation is unmapped ("Cannot access memory"), so read page by page from the top
@@ -589,7 +592,9 @@ def print_stack(mon, tname):
     # the saved SP (DThread +0x158 [V on both kernels]); in the moving model a run address
     # (0x004xxxxx) is at the chunk's home base. Words below it are stale.
     sp = read_words(mon, tid + M.get('thread_sp', 0x158), 1)[0]
-    if run_base is not None and 0x00400000 <= sp < 0x00800000 and not (base <= sp < top):
+    if unmapped and not base <= sp < top:
+        sp = base + (sp & 0xfffff)                  # chunks run at 1 MB steps
+    elif run_base is not None and 0x00400000 <= sp < 0x00800000 and not (base <= sp < top):
         sp = base + (sp - run_base)
     print('stack %s (%08x-%08x), saved SP %08x, ROM return-address candidates, deepest first '
           '(above the line: stale):' % (tname, base, top, sp))

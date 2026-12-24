@@ -87,10 +87,11 @@ static void test_decode_lengths(void)
     CHECKEQ(c55x_decode(movk, 4, &in), 0);
     int ov = c55x_table_overlaps(report_overlap);
     printf("table: %d rows, %d implemented, %d ambiguous pairs\n", c55x_table_size(), c55x_table_implemented(), ov);
-    /* three ambiguous pairs; the row with more fixed bits wins [verified: dis55 4.4.1 agrees on the 770 image]:
+    /* seven ambiguous pairs; the row with more fixed bits wins [verified: dis55 4.4.1 agrees on the 770 image]:
      * FDDD111x MOV dbl(Lmem), pair(TAx) vs  XDDD1111 MOV dbl(Lmem), XAdst;
-     * 14h FSSSxxxx FDDD0001 AMOV TAx, TAy vs XXXX0001 XXXX0001 AMOV XACsrc, XACdst (and the 1001 alt) */
-    CHECKEQ(ov, 3);
+     * 14h FSSSxxxx FDDD0001 AMOV TAx, TAy vs XXXX0001 XXXX0001 AMOV XACsrc, XACdst (and the 1001 alt);
+     * the same for AADD and ASUB */
+    CHECKEQ(ov, 7);
     uint8_t xa[] = { 0xEB, 0x03, 0x85 };
     c55x_decode(xa, 3, &in);
     CHECK(!strcmp(in.mnem, "MOV XAsrc, dbl(Lmem)"));
@@ -273,6 +274,66 @@ static void test_smem_modes(void)
     CHECKEQ(s->r.t[0], 0x1234);
     CHECKEQ(data[0x101], 0xBEEF);
     CHECKEQ(s->r.ar[0], 0x102);
+}
+
+/* bug: nested loops that end at the same instruction: the outer one was left when the inner one was done, so that the 6630's
+ * video encoder transformed one block of six */
+static void test_nested_loops_same_end(void)
+{
+    uint8_t p[] = { 0x16, 0x00, 0x29,       /* 0: MOV #2, BRC0 */
+                    0x16, 0x00, 0x3A,       /* 3: MOV #3, BRC1 */
+                    0x4A, 0x86,             /* 6: RPTBLOCAL outer, last at 8+6 = 14 */
+                    0x40, 0x11,             /* 8: ADD #1, AC1 (outer body) */
+                    0x4A, 0x82,             /* 10: RPTBLOCAL inner, last at 12+2 = 14 */
+                    0x40, 0x12,             /* 12: ADD #1, AC2 */
+                    0x40, 0x13,             /* 14: ADD #1, AC3 (the end of both) */
+                    0x40, 0x10,             /* 16: ADD #1, AC0 */
+                    IDLE };
+    C55x *s = load(p, sizeof(p));
+    run(s, 100);
+    CHECKEQ(s->r.ac[1], 3);
+    CHECKEQ(s->r.ac[2], 12);
+    CHECKEQ(s->r.ac[3], 12);
+    CHECKEQ(s->r.ac[0], 1);
+    CHECKEQ(s->r.loop_level, 0);
+}
+
+/* amr_encoder_bits_lost: a block repeat was left when XCC skipped its last instruction, so the 6630's AMR encoder stopped
+ * writing a parameter at its first 0 bit and the recorded sound was noise */
+static void test_loop_ends_with_skipped_insn(void)
+{
+    uint8_t p[] = { 0x16, 0x00, 0x39,       /* 0: MOV #3, BRC0 */
+                    0x4A, 0x84,             /* 3: RPTBLOCAL, last at 5+4 = 9 */
+                    0x40, 0x11,             /* 5: ADD #1, AC1 */
+                    0x96, 0x64,             /* 7: XCC TC1 */
+                    0x40, 0x12,             /* 9: ADD #1, AC2 (the end) */
+                    0x40, 0x10,             /* 11: ADD #1, AC0 */
+                    IDLE };
+    for (int tc1 = 0; tc1 < 2; tc1++) {
+        C55x *s = load(p, sizeof(p));
+        s->r.st0 = (uint16_t)((s->r.st0 & ~ST0_TC1) | (tc1 ? ST0_TC1 : 0));
+        run(s, 100);
+        CHECKEQ(s->r.ac[1], 4);
+        CHECKEQ(s->r.ac[2], tc1 ? 4 : 0);
+        CHECKEQ(s->r.ac[0], 1);
+        CHECKEQ(s->r.loop_level, 0);
+    }
+}
+
+/* amr_encoder_pitch_too_short: MPYM T3 = Smem, T3, ACx multiplied by the new T3, so Lag_max's test "max1 * 0.85 < max2"
+ * was max1 * max1 and the 6630's AMR encoder took the shortest pitch lag */
+static void test_mpym_t3_loads_after_multiply(void)
+{
+    uint8_t p[] = { 0xD3, 0x81, 0x87,       /* MPYM T3 = *AR4, T3, AC0 */
+                    IDLE };
+    C55x *s = load(p, sizeof(p));
+    s->r.st1 |= ST1_FRCT;
+    s->r.ar[4] = 0x200;
+    data[0x200] = 1182;
+    s->r.t[3] = 27853;
+    c55x_step(s);
+    CHECKEQ(s->r.ac[0], 2 * 1182 * 27853);
+    CHECKEQ(s->r.t[3], 1182);
 }
 
 /* circular: AR1 with BK03 = 3, BSA01 = 200h: index 2, *AR1+ reads 202h and wraps to 0 */
@@ -850,6 +911,39 @@ static void test_xccpart_address_phase(void)
 
 /* SEM_post took the semaphore itself for a waiting task: MOV XAR3,dbl(*AR5) || AADD #10,AR3 stored the AR3 before the
  * AADD, which runs in the earlier address phase (DSP/BIOS _SEM_pendEnterKnl 100A45h) */
+/* AADD / ASUB of 23-bit pointers ran as their 16-bit forms and lost the carry into the upper half: the Nokia 6630's DSP
+ * program took its shared memory's output buffer for 008026h instead of 088026h and aborted on an empty message */
+static void test_aadd_xar_carries(void)
+{
+    C55x *s = ONE(0x14, 0x81, 0xB0);                /* AADD XAR0,XAR3 (2DD6C0h) */
+    s->r.arh[0] = 0x08, s->r.ar[0] = 0x0154;
+    s->r.arh[3] = 0x00, s->r.ar[3] = 0x7ED2;
+    c55x_step(s);
+    CHECKEQ(traps, 0);
+    CHECKEQ(s->r.arh[3], 0x08);
+    CHECKEQ(s->r.ar[3], 0x8026);
+    s = ONE(0x14, 0xA1, 0xB0);                      /* a carry out of the lower half */
+    s->r.arh[2] = 0x01, s->r.ar[2] = 0x9000;
+    s->r.arh[3] = 0x10, s->r.ar[3] = 0x8000;
+    c55x_step(s);
+    CHECKEQ(s->r.arh[3], 0x12);
+    CHECKEQ(s->r.ar[3], 0x1000);
+    s = ONE(0x14, 0xA1, 0xB2);                      /* ASUB XAR2,XAR3 */
+    s->r.arh[2] = 0x01, s->r.ar[2] = 0x9000;
+    s->r.arh[3] = 0x10, s->r.ar[3] = 0x8000;
+    c55x_step(s);
+    CHECKEQ(s->r.arh[3], 0x0E);
+    CHECKEQ(s->r.ar[3], 0xF000);
+    /* fused with a store: MOV XAR3,dbl(@#0ah) || AADD XAR2,XAR3 */
+    s = ONE(0x8E, 0x14, 0xBB, 0x10, 0xB5, 0xA1);
+    s->r.arh[2] = 0x17, s->r.ar[2] = 0x0004;
+    s->r.arh[3] = 0x00, s->r.ar[3] = 0x0010;
+    c55x_step(s);
+    CHECKEQ(traps, 0);
+    CHECKEQ(s->r.arh[3], 0x17);
+    CHECKEQ(s->r.ar[3], 0x0014);
+}
+
 static void test_pair_aadd_before_store_value(void)
 {
     C55x *s = ONE(0x8E, 0xA1, 0xBB, 0x14, 0xB5, 0x0A);
@@ -1325,6 +1419,40 @@ static void test_copr_half_pel(void)
     }
 }
 
+/* bug: the 6630's encoder interpolates V right after U, without 00h: V's first word is read by U's last 13h, which took no
+ * load, and the first line of V blocks was wrong (red dashes in the recorded clip).  Operations as at 006978h. */
+static void test_copr_half_pel_chained(void)
+{
+    uint8_t src[2][9][12];
+    unsigned seed = 11;
+    for (int i = 0; i < 2 * 9 * 12; i++) {
+        seed = seed * 1103515245 + 12345;
+        src[i / 108][i / 12 % 9][i % 12] = (uint8_t)(seed >> 16);
+    }
+    #define WORD(p, i) src[p][(i) / 3][(i) % 3 * 4] << 8 | src[p][(i) / 3][(i) % 3 * 4 + 1], \
+                       src[p][(i) / 3][(i) % 3 * 4 + 2] << 8 | src[p][(i) / 3][(i) % 3 * 4 + 3]
+    for (int vec = 1; vec <= 3; vec++) {
+        static C55xHwe h;
+        int bad = 0;
+        hwe(&h, 0, (uint64_t)(vec << 2), WORD(0, 0));
+        for (int p = 0; p < 2; p++) {
+            for (int n = 1; n <= 52; n++) {
+                int i = (n - 1) / 2;                        /* the word of the line below: 3 words on */
+                uint64_t r = n <= 48 ? n & 1 ? hwe(&h, 0x10, 0, WORD(p, i + 3)) : hwe(&h, 0x11, 0, WORD(p, i + 1))
+                           : n < 52 ? hwe(&h, n & 1 ? 0x12 : 0x13, 0, 0xdead, 0xbeef) : hwe(&h, 0x13, 0, WORD(1, 0));
+                int k = n - 6, y = k / 6, x = k % 6 * 2;
+                for (int j = 0; k >= 0 && k % 6 < 4 && j < 2; j++, x++) {
+                    const uint8_t *a = &src[p][y][x], *c = &src[p][y + 1][x];
+                    int want = vec == 1 ? (a[0] + a[1]) / 2 : vec == 2 ? (a[0] + a[1] + c[0] + c[1] + 1) / 4 : (a[1] + c[1]) / 2;
+                    bad += (int)(r >> (j ? 0 : 16) & 0xffff) != want;
+                }
+            }
+        }
+        CHECKEQ(bad, 0);
+    }
+    #undef WORD
+}
+
 /* Both passes as the program chains them (SPRU098 A.2): the second one loads its first line before the first one has
  * stored its last column.  2Bh was a no-op, so input 7 of that line was what the buffer held before: dots along the first
  * line of 8x8 blocks in the 770's video player. */
@@ -1402,7 +1530,7 @@ static void test_copr_memory(void)
     uint8_t p[] = { 0xed, 0x43, 0x10, 0x5f, 0x40,           /* COPR #0,AC0,dbl(*AR2+),AC1 */
                     0x8e, 0x64, 0x1d, 0xeb, 0x11, 0x10,     /* COPR #16,AC0,dbl(*AR3+),AC1 :: MOV AC1,dbl(*AR0+) */
                     0xeb, 0x03, 0x13, 0x55, 0x41,           /* COPR #19,AC0,AC1 :: MOV AC1,dbl(*AR0+) */
-                    0x54, 0x44, 0x5f, 0x63 };               /* COPR #35: the forward DCT, not modelled */
+                    0x54, 0x44, 0x5f, 0x7d };               /* COPR #61: the 4x4 DCT, not modelled */
     C55x *s = load(p, sizeof(p));
     s->r.ac[0] = 0x14;
     s->r.ar[0] = 0x100;
@@ -1422,6 +1550,344 @@ static void test_copr_memory(void)
     CHECKEQ(traps, 1);
 }
 
+/* The Nokia 6630 recording a video stopped the DSP: its MPEG-4 / H.263 encoder uses the video extensions the players do
+ * not (forward DCT, interpolation of a whole block, motion estimation).  The next three tests are that case, each against
+ * a plain calculation.  The transform's input is samples << 3 (bug: taken as samples, every INTRADC of the clip was 254). */
+static void test_copr_fdct(void)
+{
+    enum { ONE = 1 << 15 };
+    static const int c[8] = { 11585, 16069, 15137, 13623, 11585, 9102, 6270, 3196 };    /* cos(k pi / 16) / 2 (k = 0: 1/sqrt 8) */
+    unsigned seed = 7;
+    int worst = 0;
+    for (int t = 0; t < 500; t++) {
+        int16_t in[8][8], tr[9][8], out[9][8];
+        for (int i = 0; i < 64; i++) {
+            seed = seed * 1103515245 + 12345;
+            in[i / 8][i % 8] = (int16_t)(8 * (t == 0 ? 255 : (int)(seed >> 16) % 511 - 255));
+        }
+        C55xHwe h = { 0 };
+        #define LD(k, m, r, col) hwe(&h, k, 0, (uint16_t)(m)[(r) + 1][col], (uint16_t)(m)[r][col])
+        #define LINE(dst, first) do { uint64_t v[4] = { first, hwe(&h, 0x20, 0, 0, 0), hwe(&h, 0x21, 0, 0, 0), \
+            hwe(&h, 0x33, 0, 0, 0) }; hwe(&h, 0x32, 0, 0, 0); \
+            for (int q = 0; q < 8; q++) { (dst)[q] = (int16_t)(v[q / 2] >> (q & 1 ? 0 : 16)); } } while (0)
+        /* HWE_DCT_8x8 [V spru098 A.1]: a column's results are stored while the next one is computed */
+        LD(0x24, in, 0, 0); LD(0x26, in, 2, 0); LD(0x27, in, 4, 0); LD(0x25, in, 6, 0);
+        for (int i = 0; i < 7; i++) {
+            LINE(tr[i], LD(0x24, in, 0, i + 1));
+            LD(0x26, in, 2, i + 1); LD(0x27, in, 4, i + 1); LD(0x25, in, 6, i + 1);
+        }
+        int16_t (*mid)[8] = tr + 1;
+        LINE(tr[7], LD(0x24, mid, 0, 0));
+        LD(0x26, mid, 2, 0); LD(0x27, mid, 4, 0);
+        mid[7][0] = 0x5555;                         /* not stored yet: 23h supplies it */
+        LD(0x25, mid, 6, 0);
+        hwe(&h, 0x23, 0, 0, 0);
+        /* (24h reads the next row before the last column is stored; that row's last word is loaded after it) */
+        uint64_t r0 = LD(0x24, mid, 0, 1);
+        LINE(tr[8], r0);
+        for (int i = 0; i < 8; i++) {
+            int n = i < 7 ? i + 1 : 7;
+            LD(0x26, mid, 2, n); LD(0x27, mid, 4, n); LD(0x22, mid, 6, n);
+            r0 = i < 6 ? LD(0x24, mid, 0, i + 2) : hwe(&h, 0x24, 0, 0, 0);
+            LINE(out[i], r0);
+        }
+        #undef LD
+        #undef LINE
+        for (int v = 0; v < 8; v++) {
+            for (int u = 0; u < 8; u++) {
+                int64_t sum = 0;
+                for (int y = 0; y < 8; y++) {
+                    for (int x = 0; x < 8; x++) {
+                        int64_t f = in[y][x];
+                        for (int d = 0; d < 2; d++) {
+                            int k = d ? v : u, a = (2 * (d ? y : x) + 1) * k % 32;
+                            int sign = 1;
+                            a = a > 16 ? 32 - a : a;
+                            if (a > 8) {
+                                a = 16 - a;
+                                sign = -1;
+                            }
+                            f *= sign * (k == 0 ? c[0] : a == 8 ? 0 : a == 0 ? ONE / 2 : c[a]);
+                        }
+                        sum += f;
+                    }
+                }
+                int want = (int)((sum + (1ll << 32)) >> 33), got = out[v][u], e = got - want;
+                if (e < 0) {
+                    e = -e;
+                }
+                worst = e > worst ? e : worst;
+            }
+        }
+    }
+    CHECK(worst <= 1);
+}
+
+/* HWE_PI_16x16_0 to _3 [V spru098 A.13-A.16]: "k8.operands"; a, b: load *AR2+, *AR3+; A, B: load, then + T0 (the next line);
+ * u, r: store *AR0+, *AR1+; U, R: store, then + T1; [ ] sixteen times */
+static const char *const interp_macro[4] = {
+    "0.a 10.b 11. 12. 13.a 10.b 11. 12. 13.a 10.b 11. 12.u 13.ar 10.bu 11.r 12.u 13.Ar [ 10.Bu 11.ar 10.bu 11.r 12.u 13.ar "
+    "10.bu 11.r 12.u 13.ar 10.bU 11.R 12.u 13.ar 10.bu 11.r 12.u 13.Ar ] 10.Bu 11.r 10.u 11.r 12.u 13.r 10.u 11.r 12.u 13.r "
+    "10.u 11.r",
+    "0.a 16.b 17. 12.a 14.b 15. 13. 12.a 14.b 15. 13. [ 12.au 14.br 15.u 13.r 12.Au 14.Br 15.u 13.ar 16.bu 17.r 12.au 14.br "
+    "15.u 13.r 12.au 14.br 15.U 13.R ] 12.au 14.br 15.u 13.r 12.au 14.br 15.u 13.r 16.u 17.r 12.u 14.r 15.u 13.r 12.u 14.r "
+    "15.u 13.r",
+    "0.a 18.b 19.a 10.b 11. 12. 13.a 10.b 11. 12. 13.a [ 10.bu 11.r 12.u 13.Ar 10.Bu 11.r 12.u 13.ar 18.bu 19.ar 10.bu 11.r "
+    "12.u 13.ar 10.bu 11.r 12.U 13.aR ] 10.bu 11.r 12.u 13.ar 10.bu 11.r 12.u 13.r 18.u 19.r 10.u 11.r 12.u 13.r 10.u 11.r "
+    "12.u 13.r",
+    "0.a 1a.b 1b.a 14.b 15. 13. 12.a 14.b 15. 13. 12.a 14.b [ 15.u 13.r 12.au 14.br 15.Au 1c.Br 1d.au 1a.br 1b.au 14.br "
+    "15.u 13.r 12.au 14.br 15.u 13.r 12.aU 14.bR ] 15.u 13.r 12.au 14.br 15.au 1c.br 1d.au 1a.br 1b.u 14.r 15.u 13.r 12.u "
+    "14.r 15.u 13.r 12.u 14.r",
+};
+
+enum { WIN = 48 };                      /* a window of 48 x 48 pixels, two in a word */
+static uint8_t win[WIN + 4][WIN + 8];
+static uint16_t interp[2048];
+
+static uint16_t win_word(int w) { return (uint16_t)(win[w / (WIN / 2)][w % (WIN / 2) * 2] << 8 | win[w / (WIN / 2)][w % (WIN / 2) * 2 + 1]); }
+
+static void fill_win(unsigned seed)
+{
+    for (int i = 0; i < WIN + 4; i++) {
+        for (int j = 0; j < WIN + 8; j++) {
+            seed = seed * 1103515245 + 12345;
+            win[i][j] = (uint8_t)(seed >> 20);
+        }
+    }
+}
+
+/* the block around (x0, y0) interpolated into interp[] */
+static void run_interp(int x0, int y0, int round, int alternate)
+{
+    int al = x0 & 3, left = 0;
+    int p[4] = { 0, 18, (y0 * WIN + x0 - al) / 2, ((y0 + 1) * WIN + x0 - al) / 2 }, step = al == 3 ? 14 : 16;
+    C55xHwe h = { 0 };
+    uint64_t ac1 = 0;
+    const char *loop = NULL;
+    memset(interp, 0, sizeof(interp));
+    for (const char *s = interp_macro[al]; *s; s++) {
+        if (*s == ' ') {
+            continue;
+        } else if (*s == '[') {
+            loop = s;
+            left = 15;
+        } else if (*s == ']') {
+            s = left-- ? loop : s;
+        } else {
+            int k = 0, src = -1;
+            uint64_t old = ac1, r = 0;
+            uint32_t mem = 0;
+            for (; *s != '.'; s++) {
+                k = k * 16 + (*s <= '9' ? *s - '0' : *s - 'a' + 10);
+            }
+            for (; s[1] && s[1] != ' '; s++) {
+                char o = s[1] | 0x20;
+                int jump = !(s[1] & 0x20);
+                if (o == 'a' || o == 'b') {
+                    src = o == 'a' ? 2 : 3;
+                    mem = (uint32_t)win_word(p[src]) << 16 | win_word(p[src] + 1);
+                    p[src] += jump ? step : 2;
+                } else {
+                    int d = o == 'r';
+                    interp[p[d]] = (uint16_t)(old >> 16);
+                    interp[p[d] + 1] = (uint16_t)old;
+                    p[d] += jump ? 20 : 2;
+                }
+            }
+            CHECK(c55x_hwe_op(&h, k, (uint64_t)(0x20 | round << 4 | alternate << 2 | al), mem, &r));
+            ac1 = r;
+        }
+    }
+}
+
+/* the half-pixel plane: hx, hy in half pixels */
+static int half_pixel(int hx, int hy, int round)
+{
+    int x = hx >> 1, y = hy >> 1, a = win[y][x], b = win[y][x + 1], c = win[y + 1][x], d = win[y + 1][x + 1];
+    return !(hx & 1) ? (hy & 1 ? (a + c + round) >> 1 : a) : hy & 1 ? (a + b + c + d + 1 + round) >> 2 : (a + b + round) >> 1;
+}
+
+static void test_copr_interp_encoder(void)
+{
+    for (int al = 0; al < 4; al++) {
+        for (int v = 0; v < 4; v++) {
+            int x0 = 8 + al, y0 = 5 + v, bad = 0;
+            fill_win((unsigned)(al * 4 + v + 1));
+            run_interp(x0, y0, v & 1, v >> 1);
+            /* 34 lines of 36 pixels from (x0 + 1/2, y0); the last ones have no right neighbour loaded */
+            for (int hy = 0; hy < 34; hy++) {
+                for (int i = 0; i < 34; i++) {
+                    int at = v >> 1 ? (i & ~3) | (i & 1) << 1 | (i >> 1 & 1) : i;      /* pixels 1 and 2 change places */
+                    int got = interp[hy * 18 + at / 2] >> (at & 1 ? 0 : 8) & 0xff;
+                    bad += got != half_pixel(2 * x0 + 1 + i, 2 * y0 + hy, v & 1);
+                }
+            }
+            CHECKEQ((unsigned)bad, 0);
+        }
+    }
+    /* another block size than 16x16 is refused, not computed wrongly */
+    C55xHwe h = { 0 };
+    uint64_t r;
+    CHECK(c55x_hwe_op(&h, 0, 0x24, 0, &r));
+    for (int i = 0; i < 18; i++) {
+        CHECK(c55x_hwe_op(&h, 0x10 + i % 4, 0, 0, &r));
+    }
+    CHECK(!c55x_hwe_op(&h, 0x12, 0, 0, &r));
+}
+
+/* motion estimation macros [V spru098 appendix A; the last two: V the encoder at 004BA4h and 00492Ch]: k8, count, steps of
+ * X, Y and the reference pointer (100: + T0); a loop runs seven times */
+typedef struct { uint8_t k, n, x, y, c; } Me;
+enum { LOOP = 1, END = 2 };
+static const Me me8[] = { { 0x5c, 1, 1, 0, 1 }, { 0x43, 4, 1, 0, 1 }, { 0x47, 3, 1, 0, 1 }, { 0x47, 1, 1, 1, 1 }, { LOOP, 0, 0, 0, 0 },
+    { 0x4e, 6, 1, 1, 1 }, { 0x4e, 1, 100, 1, 1 }, { 0x4e, 1, 1, 1, 1 }, { 0x4f, 6, 1, 1, 1 }, { 0x4f, 1, 1, 100, 1 }, { 0x4f, 1, 1, 1, 1 },
+    { END, 0, 0, 0, 0 }, { 0x4e, 8, 1, 1, 1 }, { 0x4d, 4, 0, 1, 0 }, { 0x49, 4, 0, 1, 0 }, { 0x40, 1, 0, 0, 0 }, { 0 } };
+static const Me me4[] = { { 0x5a, 1, 1, 0, 1 }, { 0x43, 2, 1, 0, 1 }, { 0x47, 2, 1, 0, 1 }, { 0x4f, 3, 1, 0, 1 }, { 0x4f, 1, 1, 1, 1 },
+    { LOOP, 0, 0, 0, 0 }, { 0x4e, 6, 1, 1, 1 }, { 0x4e, 1, 100, 1, 1 }, { 0x4e, 1, 1, 1, 1 }, { 0x4f, 6, 1, 1, 1 }, { 0x4f, 1, 1, 100, 1 },
+    { 0x4f, 1, 1, 1, 1 }, { END, 0, 0, 0, 0 }, { 0x4e, 8, 1, 1, 1 }, { 0x4d, 2, 0, 1, 0 }, { 0x49, 2, 0, 1, 0 }, { 0x40, 1, 0, 0, 0 }, { 0 } };
+static const Me me2[] = { { 0x58, 1, 1, 0, 1 }, { 0x43, 1, 1, 0, 1 }, { 0x47, 1, 1, 0, 1 }, { 0x4f, 5, 1, 0, 1 }, { 0x4f, 1, 1, 1, 1 },
+    { LOOP, 0, 0, 0, 0 }, { 0x4e, 6, 1, 1, 1 }, { 0x4e, 1, 100, 1, 1 }, { 0x4e, 1, 1, 1, 1 }, { 0x4f, 6, 1, 1, 1 }, { 0x4f, 1, 1, 100, 1 },
+    { 0x4f, 1, 1, 1, 1 }, { END, 0, 0, 0, 0 }, { 0x4e, 8, 1, 1, 1 }, { 0x4d, 1, 0, 1, 0 }, { 0x49, 1, 0, 1, 0 }, { 0x40, 1, 0, 0, 0 }, { 0 } };
+static const Me me1[] = { { 0x54, 1, 1, 0, 0 }, { 0x40, 1, 1, 0, 1 }, { 0x47, 1, 1, 0, 1 }, { 0x4f, 5, 1, 0, 1 }, { 0x4f, 2, 1, 1, 1 },
+    { LOOP, 0, 0, 0, 0 }, { 0x4e, 5, 1, 1, 1 }, { 0x4e, 1, 100, 1, 1 }, { 0x4e, 2, 1, 1, 1 }, { 0x4f, 5, 1, 1, 1 }, { 0x4f, 1, 1, 100, 1 },
+    { 0x4f, 2, 1, 1, 1 }, { END, 0, 0, 0, 0 }, { 0x4e, 8, 1, 1, 1 }, { 0x49, 1, 0, 1, 0 }, { 0x40, 1, 0, 0, 0 }, { 0 } };
+static const Me me_odd[] = { { 0x52, 1, 1, 0, 1 }, { 0x43, 1, 1, 0, 1 }, { 0x4f, 6, 1, 0, 1 }, { 0x4f, 1, 1, 1, 1 },
+    { LOOP, 0, 0, 0, 0 }, { 0x4e, 5, 1, 1, 1 }, { 0x4e, 1, 100, 1, 1 }, { 0x4e, 2, 1, 1, 1 }, { 0x4f, 5, 1, 1, 1 }, { 0x4f, 1, 1, 100, 1 },
+    { 0x4f, 2, 1, 1, 1 }, { END, 0, 0, 0, 0 }, { 0x4e, 8, 1, 1, 1 }, { 0x4d, 1, 0, 0, 0 }, { 0x40, 1, 0, 0, 0 }, { 0 } };
+static const Me me_half1[] = { { 0x52, 1, 2, 0, 1 }, { 0x43, 1, 2, 0, 1 }, { 0x47, 6, 2, 0, 1 }, { 0x47, 1, 2, 2, 1 },
+    { LOOP, 0, 0, 0, 0 }, { 0x46, 5, 2, 2, 1 }, { 0x46, 1, 100, 2, 1 }, { 0x46, 2, 2, 2, 1 }, { 0x47, 5, 2, 2, 1 }, { 0x47, 1, 2, 100, 1 },
+    { 0x47, 2, 2, 2, 1 }, { END, 0, 0, 0, 0 }, { 0x46, 8, 2, 2, 1 }, { 0x45, 1, 0, 2, 0 }, { 0x40, 1, 0, 0, 0 }, { 0 } };
+
+static void run_me(const Me *m, const uint8_t ref[16][16], int x, int y, int step, const uint16_t *mem, unsigned sad[3])
+{
+    C55xHwe h = { 0 };
+    uint64_t ac[2] = { 0xffaa12345678ull, 0x11223344ull };      /* the start clears what was there */
+    int c = 0, left = 6;
+    const Me *loop = NULL;
+    for (; m->k; m++) {
+        if (m->k == LOOP) {
+            loop = m;
+            continue;
+        }
+        if (m->k == END) {
+            m = left-- ? loop : m;
+            continue;
+        }
+        for (int i = 0; i < m->n; i++) {
+            uint16_t xv = mem ? mem[x] : win_word(x), yv = mem ? mem[y] : win_word(y);
+            uint16_t cv = c < 128 ? (uint16_t)(ref[c / 8][c % 8 * 2] << 8 | ref[c / 8][c % 8 * 2 + 1]) : 0xa5c3;
+            CHECK(c55x_hwe_me(&h, m->k, ac, xv, yv, cv));
+            x += m->x == 100 ? step : m->x;
+            y += m->y == 100 ? step : m->y;
+            c += m->c;
+        }
+    }
+    sad[0] = ac[0] & 0xffff;
+    sad[1] = (unsigned)(ac[0] >> 16);
+    sad[2] = (unsigned)ac[1];
+}
+
+static void test_copr_motion(void)
+{
+    static const struct { const Me *m; int off[3]; } T[] = {
+        { me8, { 0, 8, 16 } }, { me4, { 0, 4, 8 } }, { me2, { 0, 2, 4 } }, { me1, { 1, 2, 3 } }, { me_odd, { 0, 1, 2 } },
+    };
+    uint8_t ref[16][16];
+    unsigned seed = 99, sad[3];
+    for (int i = 0; i < 256; i++) {
+        seed = seed * 1103515245 + 12345;
+        ref[i / 16][i % 16] = (uint8_t)(seed >> 20);
+    }
+    for (size_t t = 0; t < sizeof(T) / sizeof(T[0]); t++) {
+        fill_win((unsigned)t + 50);
+        int w = 3 * (WIN / 2) + 2;                              /* line 3, pixel 4 */
+        run_me(T[t].m, ref, w, w + WIN / 2, WIN - 15, NULL, sad);
+        for (int k = 0; k < 3; k++) {
+            unsigned want = 0;
+            for (int i = 0; i < 256; i++) {
+                int d = win[3 + i / 16][4 + T[t].off[k] + i % 16] - ref[i / 16][i % 16];
+                want += (unsigned)(d < 0 ? -d : d);
+            }
+            CHECKEQ(sad[k], want & 0xffff);
+        }
+    }
+    /* half pixels: the block interpolated, then the search for each kind of position.  Of the four words of a cell (U, the
+     * original; a line below M, R) the first two results are one whole pixel apart */
+    fill_win(77);
+    run_interp(9, 4, 1, 1);
+    static const struct { int at, hx, hy; } P[] = { { 18, 1, 1 }, { 19, 2, 1 }, { 36, 1, 2 }, { 37, 2, 2 }, { 54, 1, 3 }, { 55, 2, 3 } };
+    for (size_t t = 0; t < sizeof(P) / sizeof(P[0]); t++) {
+        run_me(me_half1, ref, P[t].at, P[t].at + 36, 42, interp, sad);
+        for (int k = 0; k < 2 - (P[t].hx & 1 ? 0 : 1); k++) {
+            unsigned want = 0;
+            for (int i = 0; i < 256; i++) {
+                int d = half_pixel(2 * 9 + P[t].hx + 2 * k + i % 16 * 2, 2 * 4 + P[t].hy + i / 16 * 2, 1) - ref[i / 16][i % 16];
+                want += (unsigned)(d < 0 ? -d : d);
+            }
+            CHECKEQ(sad[k], want & 0xffff);
+        }
+    }
+}
+
+/* the instruction itself: three pointers, both accumulators; from the encoder at 00492Ch */
+static void test_copr_motion_memory(void)
+{
+    uint8_t p[] = { 0x85, 0x04, 0x85, 0x06, 0x9b,               /* COPR2 #82,AC0,AC1,*AR0+,*AR1,*CDP+,AC0,AC1 */
+                    0x84, 0x04, 0x91, 0xc7, 0x9b,               /* AC0, AC1 = copr(#79, AC0, AC1, *AR0+, *AR1+, *CDP+) */
+                    0x84, 0x00, 0x80, 0x04, 0x9b };             /* AC0, AC1 = copr(#64, AC0, AC1, *AR0, *AR1, *CDP) */
+    C55xHweInsn d;
+    CHECKEQ(c55x_hwe_decode(p, 5, &d), 5);
+    CHECKEQ(d.k8, 82);
+    CHECKEQ(c55x_hwe_decode(p + 5, 5, &d), 5);
+    CHECKEQ(d.k8, 79);
+    CHECKEQ(d.src, 0);
+    CHECKEQ(d.dst, 1);
+    C55x *s = load(p, sizeof(p));
+    s->r.ac[0] = s->r.ac[1] = 0x55aa55aa;
+    s->r.ar[0] = 0x100;
+    s->r.ar[1] = 0x200;
+    s->r.cdp = 0x300;
+    data[0x100] = 0x1020;
+    data[0x300] = 0x0f25;
+    for (int i = 0; i < 3; i++) {
+        CHECKEQ((unsigned)c55x_step(s), C55X_OK);
+    }
+    CHECKEQ(s->r.ac[0] & 0xffff, 1 + 5);
+    CHECKEQ(s->r.ar[0], 0x102);
+    CHECKEQ(s->r.ar[1], 0x201);
+    CHECKEQ(s->r.cdp, 0x302);
+    CHECKEQ(traps, 0);
+}
+
+/* pairs of the BB5 phones' DSP programs that the table lacked (it came from the Nokia tablets' programs only) [V dis55].  The
+ * first stopped the 6630's DSP at the first video frame */
+static void test_fused_bb5(void)
+{
+    static const struct { uint8_t b[6]; int len; uint8_t h1[4], h2[4]; int l1, l2; } T[] = {
+        { { 0x8d, 0x41, 0x8f, 0xdf, 0x25, 0x35 }, 6, { 0xdf, 0x41, 0x25 }, { 0xdf, 0x61, 0x35 }, 3, 3 },     /* MOV uns(*AR2),AC2 || MOV uns(*AR3),AC3: dis55 leaves
+         * the second uns out, masm55 makes this word only with it; the core ran it without */
+        { { 0x8a, 0x00, 0x80, 0xe6, 0x00 }, 5, { 0xa0, 0x01 }, { 0xe6, 0x21, 0x00 }, 2, 3 },           /* MOV *AR0,AC0 || MOV #0,*AR1 */
+        { { 0x8a, 0x10, 0x8a, 0x1a, 0xb1 }, 5, { 0xaa, 0x10 }, { 0x14, 0xb1, 0x82 }, 2, 3 },           /* MOV @#08h,AR2 || ASUB XAR3,XAR0 */
+        { { 0x8e, 0x63, 0x7b, 0x11, 0x18, 0xc1 }, 6, { 0xeb, 0x63, 0x18 }, { 0x14, 0xc1, 0x71 }, 3, 3 }, /* MOV AC1,dbl(*AR3+) || AMOV XAR4,XCDP */
+        /* bug: dis55 shows this one and 8e841eeb1208 (AC0 - memory) alike, and the table made it the other: half-pixel macroblocks of the 6630's
+         * videos had a residual with the wrong sign [V masm55] */
+        { { 0x8e, 0x84, 0x1e, 0xeb, 0x14, 0x08 }, 6, { 0xee, 0x83, 0x14 }, { 0xeb, 0x03, 0x08 }, 3, 3 }, /* SUB AC0,dual(*AR4+),AC1 || MOV AC0,dbl(*AR0+) */
+    };
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        uint8_t h1[12], h2[12];
+        int l1 = 0, l2 = 0;
+        CHECKEQ(c55x_unfuse(T[i].b, 6, h1, &l1, h2, &l2), T[i].len);
+        CHECKEQ(l1, T[i].l1);
+        CHECKEQ(l2, T[i].l2);
+        for (int k = 0; k < l1; k++) {
+            CHECKEQ(h1[k], T[i].h1[k]);
+        }
+        for (int k = 0; k < l2; k++) {
+            CHECKEQ(h2[k], T[i].h2[k]);
+        }
+    }
+}
+
 static void test_mov_smem_mdp(void)
 {
     uint8_t p[] = { 0xdc, 0x01, 0xe2, 0xdc, 0x21, 0xd2 };   /* MOV *AR0,MDP67; MOV *AR1,MDP05 */
@@ -1438,6 +1904,47 @@ static void test_mov_smem_mdp(void)
     CHECKEQ(s->r.arh[0], 3);
     CHECKEQ(s->r.arh[5], 3);
     CHECKEQ(s->r.arh[6], 0x21);
+}
+
+/* bug: the table of fused pairs was made from the programs at hand, and making it again from the BB5 phones' lost the
+ * N800's pairs: its DSP stopped at the start-up tune.  The word is regular, so any two instructions fuse: here half 1 x
+ * half 2 of each kind, with every pointer mode [V dis55 of the words] */
+static void test_fused_any_pair(void)
+{
+    static const uint8_t mode[8] = { 0x01, 0x03, 0x05, 0x07, 0x13, 0x09, 0x15, 0x0B };
+    static const struct { uint8_t op, tail[2]; int n; } H[] = {
+        { 0xA2, { 0 }, 0 }, { 0xB1, { 0 }, 0 }, { 0xC7, { 0 }, 0 },     /* MOV Smem,T2 / Smem << #16,AC1 / T3,Smem */
+        { 0xD6, { 0x50 }, 1 }, { 0xEB, { 0xC5 }, 1 }, { 0xF9, { 0x08, 0x38 }, 2 },
+    };
+    for (int i = 0; i < 6; i++) {
+        for (int j = 0; j < 6; j++) {
+            for (int p = 0; p < 64; p++) {
+                int q = (p * 5 + 3) & 63, n = 4;
+                uint8_t w[8] = { 0x80 | H[i].op >> 4, p << 2 | q >> 4, (q & 15) << 4 | (H[i].op & 15), H[j].op };
+                uint8_t h1[12], h2[12];
+                int l1, l2, xy[2] = { 0, 0 };
+                for (int k = 0; k < H[i].n; k++) {
+                    w[n++] = H[i].tail[k];
+                }
+                for (int k = 0; k < H[j].n; k++) {
+                    w[n++] = H[j].tail[k];
+                }
+                if (n > 7) {
+                    continue;
+                }
+                CHECKEQ(c55x_unfuse_xy(w, n, h1, &l1, h2, &l2, xy), n);
+                CHECKEQ(l1, 2 + H[i].n);
+                CHECKEQ(l2, 2 + H[j].n);
+                CHECKEQ(h1[0], H[i].op);
+                CHECKEQ(h2[0], H[j].op);
+                CHECKEQ(h1[1], (p >> 3) << 5 | mode[p & 7]);
+                CHECKEQ(h2[1], (q >> 3) << 5 | mode[q & 7]);
+                CHECK(!memcmp(h1 + 2, H[i].tail, H[i].n) && !memcmp(h2 + 2, H[j].tail, H[j].n));
+                CHECK(xy[0] && xy[1]);
+                CHECKEQ(c55x_unfuse_xy(w, n - 1, h1, &l1, h2, &l2, xy) == n, 0);   /* cut short */
+            }
+        }
+    }
 }
 
 /* fused pairs of the codec modules (dis55 4.4.1): MPYM *AR7,T3,AC3 || ASUB #3,AR2 and MOV AC0,*AR3+ || MOV AC1,*AR4+ */
@@ -1502,6 +2009,32 @@ static void test_code_changed_behind_the_core(void)
     s->r.pc = pc;
     c55x_step(s);
     CHECKEQ(s->r.t[1], 3);
+}
+
+/* amr_encoder_lsp_not_found: with the same *ARn+ as Xmem and Ymem the pointer moved twice and Ymem read the next word, so
+ * Az_lsp of the Nokia 6630's AMR encoder built wrong polynomials, found no roots and recorded speech was noise */
+static void test_dual_operands_same_moving_pointer(void)
+{
+    uint8_t p[] = {
+        0x82, 0x45, 0x10, 0x18,         /* MPY *AR2+,*CDP,AC1 :: MPY *AR2+,*CDP,AC2 */
+        0x83, 0x69, 0xa4, 0x24,         /* MAS *AR3-,*CDP,AC2 :: MAC *AR3-,*CDP,AC1 */
+    };
+    C55x *s = load(p, sizeof(p));
+    s->r.ar[2] = 0x2000;
+    s->r.ar[3] = 0x2008;
+    s->r.cdp = 0x2100;
+    for (int i = 0; i < 9; i++) {
+        c55x_dwrite(s, 0x2000 + i, (uint16_t)(0x10 + i * i));
+    }
+    c55x_dwrite(s, 0x2100, 1);
+    c55x_step(s);
+    CHECKEQ(s->r.ac[1], 0x10);
+    CHECKEQ(s->r.ac[2], 0x10);
+    CHECKEQ(s->r.ar[2], 0x2001);
+    c55x_step(s);
+    CHECKEQ(s->r.ac[1], 0x10 + 0x50);
+    CHECKEQ(s->r.ac[2], (0x10 - 0x50) & 0xFFFFFFFFFFull);
+    CHECKEQ(s->r.ar[3], 0x2007);
 }
 
 /* The video scaler's chroma filter reads U at *AR2+ and V at *AR2(T0) in one instruction; V came from one word further
@@ -1581,6 +2114,9 @@ int main(void)
     test_nested_block_repeat();
     test_parallel_pair();
     test_smem_modes();
+    test_nested_loops_same_end();
+    test_loop_ends_with_skipped_insn();
+    test_mpym_t3_loads_after_multiply();
     test_circular();
     test_lmem_odd();
     test_multiply();
@@ -1613,6 +2149,7 @@ int main(void)
     test_xcc_9f_conditions_next();
     test_xccpart_address_phase();
     test_pair_aadd_before_store_value();
+    test_aadd_xar_carries();
     test_carry_of_abs_neg_sftl();
     test_pop_keeps_high_part();
     test_brc1_loads_brs1();
@@ -1631,13 +2168,21 @@ int main(void)
     test_copr_idct();
     test_copr_idct_passes_overlap();
     test_copr_half_pel();
+    test_copr_half_pel_chained();
     test_copr_encodings();
     test_copr_memory();
+    test_copr_fdct();
+    test_copr_interp_encoder();
+    test_copr_motion();
+    test_copr_motion_memory();
+    test_fused_bb5();
+    test_fused_any_pair();
     test_mov_smem_mdp();
     test_fused_codec_forms();
     test_mov_ta_hi_clears_low();
     test_aadd_asub_circular();
     test_dual_operands_same_pointer();
+    test_dual_operands_same_moving_pointer();
     test_code_changed_behind_the_core();
     test_trace();
     printf("%d checks, %d failed\n", checks, fails);

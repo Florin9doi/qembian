@@ -15,7 +15,7 @@ From the phone's own unmodified ROM on the **352x416 display**: NOKIA logo, firs
 it done at ~138 s, after which the screensaver shows: white with the date bar and the clock), "Select current city",
 the Time and Date queries, the **Active Standby home screen** (date, shortcut bar, "No calendar entries for today",
 Messag./Gallery softkeys) and the **Menu grid** (Messaging, Contacts, Calendar, RealPlayer, Gallery, Imaging, Clock,
-Web, Office; it fills in a few seconds after the Menu title). No sound, network, SIM, DRM or secure environment; the
+Web, Office; it fills in a few seconds after the Menu title). Sound with `--dsp c55x` (below). No network, SIM, DRM or secure environment; the
 cover display is driven (its frame goes over SPI) but not shown. Clock: the RTC time read `19 0A` is answered with
 QEMU's clock in UTC (H-rm84-rtc, docs/research/n70-rtc.md); a second boot from a kept NAND asks no Time or Date and
 shows the host's date in the home city's zone [V run 2026-11-26]. Evidence: build/evidence/rm42-*.png.
@@ -74,6 +74,14 @@ all found at RM-42's addresses by a unique 16/16 masked code match, old words id
 | 6 | the later logo twice as wide, every other column black; once that was "fixed" as RGB666 pairs, the UI (city list) in noisy colours | with register 2A = 0x87 (the UI's set-up, also 58 = 7) the LCD DMA sends 16-bit units (CSDP 0x141, 704 units a 352-pixel row) from a 0x00RRGGBB frame buffer: a pixel is two units, low half first [V trace]. (RGB666 only looked right on a white/blue logo) | 2A & 7 == 7 -> unit pairs as 0x00RRGGBB: city list, time, date, home screen, Menu grid |
 | 7 | the start-up logo (first seconds) twice, side by side in the top half, pink (owner's report) | that logo is written by the CPU through the FIFO with 2A = 0x81 (SoSSI bus format 0x2F): each 32-bit word is two RGB565 pixels (0873 dark blue, EF7F a light edge) [V trace] | 2A & 7 != 7 -> one RGB565 pixel a unit |
 
+## Sound: the phone's own DSP program (2026-12-24)
+
+`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
+src/c55x/README.md). Ring tones [V 0.949 against ffmpeg, 0.9999 once a constant quarter of a sample
+of its 32 to 48 kHz resampler is taken out]. The tone list used to hang in most boots with the DSP: the kernel's tick was lost
+(H-rm1-gpt-late), fixed. Off by default. The mask ROM is made at the first start from
+other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
+
 ## Next
 
 1. The N90's own keypad (ekeyp.dll 10.8 KB vs the N70's 5.9 KB): read its matrix and scan-code table; the N90's
@@ -84,4 +92,4 @@ all found at RM-42's addresses by a unique 16/16 masked code match, old words id
    camera app; the board should hold GPIO 42 high.
 3. Panic reports `38 0E` (three, `61 01 01 5A..5C`) and unanswered requests (`02 06`, `02 16`, `31 11`, `43 07`,
    `77 01/07`, ...): each only when something waits on it.
-4. A second boot from a kept NAND; sound (DSP), network/SIM, DRM.
+4. A second boot from a kept NAND; network/SIM, DRM.

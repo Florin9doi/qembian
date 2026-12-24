@@ -815,11 +815,19 @@ static uint32_t xy_ea(C55x *s, int n, int mmm, int step)
 
 /* Xmem and Ymem of one instruction, each a 6-bit XXXMMM.  Both addresses come from the pointers as they were before it:
  * the same ARn may serve both when one of them is *ARn or *ARn(T0) [V spru374 3.4.2, the note].  So an operand that
- * moves nothing goes first. */
+ * moves nothing goes first.  When both name the same ARn with the same modifier, both read the same word and the pointer
+ * moves once: the Nokia 6630's AMR encoder walks its LPC coefficients with MPY *AR2+,*CDP,AC1 :: MPY *AR2+,*CDP,AC2
+ * [verified: Az_lsp needs a[1]..a[5] from five passes].  The same ARn moved in two different ways: Y's update stays
+ * [doubt: no program seen that does it]. */
 static void xy_pair(C55x *s, int x, int y, int step, uint32_t *xa, uint32_t *ya)
 {
     int ym = y & 7;
-    if (ym == 0 || ym == 7) {
+    if (x >> 3 == y >> 3 && ym != 0 && ym != 7 && (x & 7) != 0 && (x & 7) != 7) {
+        uint16_t v = R.ar[x >> 3];
+        *xa = xy_ea(s, x >> 3, x & 7, step);
+        R.ar[x >> 3] = v;
+        *ya = xy_ea(s, y >> 3, ym, step);
+    } else if (ym == 0 || ym == 7) {
         *ya = xy_ea(s, y >> 3, ym, step);
         *xa = xy_ea(s, x >> 3, x & 7, step);
     } else {
@@ -1057,7 +1065,8 @@ static void exec_addr_phase(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t n
     s->branched = 0;
     s->mul_ovf = 0;
     if (id == OP_AMAR_SMEM || id == OP_AMAR_XA || id == OP_AADD_RR || id == OP_ASUB_RR || id == OP_AMOV_RR ||
-        id == OP_AADD_P8 || id == OP_ASUB_P8 || id == OP_AMOV_P8 || id == OP_AMOV_D16 || id == OP_AMOV_XAC) {
+        id == OP_AADD_P8 || id == OP_ASUB_P8 || id == OP_AMOV_P8 || id == OP_AMOV_D16 || id == OP_AMOV_XAC ||
+        id == OP_AADD_XAC || id == OP_ASUB_XAC) {
         return;
     }
     C55xRegs after = R;
@@ -1714,6 +1723,21 @@ static void exec_copr(C55x *s, const C55xInsn *in, uint32_t pc)
         load |= c55x_dread(s, y);
         break;
     }
+    case HWE_ME: {
+        uint32_t x, y;
+        uint64_t ac[2] = { R.ac[h.src], R.ac[h.dst] };
+        xy_pair(s, h.x, h.y, 1, &x, &y);
+        uint16_t c = c55x_dread(s, cmem_ea(s, h.cm, 1));
+        uint16_t xv = c55x_dread(s, x), yv = c55x_dread(s, y);
+        s->effects++;
+        if (!c55x_hwe_me(&s->hwe, h.k8, ac, xv, yv, c)) {
+            trap(s, pc, in, "a function of the video extensions that is not modelled");
+            return;
+        }
+        R.ac[h.src] = ac[0];
+        R.ac[h.dst] = ac[1];
+        return;
+    }
     case HWE_LOAD_LMEM: load = ld32(s, LMEM().addr); break;
     case HWE_LOAD_STORE: {
         uint32_t x;
@@ -1944,6 +1968,12 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
         } else {
             trap(s, pc, in, "AMOV XAC: register code not modelled");
         }
+        break;
+    }
+    case OP_AADD_XAC: case OP_ASUB_XAC: {       /* always linear [doubt: the ARnLC bits] */
+        int a = B(1) >> 4, d = B(2) >> 4;
+        uint32_t v = get_xa(s, a);
+        set_xa(s, d, (get_xa(s, d) + (in->id == OP_AADD_XAC ? v : -v)) & 0x7fffff);
         break;
     }
     case OP_AADD_RR: case OP_ASUB_RR: case OP_AMOV_RR: {
@@ -2284,9 +2314,6 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
         dd = (m >> 4) & 3;
         e = SMEM();
         uint16_t v = ea_read(s, e);
-        if (upd) {
-            R.t[3] = v;
-        }
         if (in->id == OP_MPYM_SMEM_AC) {
             R.ac[dd] = mac_result(s, dd, 0, mul17(s, sx16(v), ac_hi17(s, m & 3)), 0, r);
         } else if (in->id == OP_MPYM_T) {
@@ -2297,6 +2324,9 @@ static void exec(C55x *s, const C55xInsn *in, uint32_t pc, uint32_t next)
         } else {
             R.ac[dd] = mac_result(s, dd, ac_val(s, m & 3), mul17(s, sx16(v), sx16(R.t[(m >> 2) & 3])),
                                   in->id == OP_MASM_T, r);
+        }
+        if (upd) {
+            R.t[3] = v;                     /* last: Tx may be T3 itself, and it is the old one that is multiplied */
         }
         break;
     }
@@ -2792,7 +2822,7 @@ static int is_addr_phase(int id)
 {
     switch (id) {
     case OP_AADD_RR: case OP_ASUB_RR: case OP_AMOV_RR: case OP_AADD_P8: case OP_ASUB_P8: case OP_AMOV_P8:
-    case OP_AMOV_D16: case OP_AMOV_XAC: case OP_AMAR_SMEM: case OP_AMAR_XA:
+    case OP_AMOV_D16: case OP_AMOV_XAC: case OP_AADD_XAC: case OP_ASUB_XAC: case OP_AMAR_SMEM: case OP_AMAR_XA:
         return 1;
     default:
         return 0;
@@ -2882,6 +2912,10 @@ static int debug_stop(C55x *s, uint32_t pc)
 {
     for (int k = 0; k < 4; k++) {
         if (s->stop_pc[k] && s->stop_pc[k] == pc) {
+            if (s->stop_skip[k]) {
+                s->stop_skip[k]--;
+                continue;
+            }
             s->stop_pc[k] = 0;          /* once: a resume goes on */
             C55xInsn none;
             memset(&none, 0, sizeof(none));
@@ -3040,8 +3074,13 @@ static int step(C55x *s, int max, int debug)
     if (s->trapped) {
         return C55X_TRAP;
     }
-    uint32_t npc = s->npc;
+    uint32_t npc = s->npc, last = pc;   /* last: the unit that counts for the end of a block repeat */
     if (s->branched == 2) {             /* XCC false: skip the following unit */
+        /* it was fetched all the same, so a loop that ends with it goes on [verified: the Nokia 6630's AMR encoder writes its
+         * bits in an RPTBLOCAL that ends with XCC TC1 / MOV #1,*AR0] */
+        if (!R.loop_level || pc != (R.loop_level == 2 ? R.rea1 : R.rea0)) {
+            last = next;
+        }
         npc = next + get_unit(s, next)->len;
         s->branched = 0;
     }
@@ -3055,17 +3094,22 @@ static int step(C55x *s, int max, int debug)
         }
     }
     /* block repeat: after the last instruction (at REA) back to RSA while BRC > 0 [V spru371 BRAF text] */
-    if (R.loop_level && !s->branched && npc != pc) {
-        int lv = R.loop_level;
-        if (pc == (lv == 2 ? R.rea1 : R.rea0)) {
+    if (!s->branched && npc != pc) {
+        while (R.loop_level) {
+            int lv = R.loop_level;
+            if (last != (lv == 2 ? R.rea1 : R.rea0)) {
+                break;
+            }
             uint16_t *brc = lv == 2 ? &R.brc1 : &R.brc0;
             if (*brc) {
                 (*brc)--;
                 npc = lv == 2 ? R.rsa1 : R.rsa0;
-            } else {
-                R.loop_level--;
-                set_bit16(&R.st1, ST1_BRAF, R.loop_level != 0);
+                break;
             }
+            /* the inner loop is done; the outer one may end at the same instruction [V 6630 video encoder: its six blocks'
+             * forward DCT loops, RPTB and RPTBLOCAL both to 6C9Dh of the module] */
+            R.loop_level--;
+            set_bit16(&R.st1, ST1_BRAF, R.loop_level != 0);
         }
     }
     R.pc = npc & 0xFFFFFF;

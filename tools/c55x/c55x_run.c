@@ -12,6 +12,8 @@
  * -f  fast: whole slices through c55x_run, as the board does (no -b; -m/-l only between slices)
  * -a  each message, and the -l files due with it, waits for the DSP's answer to the one before, as the ARM driver does
  * -D  a line for each DMA channel that is started
+ * -R ROM  the mask ROM in front of the memory while the program has it on (tools/c55x/dsp_rom.py; it is not in a snapshot:
+ *     without it every table there reads as 0)
  * -b  stop when PC is reached the COUNTth time; -p registers at a PC; -w data writes; -t full trace; -r last N lines
  */
 #include "c55x.h"
@@ -24,7 +26,7 @@
 #define SLICE 19200                             /* as the board: 19200 instructions = 100 us */
 #define SLICE_US 100
 
-static uint8_t *mem;
+static uint8_t *mem, *rom;                      /* rom: 64 KB, little endian, at FF0000h while ST3_MPNMC is 0 */
 static C55Dma dma;
 static FILE *pcm;
 static int full_dma, quiet, fast, wait_answer, answers;
@@ -45,6 +47,9 @@ static uint16_t dr(void *o, uint32_t w)
 {
     (void)o;
     w = (w * 2) & 0xffffff;
+    if (rom && w >= 0xff0000 && !(c.r.st3 & ST3_MPNMC)) {
+        return rom[w - 0xff0000] | rom[w - 0xff0000 + 1] << 8;
+    }
     return mem[w] << 8 | mem[w + 1];
 }
 static void dw(void *o, uint32_t w, uint16_t v)
@@ -222,6 +227,14 @@ int main(int argc, char **argv)
         i++;
         if (!strcmp(o, "-o")) {
             pcm = fopen(a, "wb");
+        } else if (!strcmp(o, "-R")) {
+            FILE *f = fopen(a, "rb");
+            rom = malloc(0x10000);
+            if (!f || fread(rom, 1, 0x10000, f) != 0x10000) {
+                fprintf(stderr, "%s: not a 64 KB ROM\n", a);
+                return 1;
+            }
+            fclose(f);
         } else if (!strcmp(o, "-n")) {
             max = strtoull(a, NULL, 0);
         } else if (!strcmp(o, "-m") && nmsg < 512) {

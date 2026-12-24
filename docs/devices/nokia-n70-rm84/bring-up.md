@@ -12,7 +12,7 @@ Marks: **[V]** verified in the firmware or by a run, **[I]** inferred.
 stalls: first boot ~45 s since 2026-12-23 (../nokia-6630-rm1/bring-up.md "Boot time"; NOKIA logo while C: is formatted), then "Select current city", the Time and Date queries,
 the Active Standby home screen (clock, shortcut bar, "No calendar entries for today", Messag./Music softkeys), the Menu
 (F5) with its grid (Messaging, Contacts, Calendar, Radio, Gallery, Imaging, Clock, Web, My own), folders open (Imaging:
-Camera, Movie, RealPlayer, Img. print). No sound, network, SIM, DRM, secure environment or memory card. Clock: the RTC
+Camera, Movie, RealPlayer, Img. print). Sound with `--dsp c55x` (below). No network, SIM, DRM, secure environment or memory card. Clock: the RTC
 time read `19 0A` is answered with QEMU's clock in UTC (H-rm84-rtc, [docs/research/n70-rtc.md](../../research/n70-rtc.md));
 later boots skip the Time and Date queries. **Camera** (2026-11-28, test pattern, fresh boot): Imaging > Camera or
 hold F10 (0xE3) shows the viewfinder; F10 takes a 1600x1200 picture ("01012007", 56 kB, shown after the capture)
@@ -105,10 +105,16 @@ campdd, camldd). mednand.pdd is the same size as the 6630's (same chip table [I]
 | 10 | CTelServer panics USER 22 in NOKIATSY (0x5042288C) | the SIM reply `09 32` to `09 31 {3B ..}`: the TSY wants status 01 and the SIM message class's fields 0x7F = Mid(12,4) and 0x84 = Mid(16,60) (isimsg 0x5013CF64): a frame of 76 bytes, as the 9500's; the N-Gage form had 23 [V catch + Ghidra] | the 9500's `reply 09 31 32 len=70 3B 01` |
 | 11 | (keys, Menu) | ekeyp.dll (0x50085970) scans the 6630's matrix with the 6630's column words and scan-code table, plus row 4 col 2 = 0xE3 and row 5 col 2 = 0xBA [V Ghidra] | `RM84_KEYS` (`nokia6630_keys.h`), `rm1_keys_init(mpu, n70)`: city list, Time, Date, **the home screen**; F5 opens **the Menu grid** (the 6630's stall 25 fixes, `09 13` per sub-type and H-rm84-drmhelper, were already in) |
 
+## Sound: the phone's own DSP program (2026-12-24)
+
+`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
+src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. Off by default. The mask ROM is made at the first start from
+other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
+
 ## Next
 
 1. A second boot from a kept NAND (`--phone NAME` without `--fresh`): the 6630 faults there (its stall 26: DosServer,
    `23 04` item 0x133 and the MTC state change); check the N70 the same way.
 2. Unanswered modem requests (`02 06`, `02 16`, `09 BA`, `09 DE`, `08 01`, `31 11`, `31 30`, `43 07`, `5A 0D`, `54 0D`,
    `DB 01/05`, `17 2F`, `19 0A`, `D7 09`, `41 08`; the `38 0E` panic/trace reports): each only when something waits on it.
-3. Sound (DSP), network/SIM, DRM/secure environment, the memory card (medmmc.pdd), the camera cover switch (GPIO4 bit 5).
+3. Network/SIM, DRM/secure environment, the memory card (medmmc.pdd), the camera cover switch (GPIO4 bit 5).

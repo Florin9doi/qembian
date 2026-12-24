@@ -46,6 +46,12 @@ const C55xOp c55x_optab[] = {
      * the 770 image: 14 91 F1 = AMOV XAR1,XAR7, 14 B1 71 = AMOV XAR3,XCDP]; the other codes trap [doubt] */
     { "0001010E XXXX0001 XXXX0001", "AMOV XACsrc, XACdst", OP_AMOV_XAC },
     { "0001010E XXXX0001 XXXX1001", "AMOV XACsrc, XACdst (alt)", OP_AMOV_XAC },
+    /* the same with 0001 in the source's low bits: 23-bit pointers [verified: dis55 4.4.1 on the Nokia 6630's DSP
+     * program: 14 A1 B0 = AADD XAR2,XAR3, 14 A1 B2 = ASUB XAR2,XAR3] */
+    { "0001010E XXXX0001 XXXX0000", "AADD XACsrc, XACdst", OP_AADD_XAC },
+    { "0001010E XXXX0001 XXXX1000", "AADD XACsrc, XACdst (alt)", OP_AADD_XAC },
+    { "0001010E XXXX0001 XXXX0010", "ASUB XACsrc, XACdst", OP_ASUB_XAC },
+    { "0001010E XXXX0001 XXXX1010", "ASUB XACsrc, XACdst (alt)", OP_ASUB_XAC },
     { "0001010E FSSSxxxx FDDD0010", "ASUB TAx, TAy", OP_ASUB_RR },
     { "0001010E PPPPPPPP FDDD0100", "AADD P8, TAx", OP_AADD_P8 },
     { "0001010E PPPPPPPP FDDD0101", "AMOV P8, TAx", OP_AMOV_P8 },

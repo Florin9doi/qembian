@@ -106,6 +106,7 @@ typedef struct C55x {
     int idle;
     int trace;
     uint32_t stop_pc[4];            /* debugging: trap when PC reaches one of these (0 = unused) */
+    uint32_t stop_skip[4];          /* ... after this many earlier visits */
     uint32_t watch_lo, watch_hi;     /* debugging: a "WATCH" line for each data write in [lo, hi] (hi 0 = off) */
     uint32_t insn_pc;               /* debugging: PC of the unit being executed (for WATCH lines) */
     uint32_t probe_pc[8];           /* debugging: a "PROBE" trace line with registers when PC reaches one of these */

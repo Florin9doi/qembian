@@ -1,0 +1,85 @@
+--- a/hw/arm/omap1.c
++++ b/hw/arm/omap1.c
+@@ -1104,6 +1104,10 @@
+     return 0;
+ }
+ 
++/* qembian: a board's DSP: ARM_RSTCT1 and DSP_BOOT_CONFIG as the ARM last wrote them, at every write of either */
++void (*omap1_dsp_control)(uint16_t rstct1, uint16_t boot_config);
++static uint16_t omap1_dsp_boot_config;
++
+ static void omap_mpui_write(void *opaque, hwaddr addr,
+                             uint64_t value, unsigned size)
+ {
+@@ -1129,6 +1133,11 @@
+         OMAP_RO_REG(addr);
+         break;
+     case 0x18:  /* DSP_BOOT_CONFIG */
++        omap1_dsp_boot_config = value & 0xf;
++        if (omap1_dsp_control) {
++            omap1_dsp_control(s->clkm.arm_rstct1, omap1_dsp_boot_config);
++        }
++        break;
+     case 0x1c:  /* DSP_MPUI_CONFIG */
+         break;
+ 
+@@ -1274,12 +1283,22 @@
+ }
+ 
+ /* Dummy Traffic Controller's Memory Interface */
++/*
++ * qembian: the DSP's endianism conversion (bit 0 on, bit 1 word swap): with 3 in it TI's bridge writes the DSP's
++ * external memory with the 16-bit words in order, else with the halves of every 32 bits swapped. Only with a DSP: it
++ * read 0 before, and the boards that answer for the DSP were made for that layout.
++ */
++#define OMAP1_ENDIANISM 0x34
++
+ static uint64_t omap_tcmi_read(void *opaque, hwaddr addr,
+                                unsigned size)
+ {
+     struct omap_mpu_state_s *s = opaque;
+     uint32_t ret;
+ 
++    if (addr == OMAP1_ENDIANISM && omap1_dsp_control) {     /* EHWAOMAP.pdd reads it as a halfword */
++        return s->tcmi_regs[addr >> 2];
++    }
+     if (size != 4) {
+         qemu_log_mask(LOG_GUEST_ERROR, "%s: read at offset 0x%" HWADDR_PRIx
+                       " with bad width %d\n", __func__, addr, size);
+@@ -1353,6 +1372,12 @@
+         s->tcmi_regs[addr >> 2] = (value & 0xf) | (1 << 4);
+         break;
+ 
++    case OMAP1_ENDIANISM:
++        if (omap1_dsp_control) {
++            s->tcmi_regs[addr >> 2] = value & 3;
++            break;
++        }
++        /* fall through */
+     default:
+         OMAP_BAD_REG(addr);
+     }
+@@ -1777,6 +1802,9 @@
+             clk = omap_findclk(s, "dsp_ck");
+             omap_clk_canidle(clk, (~value >> 1) & 1);
+         }
++        if (omap1_dsp_control) {
++            omap1_dsp_control(s->clkm.arm_rstct1, omap1_dsp_boot_config);
++        }
+         return;
+ 
+     case 0x14:  /* ARM_RSTCT2 */
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -467,6 +467,11 @@
+ extern bool omap1610_os_timer_halfword;
+ /* qembian: the I2C controller's revision if not 0x11 (Nokia 770, patch 0053) */
+ extern uint8_t omap1610_i2c_revision;
++/*
++ * qembian: called at every write of ARM_RSTCT1 or the MPUI's DSP_BOOT_CONFIG, for a board that runs the DSP's program
++ * (patch 0054); a poll would miss the pulse that restarts it
++ */
++extern void (*omap1_dsp_control)(uint16_t rstct1, uint16_t boot_config);
+ /* qembian: ARM_IDLECT1 SETARM_IDLE reads back 0 after it idled the MPU (patch 0047) */
+ extern bool omap_clkm_setarm_idle_once;          /* qembian: keep the LCD controller on the 1610 path (omap1.c) */
+ /* qembian: a board-supplied chardev for UART n (n = 1 used), set before omap310_mpu_init */

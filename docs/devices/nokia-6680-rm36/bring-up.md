@@ -35,7 +35,13 @@ EUser RThread::Panic (ordinal 812) is 0x500CEB60 [V catch: FSCLIENT 25 below].
 | 1-3 | boot logo (earlier sessions) | the 6630's core patches at the 6630's addresses | H-rm36-* core patches at RM-36's (commit "6680 - boot logo") |
 | 4 | logo, then `38 0E` panic reports: `EComServer:ecom` USER 22 twenty times, then `EikSrvs:AppArcS` USER 21 | catch on RThread::Panic: first death at 44 s is EFile's loader thread, FSCLIENT 25 (efsrv 0x5010ADB4: TParse::Set of the name failed) on `"<7 garbage chars>Z:\System\Libs\phonetsy.tsy"`, the first line of `Z:\System\Data\Dll Preload list` (EFile InitCompleteThread, TFileText at 0x500F9A68) [V]. The TFileText buffer began 12 bytes before the file: the ROFx's entry for it says 0x324494, the core's 0x3244A0; the variant was built against another core (all core references 4..288 bytes short past 0x17E6D4, from compressed executables of other sizes) [V] | H-rm36-rofx-rebase (`rm1_nand.py` `rebase_rofx`): home city list, home screen, Menu grid |
 
+## Sound: the phone's own DSP program (2026-12-24)
+
+`--dsp c55x` (`ngage_phone.py`, `ngage_sess.py`) runs the phone's own DSP program on the C55x core (H-rm1-dsp-lle, H-rm1-dsp-rom in docs/hacks.md;
+src/c55x/README.md). Ring tones [V 0.9999 against ffmpeg]. Off by default. The mask ROM is made at the first start from
+other phones' images in `eka1/` (n800_2006 or n800_2007, rm12, a1000, n6708); the session's log says what is missing.
+
 ## Next
 
-As the 6630's "Next": a second boot from a kept NAND (`--flash`), sound (DSP), network/SIM, DRM. Whether a `.v27`
+As the 6630's "Next": a second boot from a kept NAND (`--flash`), network/SIM, DRM. Whether a `.v27`
 that matches this `.C0R` exists (it would make H-rm36-rofx-rebase unnecessary).

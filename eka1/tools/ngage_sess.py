@@ -40,6 +40,9 @@ def sdir(name):
     return ROOT / 'build/ngage' / ('sess-' + name)
 
 
+BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90')     # the BB5 phones whose DSP program runs (Rm1Phone .dsp in nokia9500.c)
+
+
 def qemu_failure(d):
     """The message for a QEMU that exited before its gdb stub answered: QEMU's own words (qemu.out)."""
     out = (d / 'qemu.out').read_text(errors='replace').strip() if (d / 'qemu.out').exists() else ''
@@ -132,14 +135,19 @@ class Daemon:
             print(time.strftime('%H:%M:%S'), *m, file=f)
 
     def dsp_rom(self):
-        """The mask ROM the N800 / N810's DSP programs take their MP3 and AMR tables from (tools/c55x/dsp_rom.py)."""
-        if self.a.dsp != 'c55x' or nr.M.get('machine') not in ('nokian800', 'nokian810'):
+        """The mask ROM the DSP programs of the N800 / N810 (MP3, AMR) and of the 6630's family (video, AAC, AMR) take
+        their tables from (tools/c55x/dsp_rom.py)."""
+        if self.a.dsp != 'c55x' or nr.M.get('machine') not in ('nokian800', 'nokian810', *BB5_DSP):
             return ''
         sys.path.insert(0, str(ROOT / 'tools/c55x'))
         import dsp_rom
-        p = dsp_rom.ensure()
-        if not p:
-            self.log('no DSP ROM (needs eka1/n800_2006 or n800_2007): MP3 and AMR will be silent in OS 2008')
+        bb5 = nr.M.get('machine') in BB5_DSP
+        p = dsp_rom.ensure_bb5() if bb5 else dsp_rom.ensure()
+        if bb5 and p != dsp_rom.OUT_BB5:
+            self.log('no video and AAC tables for the DSP ROM (needs eka1/rm12, the Nokia 7710): recorded video will be damaged')
+        if bb5 and not dsp_rom.OUT.exists() or not p:
+            self.log('no DSP ROM (needs eka1/n800_2006 or n800_2007): MP3 and AMR will be silent in OS 2008, the 6630 cannot '
+                     'record sound')
         return ',dsp-rom=%s' % p if p else ''
 
     def run(self):

@@ -13,7 +13,7 @@ its four gateway tasks, plays the start-up tune correctly and decodes video: the
 | `c55x_ops.c/.h` | Opcode table: all 393 rows of SPRU374G Table 6-1, transcribed |
 | `c55x.c` | Decoder (table compiled into mask/value per first byte) and interpreter |
 | `../../tests/c55x/` | Host tests (`make -C tests/c55x check`) |
-| `c55x_fused.c`, `c55x_fused_tab.h` | The fused parallel pairs 88h-8Fh, rebuilt into their two instructions |
+| `c55x_fused.c`, `c55x_fused.h` | The fused parallel pairs 88h-8Fh, rebuilt into their two instructions |
 | `c55x_hwe.c/.h` | The video extensions behind COPR: 8x8 IDCT, half-pel interpolation |
 | `c55x_boot.h` | When the board may start the DSP |
 | `../qemu-ngage/hw/arm/nokia770_dsp.c` | The 770's board side: mailbox, timer, McBSP1 to QEMU audio, debug options |
@@ -21,6 +21,14 @@ its four gateway tasks, plays the start-up tune correctly and decodes video: the
 | `../../tools/c55x/c55x_scan.c` | Decodes a DSP image's code (TI COFF) and reports coverage and branch checks |
 | `../../tools/c55x/c55x_run.c` | Replays a memory snapshot of the 770's DSP on the host: traces, probes, sound to a file |
 | `../../tools/c55x/c55x_vec.c`, `spru374_check.py` | Runs the worked examples of SPRU374G against the core |
+
+| `../qemu-ngage/hw/arm/nokia770_dsp_bb5.h` | The BB5 phones' level 2.1 interrupts and SSI (voice and sound path) |
+| `../../tools/c55x/doff2coff.py`, `dsp_rom.py` | DSP programs out of a phone's image; the DSP's mask ROM tables |
+
+**BB5 phones** (Nokia 6630, 6680, N70, N72, N90; `--dsp c55x`): their DSP/BIOS Bridge loads the program and its nodes itself. Ring
+tones equal ffmpeg's decode (correlation 0.9999; the N72's HE-AAC tone only below 8.5 kHz, the core decodes no SBR; the N90's mono tone
+differs by a constant quarter of a sample, its resampler's). The 6630 records video, with sound that is **bit-exact** AMR 12.2 against
+opencore-amrnb. Not in real time while the video encoder runs, see "Next steps" 1.
 
 ## Sources
 
@@ -136,6 +144,7 @@ Board options (environment): `N770_C55X_TRACE=1|ring`, `N770_C55X_STOP`, `N770_C
   command HH (`c62` = the first TADD, `c3005` with the task number); with `+` before the colon, again before each later
   message until the DSP stops;
 - `N770_C55X_SNAPTRAP=FILE`: the same when a trap stops the DSP;
+- `N770_C55X_MIC=FILE` (BB5): the microphone, raw 16-bit mono at 8 kHz, looped; without it silence;
 - `N770_C55X_PCM=FILE`: the frames sent to the codec, raw 16-bit stereo at 48 kHz.
 
 `c55x_run` replays a snapshot in seconds instead of a 70 s boot (options in its source; `-D` logs each DMA start). `make
@@ -166,6 +175,15 @@ Each has a regression test in `tests/c55x/test_c55x.c`.
 | Video: dots every 16 lines | COPR 2Bh (the IDCT's input overlaps its output) ignored |
 | Video: green stripe at the right edge | `*AR2+` and `*AR2(T0)` in one instruction: the second address came after the first one's step |
 
+The BB5 phones' AMR encoder (2026-12-24; `test_c55x.c` has a test per row). Found by comparing the recorded frames with opencore-amrnb's
+for the same samples, parameter by parameter; `c55x_run -R ROM` replays a snapshot with the mask ROM in place (it is not in a snapshot):
+
+| Seen | Cause |
+|---|---|
+| Recorded sound is noise, `Az_lsp` finds no roots | `*AR2+` as Xmem **and** Ymem stepped the pointer twice and Ymem read the next word |
+| LSF indices nearly all 0 | a block repeat was left when XCC skipped its last instruction, so parameters lost the bits after their first 0 |
+| Pitch lags too short, level halved | `MPYM T3 = Smem, T3, ACx` multiplied by the new T3 |
+
 ### 88h–8Fh: fused parallel pairs [verified: dis55/masm55 4.4.1]
 
 They are in no TI opcode table (SPRU374G, SWPU067E Table 6-1), but they are real. TI's assembler encodes some
@@ -173,15 +191,9 @@ common parallel pairs as one opcode of 4–7 bytes, with the fields of the two i
 re-coded. For example, `8E 21 8B 10 C5 60` = `MOV XAR4,dbl(*AR1) || AADD T2,AR0` (the old stop at 101700h in
 `_DEV_match`), and `8C 21 97 14 02` = `MOV T3,*AR1 || AADD #2,AR1`.
 
-How the table was derived:
-- `tools/c55x/fused_gen.py` uses TI's C5500 CGT (installed locally, never in the repo). It takes the listing's
-  pairs plus operand and pointer-mode mutations, assembles each pair and each half with masm55, and maps every
-  bit of the two ordinary encodings to a fused bit, a constant or a lookup over up to 4 fused bits.
-- Pairs that masm55 refuses (`Illegal Parallel Pair`, and `AMOV XARx,XARy` syntax) come from dis55 on bit-flip
-  variants of the image's own instructions.
-- The output is `c55x_fused_tab.h`: 188 forms, from the listings of the 770, N800 and N810 (all modules); pairs are 4-7 bytes.
-- `c55x_fused.c` rebuilds the two instructions; the core runs them as an ordinary pair. A bit pattern outside the
-  derived forms still traps.
+The word is regular, so `c55x_fused.c` rebuilds the two instructions by a rule (its head comment has the layout) and the core
+runs them as an ordinary pair; the generated table of 188 forms is gone. `tools/c55x/fused_check.py` checks the rule against
+dis55 on random words and on listings, so it does not depend on which phones' programs were read.
 
 **Oracle** (`make -C tests/c55x oracle`, skipped without the CGT; it runs dis55 on the image):
 - Instruction lengths: before, 307 of 35,397 lines differed (280 fused, 27 rarer fused forms); after, 0.
@@ -198,8 +210,9 @@ How the table was derived:
 
 1. **Speed.** Video needs about 80 million instructions per DSP second [inferred: instructions / DSP time of a run];
    the core does about 20 million per host second (i9-9820X). The profile is flat, so tuning gives little: it needs
-   threaded code or a translator. Parallel pairs still copy and merge the whole register set.
-2. Recording: McBSP1 receive gives silence.
+   threaded code or a translator. A 6630 recording video needs about 33 million per second [inferred: 3,300 a slice of 100 us]: a 10.8 s
+   clip got 3.8 s of sound, with no sample lost. Parallel pairs still copy and merge the whole register set.
+2. Recording: McBSP1 receive gives silence (770); the BB5 phones have `N770_C55X_MIC`, no host microphone yet.
 3. I/O still only stored and logged: 0E00h-0E02h (DMA, global), 1400h/1403h, 2803h, 2C00h, 3000h, 3400h-3404h
    (watchdog), 4000h-4004h.
 4. The N800 and N810 (OMAP2420) run their programs too, MP3 at about 0.33 of real time. `lmsf` (87251461h, 87251261h; in the

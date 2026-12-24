@@ -190,7 +190,8 @@ def parse_bytes(raw):
     if h['comp'] == 0:
         img = raw
     elif h['comp'] == KUidCompressionDeflate:
-        img = raw[:hsize] + inflate(raw, hsize, h['uncomp'])
+        # an EKA1 header ends at 0x7C, where the size word is; the stream follows it
+        img = raw[:hsize] + inflate(raw, max(hsize, 128), h['uncomp'])
     elif h['comp'] == KUidCompressionBytePair:
         # f32 sf_pgcompr: code, then the rest (data, imports, relocations), each an IndexTableHeader
         # {iSizeOfData, iDecompressedSize, TUint16 iNumberOfPages}, the TUint16 page sizes, the pages
