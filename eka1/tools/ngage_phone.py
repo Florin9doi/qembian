@@ -279,6 +279,11 @@ S60V3_SIDE = {m: [('Key ' + c, 'f%d' % (9 + i)) for i, c in enumerate(v[1].split
 S60V3_KEYS = {**BB5_KEYS, **{getattr(Qt.Key, 'Key_F%d' % n): 'f%d' % n for n in range(9, 18)}}
 S60V3_BUTTONS = {m: [row[:] for row in BB5_BUTTONS] + [k[i:i + 3] for i in range(0, len(k), 3)] for m, k in S60V3_SIDE.items()}
 
+# The small display outside the fold / flip, and the contact that tells the phone it is closed: 'module:line', 1 = open
+S60V3_COVER = {'nokian92': ((128, 36), '31:'), 'nokian71': ((98, 70), '10:')}
+# Nokia E70 unfolded (nokiae70_kbd.c): letters from the PC's keyboard; Alt = Chr, F6 = Shift.
+E70_QWERTY = {**QWERTY, Qt.Key.Key_NumberSign: 'f8', Qt.Key.Key_Minus: 'minus', Qt.Key.Key_Control: 'ctrl_r', Qt.Key.Key_Alt: 'ctrl'}
+
 RM84_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Camera', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
 
 # Nokia N90 (nokia6630_keys.h RM42_KEYS). The capture key has two contacts: half pressed (f14) focuses, fully pressed
@@ -425,6 +430,8 @@ class Phone(QtWidgets.QWidget):
             size = S60V3[model][0]
             self.views = [('screen', {}, size, max(1, scale // 2 + scale % 2) if size[0] > 320 else scale)]
             self.host_keys = S60V3_KEYS
+            if model in S60V3_COVER:
+                self.views.insert(0, ('cover', {'device': 'cover'}, S60V3_COVER[model][0], scale))
         elif model in ('nokia6630', 'nokia6680'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
@@ -491,6 +498,13 @@ class Phone(QtWidgets.QWidget):
             self.slide.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.slide.clicked.connect(self.toggle_slide)
             lay.addWidget(self.slide)
+        self.unfolded = False
+        if model in S60V3_COVER or model == 'nokiae70':
+            self.fold_open = model != 'nokiae70'        # as the board starts
+            self.fold = QtWidgets.QPushButton('Close fold' if self.fold_open else 'Unfold keyboard')
+            self.fold.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.fold.clicked.connect(self.toggle_fold)
+            lay.addWidget(self.fold)
         if model == 'nokia6260':
             row = QtWidgets.QHBoxLayout()
             row.addWidget(QtWidgets.QLabel('Fold/swivel:'))
@@ -689,6 +703,34 @@ class Phone(QtWidgets.QWidget):
             img = img.transformed(QtGui.QTransform().rotate(-90))
         return img
 
+    def toggle_fold(self):
+        """The N92's / N71's fold (a contact on a GPIO line), the E70's fold-out keyboard (nokiae70_kbd.c)."""
+        new = not self.fold_open
+        try:
+            if self.model == 'nokiae70':
+                r = self.qmp.cmd('qom-set', path='/machine', property='unfolded', value=new)
+            else:
+                r = self.qmp.cmd('qom-set', path='/machine', property='gpio-in', value=S60V3_COVER[self.model][1] + str(int(new)))
+        except OSError as err:
+            self.status.setText('fold: %s' % err)
+            return
+        if 'error' in r:
+            self.status.setText('fold: %s' % r['error'])
+            return
+        self.fold_open = new
+        if self.model != 'nokiae70':
+            self.fold.setText('Close fold' if new else 'Open fold')
+            return
+        self.fold.setText('Fold keyboard' if new else 'Unfold keyboard')
+        self.unfolded = new
+        for code in sorted(self.held):                  # the other key map would never release them
+            self.key(code, False)
+        self.held.clear()
+        self.host_keys = E70_QWERTY if new else S60V3_KEYS
+        (w, h), sc = self.views[0][2:]
+        self.labels[0].setFixedSize(*((h * sc, w * sc) if new else (w * sc, h * sc)))
+        QtCore.QTimer.singleShot(0, self.adjustSize)
+
     def toggle_slide(self):
         """The 7650's keypad slide (ngage_keys.c, H-nhl2-slide); the 6680/N70/N72 lens cover (nokia9500.c)."""
         try:
@@ -726,6 +768,9 @@ class Phone(QtWidgets.QWidget):
                 w, h = img.width(), img.height()
             if not img.isNull() and self.model == 'nokian90':
                 img = self.n90_image(name, img)
+                w, h = img.width(), img.height()
+            if not img.isNull() and self.unfolded:      # the E70 held sideways: its landscape picture runs up the panel
+                img = img.transformed(QtGui.QTransform().rotate(-90))
                 w, h = img.width(), img.height()
             if not img.isNull():
                 label.setPixmap(QtGui.QPixmap.fromImage(img).scaled(

@@ -34,6 +34,7 @@
  * request's data bytes 2..3 (16-bit words, big-endian) at 8000 words a second. `cancel`: the request drops
  * the frames still held back for the same resource and object (a stop: a late "block done" would reach the next
  * sound). The board asks ngage_isi_next_due when to look again. Regression rm51_agentv_sound_loop.
+ * `once`: the same answer to an earlier request is dropped if it still waits. Regression rm10_two_tone_ends.
  *
  * Indications the modem sends by itself: `ind UNIT OBJ RES MSG BYTES...`, queued when that
  * unit's channel opens (receiver object OBJ, transaction id 0).
@@ -93,6 +94,7 @@ typedef struct {
     uint8_t rtc_at;             /* "rtc": 1 + data position of the 7 date/time bytes; 0 = none */
     bool pcm;                   /* "pcm": held back for the sound block's length */
     bool cancel;                /* "cancel": drops the held-back frames of this resource and object */
+    bool once;                  /* "once": drops this answer's undelivered twins, same resource, object and message */
     int media, sobj;            /* "media=XX", "sobj=XX": override the media byte / sender object; -1 = mirror */
     int robj;                   /* "robj=XX": another receiver object (a reply+ to a third party); -1 = the requester */
 } NgageIsiReply;
@@ -345,6 +347,10 @@ void ngage_isi_load(const char *path)
                 r.pcm = true;
                 continue;
             }
+            if (!strcmp(*w, "once")) {
+                r.once = true;
+                continue;
+            }
             if (!strcmp(*w, "cancel")) {
                 r.cancel = true;
                 continue;
@@ -446,6 +452,23 @@ static void drop_held(NgageIsiChan *c, const uint8_t *req)
         NgageIsiMsg *m = *q;
 
         if (m->due && m->c == c && m->b[3] == req[3] && m->b[6] == req[7]) {
+            *q = m->next;
+            g_free(m);
+        } else {
+            q = &m->next;
+        }
+    }
+}
+
+/* "once": an answer of this message to the requester that still waits is replaced by the coming one */
+static void drop_twins(NgageIsiChan *c, const uint8_t *req, uint8_t msg)
+{
+    NgageIsiMsg **q = &queue;
+
+    while (*q) {
+        NgageIsiMsg *m = *q;
+
+        if (m->c == c && m->b[3] == req[3] && m->b[6] == req[7] && m->b[9] == msg) {
             *q = m->next;
             g_free(m);
         } else {
@@ -586,6 +609,9 @@ static void on_send(NgageIsiChan *c, unsigned unit, const uint8_t *b, uint32_t l
         if (r && c) {
             if (r->cancel) {
                 drop_held(c, b);
+            }
+            if (r->once) {
+                drop_twins(c, b, r->resp);
             }
             enqueue(c, b, len, r);
             /* reply+ RES REQ RESP ...: further frames for the same request, in table order */

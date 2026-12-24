@@ -95,6 +95,30 @@ static void test_isa_devices_swapped(void)
     assert(got[1] == 0x34 && got[2] == 0x12);
 }
 
+/*
+ * Regression "rm10_two_tone_ends" (Nokia E70, folding the keyboard while a key tone began): 77 01 (play) and 77 07 (stop)
+ * came before the first answer was taken; the phone got 77 09 (ended) twice, AudioServer.dll closed its stream twice and
+ * the kernel restarted the phone.
+ */
+static void test_rm10_two_tone_ends(void)
+{
+    static const uint8_t play[] = { 0, 0, 0, 0x7d, 6, 0, 0, 0x24, 0, 0x01, 0, 0 };
+    static const uint8_t stop[] = { 0, 0, 0, 0x7d, 6, 0, 0, 0x24, 0, 0x07, 0, 0 };
+    static const uint8_t other[] = { 0, 0, 0, 0x7d, 6, 0, 0, 0x25, 0, 0x01, 0, 0 };
+
+    load("reply 7D 01 09 00 00\nreply 7D 07 09 00 00 once\n");
+    ngage_isi_isa_send(play, sizeof(play));
+    ngage_isi_isa_send(other, sizeof(other));
+    ngage_isi_isa_send(stop, sizeof(stop));
+    assert(fetch() && got[6] == 0x25);          /* another object's answer stays */
+    assert(fetch() && got[6] == 0x24 && got[9] == 0x09);
+    assert(!fetch());
+    ngage_isi_isa_send(play, sizeof(play));     /* the first one was taken: the stop has its own */
+    assert(fetch());
+    ngage_isi_isa_send(stop, sizeof(stop));
+    assert(fetch() && !fetch());
+}
+
 /* the ISA pseudo channel stays ready after a delivery (the NOS can always hand frames up) */
 static void test_isa_always_ready(void)
 {
@@ -707,6 +731,7 @@ int main(void)
     test_isa_reply_sender_object();
     test_isa_devices_swapped();
     test_isa_always_ready();
+    test_rm10_two_tone_ends();
     test_isa_unanswered();
     test_isa_short_frame();
     test_isa_subscription_indications();

@@ -26,11 +26,12 @@
 
 #define RAM_W 132
 #define RAM_H 132
-#define VIS   130                   /* the visible square, from row and column 1: the 9500 and the N90 alike */
+#define VIS   130                   /* the visible square of the 9500 and the N90, from row and column 1 */
 
 typedef struct {
     QemuConsole *con;
     bool rotates;                   /* the N90: MADCTL MV turns the picture */
+    int w, h, x0, y0;               /* the visible part of the controller RAM */
     uint8_t cmd;
     unsigned nparam;
     int xs, xe, ys, ye, x, y;
@@ -195,25 +196,25 @@ static bool cover_update(void *opaque)
     }
     s->dirty = false;
     d = surface_data(surf);
-    for (unsigned y = 0; y < VIS; y++) {
-        for (unsigned x = 0; x < VIS; x++) {
+    for (int y = 0; y < s->h; y++) {
+        for (int x = 0; x < s->w; x++) {
             uint32_t rgb = 0;
 
             if (s->on && !s->sleep) {
-                unsigned sx = rot90 ? y : x;
-                unsigned sy = rot90 ? (VIS - 1 - x) : y;
+                int sx = rot90 ? y : x;
+                int sy = rot90 ? (s->w - 1 - x) : y;
 
-                rgb = s->ram[(sy + 1) * RAM_W + sx + 1];
+                rgb = s->ram[(sy + s->y0) * RAM_W + sx + s->x0];
                 if (s->idle) {                      /* IDMON: 8 colours (1 bit per channel) */
                     rgb = ((rgb & 0x800000) ? 0xff0000 : 0) |
                           ((rgb & 0x008000) ? 0x00ff00 : 0) |
                           ((rgb & 0x000080) ? 0x0000ff : 0);
                 }
             }
-            d[y * VIS + x] = rgb;
+            d[y * s->w + x] = rgb;
         }
     }
-    qemu_console_update(s->con, 0, 0, VIS, VIS);
+    qemu_console_update(s->con, 0, 0, s->w, s->h);
     return true;
 }
 
@@ -242,11 +243,15 @@ static void cover_register(void)
 }
 type_init(cover_register)
 
-static Ra2Cover *cover_create(void)
+static Ra2Cover *cover_create(int w, int h, int x0, int y0)
 {
     Ra2Cover *s = g_new0(Ra2Cover, 1);
     DeviceState *dev = qdev_new(TYPE_RA2_COVER);
 
+    s->w = w;
+    s->h = h;
+    s->x0 = x0;
+    s->y0 = y0;
     s->colmod = 3;
     s->xe = RAM_W - 1;
     s->ye = RAM_H - 1;
@@ -254,22 +259,29 @@ static Ra2Cover *cover_create(void)
     qdev_set_id(dev, g_strdup("cover"), &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     s->con = qemu_graphic_console_create(dev, 0, &cover_ops, s);
-    qemu_console_resize(s->con, VIS, VIS);
+    qemu_console_resize(s->con, w, h);
     ra2_cover = s;
     return s;
 }
 
 void ra2_cover_init(struct omap_mpu_state_s *mpu)
 {
-    Ra2Cover *s = cover_create();
+    Ra2Cover *s = cover_create(VIS, VIS, 1, 1);
 
     omap_uwire_attach(mpu->microwire, 0, cover_send, cover_receive, s);
 }
 
 void n90_cover_init(void)
 {
-    Ra2Cover *s = cover_create();
+    Ra2Cover *s = cover_create(VIS, VIS, 1, 1);
 
     s->rotates = true;
     rm1_spi_attach(1, cover_send, s);
+}
+
+/* The clamshells N92 and N71: a small panel with the same commands (16 bpp), on SPI device dev; the visible part is
+ * the window the phone writes [V run] */
+void rm227_cover_init(unsigned dev, int w, int h, int x0, int y0)
+{
+    rm1_spi_attach(dev, cover_send, cover_create(w, h, x0, y0));
 }

@@ -1,0 +1,46 @@
+OMAP I2C: the status register of the OMAP16xx is cleared by writing ones, as on the OMAP2 (opt-in).
+The Nokia E70's i2c.dll handles an interrupt by reading STAT and writing the bit back. QEMU treats the register as read-only
+on an OMAP1, where IV acknowledges, so the first transfer to the keyboard controller never ended [V run].
+
+--- a/hw/i2c/omap_i2c.c
++++ b/hw/i2c/omap_i2c.c
+@@ -59,6 +59,7 @@
+     QEMUTimer *ardy;        /* qembian: the end of the transfer on the wire */
+     int64_t hold_until;     /* qembian: a slave holds the clock line until then (omap_i2c_hold) */
+     uint8_t hold_addr;
++    bool stat_w1c;          /* qembian: STAT is cleared by writing ones (omap_i2c_set_stat_w1c) */
+ };
+ 
+ #define OMAP2_INTR_REV  0x34
+@@ -356,7 +357,7 @@
+         break;
+ 
+     case 0x08:  /* I2C_STAT */
+-        if (s->revision < OMAP2_INTR_REV) {
++        if (s->revision < OMAP2_INTR_REV && !s->stat_w1c) {
+             OMAP_RO_REG(addr);
+             return;
+         }
+@@ -582,6 +583,11 @@
+     }
+ }
+ 
++void omap_i2c_set_stat_w1c(DeviceState *dev)
++{
++    OMAP_I2C(dev)->stat_w1c = true;
++}
++
+ void omap_i2c_set_iclk(OMAPI2CState *i2c, omap_clk clk)
+ {
+     i2c->iclk = clk;
+--- a/include/hw/arm/omap.h
++++ b/include/hw/arm/omap.h
+@@ -346,6 +346,8 @@
+ I2CBus *omap_i2c_bus(DeviceState *omap_i2c);
+ /* qembian: transfers take their time on the wire; clock_hz: the functional clock (patch 0060) */
+ void omap_i2c_set_timed(DeviceState *omap_i2c, uint32_t clock_hz);
++/* qembian: an OMAP16xx controller whose driver acknowledges STAT bits by writing them (S60 3rd's i2c.dll) */
++void omap_i2c_set_stat_w1c(DeviceState *omap_i2c);
+ /* qembian: with omap_i2c_set_timed, transfers to addr end after until_ns (virtual time) at the earliest */
+ void omap_i2c_hold(DeviceState *omap_i2c, uint8_t addr, int64_t until_ns);
+ 

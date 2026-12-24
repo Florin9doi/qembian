@@ -26,6 +26,7 @@ import argparse, json, os, re, pathlib, select, signal, socket, struct, subproce
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ngage_run as nr  # noqa: E402
+import n91_hdd  # noqa: E402
 
 ROOT = nr.ROOT
 SDRAM, SDRAM_SIZE = 0x0A000000, 0x01000000
@@ -137,6 +138,7 @@ class Daemon:
         s_ = socket.socket(); s_.bind(('127.0.0.1', 0)); port = s_.getsockname()[1]; s_.close()
         mach = nr.machine_arg(nr.M) + (',ppm=%s' % a.ppm if a.ppm else '') + (',isi=%s' % a.isi if a.isi else '') \
             + (',flash=%s' % a.flash if a.flash else '') + (',mmc=%s' % a.mmc if a.mmc else '') + (',mmc2=%s' % a.mmc2 if a.mmc2 else '') \
+            + (',hdd=%s' % n91_hdd.beside(a.flash) if a.model == 'nokian91' and a.flash else '') \
             + (',nos=%s' % a.nos if a.nos else '') + (',dsp=%s' % a.dsp if a.dsp else '') + nr.dsp_rom(a.dsp, self.log) + (',sim=%s' % a.sim if a.nos == 'real' and a.sim else '')
         # a udp IR link is the board's own socket (irda=): QEMU's udp chardev froze the phone once its peer exited
         irda_udp = a.irda.startswith('udp:')

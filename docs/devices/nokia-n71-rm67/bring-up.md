@@ -14,7 +14,7 @@ boot from the kept flash goes straight to the home screen and Menu [V run].
     python3 eka1/tools/ngage_phone.py --model nokian71 --phone NAME [--fresh]     # the window
     python3 eka1/tools/ngage_sess.py -s NAME --model nokian71 --flash FILE start  # a session
 
-Not there: the camera, infrared, Bluetooth, the memory card, network and SIM, a picture of the cover display. Not checked: sound.
+Not there: the camera, infrared, Bluetooth, the memory card, network and SIM. Not checked: sound.
 
 ## The images
 
@@ -26,8 +26,8 @@ Not there: the camera, infrared, Bluetooth, the memory card, network and SIM, a 
 | What | Nokia N71 |
 |---|---|
 | NAND | small pages (98/78, 8192 blocks); ROFS 0xA70000, ROFX 0x2270000, C: 0x3000000 [V addresses; I which chip] |
-| display | 240x320 DCS panel on SoSSI; the cover display on SPI device 1 is not shown |
-| contacts (switch.dll's table) | GPIO 10 the lid (high = open), GPIO 44 a side key (E6) [V table]. The board: lid open |
+| display | 240x320 DCS panel on SoSSI; the cover display on SPI device 1: 98x70, 16 bpp, DCS [V run] (`nokia9500_cover.c`), the window's left picture |
+| contacts (switch.dll's table) | GPIO 10 the lid (high = open), GPIO 44 a side key (E6) [V table]. The board: lid open; the window's "Close fold" button moves line 10 |
 | Wi-Fi | none |
 | modem replies, secure ROM, clocks | the E61i's |
 
@@ -39,6 +39,7 @@ A contact can be moved while the phone runs: `ngage_sess.py -s NAME mon "qom-set
 |---|---|
 | Only the cover display on | the lid read closed [V] |
 | The cover display set up again about twice a second | its status read answered 0, as on the N92 ([../nokia-n92-rm100/bring-up.md](../nokia-n92-rm100/bring-up.md)) [V] |
+| Cover display: lower rows still show the start-up picture | seen once when the lid was closed, opened and closed within seconds of a boot; complete in the other runs [doubt: the phone's own drawing or ours] |
 
 ## Keys
 

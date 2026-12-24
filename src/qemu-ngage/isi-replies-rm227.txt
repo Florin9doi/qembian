@@ -97,7 +97,7 @@ reply 1C 2D 2E 01 01 00 00 00 01 01 06 00 00 00 00     # asc.dll (DMS, object 0x
 reply 19 0A 0B 01 02 01 0C 01 00 rtc 00 04 04 01 00       # RTC time read (custom.ldd, object 0x40: sets the clock from sb 01, which it reads at frame [12] unwalked; NokiaDSY, object 0x18: sb 04 byte 2 = 1 valid -> no time query): [10] 01 OK, [11] 2 sub-blocks, sb 01 {01 0C 01 format 00 = date and time, YYYY MM DD hh mm ss (rtc: QEMU's -rtc clock as UTC), 00}, sb 04 {04 04 01 00} [V code + run, docs/research/n70-rtc.md]; universal time: the phone adds the home city's offset [V N72 run]
 # Audio routing before every DevSound play or recording, as on the 6630 (isi-replies-rm1.txt); unanswered, the DMS asked
 # the DSP for nothing and a ring tone preview was silent [V run, N70 / N72 / N90]
-reply 77 07 09 00 00                                      # audio route release, N95: replies-bb5.txt [I here]
+reply 77 07 09 00 00 once                                 # one 09 for a play and its stop: with both, the audio server closed the stream twice and the phone restarted [V run, E70]; audio route release, N95: replies-bb5.txt [I here]
 # The modem's secure record storage (Walletsecurestorage.dll, object 0x0C): UNIPERTAR.EXE, the DRM rights server, keeps
 # its database key there and did not start while `41 08` was unanswered; every DRM client then waited 15 s (10 tries,
 # 1.5 s apart). H-rm1-secstore, ngage_secstore.h, docs/research/rm1-secstore.md

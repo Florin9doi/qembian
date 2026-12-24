@@ -14,7 +14,7 @@ boot from the kept flash goes straight to the home screen and Menu [V run].
     python3 eka1/tools/ngage_phone.py --model nokian91 --phone NAME [--fresh]     # the window
     python3 eka1/tools/ngage_sess.py -s NAME --model nokian91 --flash FILE start  # a session
 
-Not there: the camera, infrared, Bluetooth, the memory card, Wi-Fi traffic, network and SIM, the hard disk. Not checked: sound.
+Not there: the camera, infrared, Bluetooth, the memory card, Wi-Fi traffic, network and SIM. Not checked: sound.
 
 ## The images
 
@@ -27,7 +27,7 @@ Not there: the camera, infrared, Bluetooth, the memory card, Wi-Fi traffic, netw
 |---|---|
 | NAND | small pages (98/78, 8192 blocks); ROFS 0xB80000, ROFX 0x1F90000, C: 0x3000000 [V addresses; I which chip] |
 | display | 176x208 DCS panel on SoSSI, as the 6630 |
-| contacts (switch.dll's table) | GPIO 32 (EF / F0): low = keys locked; GPIO 31 (A8 / A9, active low) [V table, run]; GPIO 5 the hard disk's ready line. The board: 32 high, the rest low |
+| contacts (switch.dll's table) | GPIO 32 (EF / F0): low = keys locked; GPIO 31 (A8 / A9, active low) [V table, run]; GPIO 5 the hard disk's ready line. The board: 32 high, 31 low, 5 high with a disk |
 | Wi-Fi | the E61i chip model, no radio behind it |
 | modem replies, secure ROM, clocks | the E61i's |
 
@@ -38,7 +38,20 @@ A contact can be moved while the phone runs: `ngage_sess.py -s NAME mon "qom-set
 | Symptom | Cause |
 |---|---|
 | Keys dead, white screen | line 32 low: locked [V] |
-| Stands still with GPIO 5 high | the phone then polls the second MMC controller (0xFFFB7C00) for its hard disk, which is not modelled; the line rests low = no disk [V] |
+| Stands still with GPIO 5 high | the phone then polls the second MMC controller (0xFFFB7C00) for its hard disk [V]: now there |
+| NOKIA logo for ever, CPU busy, with the disk | MEDHDD.PDD asks eGMeter.dll for the accelerometer until it answers [V]: now there, below |
+| "Hard drive" opens by itself at every start, "Battery low" | the phone's own check: SysAp writes `C:\HDD_NSI.TMP` when it is switched off properly; DiskUtilApp.exe scans the disk at the next start when the file is missing [V strings]. Closing the emulator is pulling the battery. [doubt] Why the battery is too low for the scan |
+
+## The hard disk
+
+An ATA drive behind SDIO commands on the second MMC controller (IRQ 74, DMA requests 54 / 55, ready line GPIO 5):
+`nokia6630_hdd.h` has the registers and commands [V code], `nokia6630_hdd.c` the device. The phone mounts it as E:, one FAT32
+volume without a partition table. The image is `PHONE.hdd` next to `PHONE.flash`, made by `eka1/tools/n91_hdd.py` when there is
+none: 8 GB, sparse. `--fresh` keeps it. Look inside (phone stopped) with `mdir -i PHONE.hdd ::/`. The phone's files on it survive
+a restart [V run].
+
+The accelerometer that parks the drive in a fall is an LIS3LV02DL on I2C address 0x1D, its pin on GPIO 33 [I: registers and
+self-test limits in eGMeter.dll]: `nokia6630_accel.h`; the phone lies still.
 
 ## Keys
 

@@ -34,6 +34,28 @@ class Inputs(unittest.TestCase):
                 self.assertTrue(v, r.stdout[-300:] + r.stderr[-600:])
                 self.assertEqual(int(v[-1].split()[-1], 16) >> bit & 1, level, m)
 
+    def monitor(self, model, *cmds):
+        M = ngage_run.MODELS[model]
+        if not QEMU.exists() or not M['rom'].exists():
+            self.skipTest('no build or ROM')
+        r = subprocess.run([str(QEMU), '-M', '%s,ppm=%s' % (model, M['ppm']), '-bios', str(M['rom']), '-S', '-display', 'none',
+                            '-serial', 'none', '-monitor', 'stdio'], input='\n'.join(cmds) + '\nquit\n',
+                           capture_output=True, text=True, timeout=40)
+        return r.stdout
+
+    def test_e70_unfolds(self):
+        out = self.monitor('nokiae70', 'qom-set /machine unfolded true', 'xp /1hx %#x' % GPIO[0])
+        v = [ln for ln in out.splitlines() if ln.startswith(('%016x:' % GPIO[0], '%08x:' % GPIO[0]))]
+        self.assertEqual(int(v[-1].split()[-1], 16) >> 9 & 1, 0, out[-300:])
+
+    def test_cover_displays(self):
+        """Bug: the N92's and N71's cover display could not be seen (no console for it)."""
+        import tempfile
+        for m, size in (('nokian92', b'128 36'), ('nokian71', b'98 70')):
+            with self.subTest(m), tempfile.TemporaryDirectory() as d:
+                self.monitor(m, 'screendump %s/c.ppm cover' % d)
+                self.assertEqual(Path(d, 'c.ppm').read_bytes().split(b'\n')[1], size)
+
 
 if __name__ == '__main__':
     unittest.main()

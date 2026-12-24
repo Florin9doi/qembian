@@ -46,16 +46,16 @@
 
 extern void (*emmc_csd_hook)(uint8_t *csd, uint64_t size);     /* hw/sd/sd.c */
 
-#define RM1_DRQ_MMC_TX 21
-#define RM1_DRQ_MMC_RX 22
+/* device numbers of the two controllers' requests; the second one is the N91's hard disk (nokia6630_hdd.c) */
+static const int rm1_mmc_drq[4] = { 21, 22, 54, 55 };          /* TX, RX, TX, RX */
 
 static struct {
     MemoryRegion mr;
     struct omap_mpu_state_s *mpu;
     QEMUTimer *raise;
     uint32_t reg[RM1_DMAMUX_REGS];
-    bool level[2];                  /* the controller's requests: TX, RX */
-    bool out[2];                    /* what the DMA lines were told */
+    bool level[4];                  /* the controllers' requests, as rm1_mmc_drq */
+    bool out[4];                    /* what the DMA lines were told */
 } rm1_mux;
 
 static void mux_set(int n, bool on)
@@ -65,7 +65,7 @@ static void mux_set(int n, bool on)
     }
     rm1_mux.out[n] = on;
     for (int line = 1; line <= RM1_DMAMUX_LINES; line++) {
-        if (rm1_dmamux_device(rm1_mux.reg, line) == RM1_DRQ_MMC_TX + n) {
+        if (rm1_dmamux_device(rm1_mux.reg, line) == rm1_mmc_drq[n]) {
             qemu_set_irq(rm1_mux.mpu->drq[line], on);
         }
     }
@@ -73,7 +73,7 @@ static void mux_set(int n, bool on)
 
 static void mux_raise(void *opaque)
 {
-    for (int n = 0; n < 2; n++) {
+    for (int n = 0; n < 4; n++) {
         if (rm1_mux.level[n]) {
             mux_set(n, true);
         }
@@ -102,8 +102,9 @@ static uint64_t mux_read(void *opaque, hwaddr addr, unsigned size)
 
 static void mux_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
-    mux_set(0, false);
-    mux_set(1, false);
+    for (int n = 0; n < 4; n++) {
+        mux_set(n, false);
+    }
     rm1_mux.reg[addr >> 2] = val;
     mux_raise(NULL);
 }
@@ -123,17 +124,22 @@ static void mux_reset(void *opaque)
     timer_del(rm1_mux.raise);
 }
 
+void rm1_mmc_connect_dma(DeviceState *mmc, int controller)
+{
+    qemu_irq *in = qemu_allocate_irqs(mux_mmc_request, NULL, 4);
+
+    qdev_connect_gpio_out_named(mmc, "dma-tx", 0, in[2 * controller]);
+    qdev_connect_gpio_out_named(mmc, "dma-rx", 0, in[2 * controller + 1]);
+}
+
 static void mux_init(struct omap_mpu_state_s *mpu)
 {
-    qemu_irq *in = qemu_allocate_irqs(mux_mmc_request, NULL, 2);
-
     rm1_mux.mpu = mpu;
     rm1_mux.raise = timer_new_ns(QEMU_CLOCK_VIRTUAL, mux_raise, NULL);
     mux_reset(NULL);
     memory_region_init_io(&rm1_mux.mr, NULL, &mux_ops, NULL, "omap1610.dmamux", 4 * RM1_DMAMUX_REGS);
     memory_region_add_subregion_overlap(get_system_memory(), 0xfffe10ec, &rm1_mux.mr, 10);
-    qdev_connect_gpio_out_named(mpu->mmc, "dma-tx", 0, in[0]);
-    qdev_connect_gpio_out_named(mpu->mmc, "dma-rx", 0, in[1]);
+    rm1_mmc_connect_dma(mpu->mmc, 0);
     qemu_register_reset(mux_reset, NULL);
 }
 

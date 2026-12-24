@@ -14,7 +14,7 @@ boot from the kept flash goes straight to the home screen and Menu [V run].
     python3 eka1/tools/ngage_phone.py --model nokian92 --phone NAME [--fresh]     # the window
     python3 eka1/tools/ngage_sess.py -s NAME --model nokian92 --flash FILE start  # a session
 
-Not there: the camera, infrared, Bluetooth, the memory card, Wi-Fi traffic, network and SIM, a picture of the cover display. Not checked: sound.
+Not there: the camera, infrared, Bluetooth, the memory card, Wi-Fi traffic, network and SIM. Not checked: sound.
 
 ## The images
 
@@ -27,8 +27,8 @@ Not there: the camera, infrared, Bluetooth, the memory card, Wi-Fi traffic, netw
 | What | Nokia N92 |
 |---|---|
 | NAND | small pages (98/78, 8192 blocks); ROFS 0x12A0000, ROFX 0x3920000, C: 0x4800000 [V addresses; I which chip] |
-| display | 240x320 behind a controller on SoSSI (below); the cover display on SPI device 3 is not shown |
-| contacts (switch.dll's table) | GPIO 31 the lid (AE / AF, high = open), GPIO 32 the screen turned (AC / AD, high = turned) [V table, run]. The board: lid open, not turned |
+| display | 240x320 behind a controller on SoSSI (below); the cover display on SPI device 3: 128x36, 16 bpp, DCS, from column 2 of the panel's memory [V run] (`nokia9500_cover.c`), the window's left picture |
+| contacts (switch.dll's table) | GPIO 31 the lid (AE / AF, high = open), GPIO 32 the screen turned (AC / AD, high = turned) [V table, run]. The board: lid open, not turned; the window's "Close fold" button moves line 31 |
 | Wi-Fi | the E61i chip model, no radio behind it |
 | modem replies, secure ROM, clocks | the E61i's |
 

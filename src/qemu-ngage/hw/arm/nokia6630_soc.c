@@ -1202,6 +1202,8 @@ static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), 
 static unsigned rm1_ngpio_keys;
 static struct omap_mpuio_s *rm1_mpuio;
 
+bool (*rm1_key_hook)(int qcode, bool down);     /* a board's own keys (the E70); true = taken */
+
 static void rm1_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 {
     int q;
@@ -1210,6 +1212,9 @@ static void rm1_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *ev
         return;
     }
     q = qemu_input_linux_to_qcode(evt->key.key);       /* this tree passes Linux key codes */
+    if (rm1_key_hook && rm1_key_hook(q, evt->key.down)) {
+        return;
+    }
     for (unsigned i = 0; i < rm1_nkeys; i++) {
         if (rm1_keys[i].qcode == q) {
             omap_mpuio_key(rm1_mpuio, rm1_keys[i].row, rm1_keys[i].col, evt->key.down);

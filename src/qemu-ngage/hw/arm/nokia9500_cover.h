@@ -9,5 +9,6 @@
 struct omap_mpu_state_s;
 void ra2_cover_init(struct omap_mpu_state_s *mpu);
 void n90_cover_init(void);
+void rm227_cover_init(unsigned dev, int w, int h, int x0, int y0);
 
 #endif

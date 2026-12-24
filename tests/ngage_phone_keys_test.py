@@ -32,6 +32,45 @@ class PhoneKeys(unittest.TestCase):
                                      [('f%d' % key, True), ('f%d' % key, False)])
                 window.deleteLater()
 
+    def s60v3(self, model):
+        import ngage_phone as phone
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with patch.object(phone.ns, 'Qmp'):
+            window = phone.Phone('test', 1, model)
+        window.timer.stop()
+        window.qmp.cmd.reset_mock()
+        window.qmp.cmd.return_value = {'return': {}}
+        return window
+
+    def test_cover_and_fold(self):
+        """Bug: the N92's and N71's cover display and fold were missing from the window."""
+        for model, size, line in (('nokian92', (128, 36), '31:'), ('nokian71', (98, 70), '10:')):
+            with self.subTest(model):
+                w = self.s60v3(model)
+                self.assertEqual([(v[0], v[2]) for v in w.views][0], ('cover', size))
+                w.fold.click()
+                w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='gpio-in', value=line + '0')
+                self.assertEqual(w.fold.text(), 'Open fold')
+                w.fold.click()
+                w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='gpio-in', value=line + '1')
+
+    def test_e70_unfold(self):
+        """Bug: the E70 had no fold-out keyboard. Unfolded: landscape picture, letters; a refused fold changes nothing."""
+        w = self.s60v3('nokiae70')
+        QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_Q)
+        w.qmp.cmd.assert_not_called()
+        w.fold.click()
+        w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='unfolded', value=True)
+        self.assertEqual((w.labels[0].width(), w.labels[0].height()), (416, 352))
+        QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_Q)
+        self.assertEqual(w.qmp.cmd.call_args.kwargs['events'][0]['data']['key']['data'], 'q')
+        w.qmp.cmd.return_value = {'error': {'desc': 'no'}}
+        w.fold.click()
+        self.assertTrue(w.unfolded)
+        w.qmp.cmd.return_value = {'return': {}}
+        w.fold.click()
+        self.assertEqual((w.labels[0].width(), w.labels[0].height()), (352, 416))
+
     def n90(self):
         import ngage_phone as phone
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

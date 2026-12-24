@@ -62,5 +62,11 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I, RM1_KEYS_E60, RM1_KEYS_N80, RM1_KEYS_N92, RM1_KEYS_N73,
        RM1_KEYS_N71, RM1_KEYS_N91, RM1_KEYS_E70 };
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
+extern bool (*rm1_key_hook)(int qcode, bool down);
+void rm1_mmc_connect_dma(DeviceState *mmc, int controller); /* 0 or 1: its requests through the DMA multiplexer */
+void rm43_hdd_init(struct omap_mpu_state_s *mpu, const char *file);     /* nokia6630_hdd.c */
+void rm43_accel_init(struct omap_mpu_state_s *mpu);         /* nokia6630_accel.c */
+void e70_kbd_init(struct omap_mpu_state_s *mpu);            /* nokiae70_kbd.c */
+void e70_kbd_class_props(ObjectClass *oc);
 
 #endif

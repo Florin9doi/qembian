@@ -1614,6 +1614,8 @@ static void rm1_set_lens(Object *obj, bool value, Error **errp)
  * lost key scan (RM42_KBC_SCAN_END, nokia6630_soc.c; "rm42_keypad_dead_after_hold") [V run].  Patch 0056.
  */
 extern bool omap_mpu_timer_exact;
+static struct omap_mpu_state_s *rm1_board_mpu;
+static char *rm43_hdd_file;             /* -M nokian91,hdd=FILE */
 
 static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
 {
@@ -1639,6 +1641,7 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     }
     memory_region_add_subregion(sys, OMAP_EMIFF_BASE, machine->ram);
     mpu = omap1610_mpu_init(machine->ram, machine->cpu_type);
+    rm1_board_mpu = mpu;
     rm1_gptimers_init(sys, mpu);
     rm1_display_init(sys, mpu, ph->lcd_w, ph->lcd_h, ph->lcd_ctrl, ph->lcd_raw);
     rm1_gpio_init(sys, mpu);
@@ -1983,6 +1986,7 @@ static void nokian92_init(MachineState *machine)
 {
     rm1_nand_set_chip(0x98, 0x78, 8192, false);
     rm227_board_init(machine, &rm1_phone_n92);
+    rm227_cover_init(3, 128, 36, 2, 0);
 }
 
 static void nokian73_init(MachineState *machine)
@@ -1995,18 +1999,22 @@ static void nokian71_init(MachineState *machine)
 {
     rm1_nand_set_chip(0x98, 0x78, 8192, false);
     rm227_board_init(machine, &rm1_phone_n71);
+    rm227_cover_init(1, 98, 70, 0, 0);
 }
 
 static void nokian91_init(MachineState *machine)
 {
     rm1_nand_set_chip(0x98, 0x78, 8192, false);
     rm227_board_init(machine, &rm1_phone_n91);
+    rm43_hdd_init(rm1_board_mpu, rm43_hdd_file);
+    rm43_accel_init(rm1_board_mpu);
 }
 
 static void nokiae70_init(MachineState *machine)
 {
     rm1_nand_set_chip(0xec, 0xa1, 1024, true);
     rm227_board_init(machine, &rm1_phone_e70);
+    e70_kbd_init(rm1_board_mpu);
 }
 
 static void nokia9300_init(MachineState *machine)
@@ -2219,6 +2227,17 @@ static void rm1_set_gpio_in(Object *obj, const char *value, Error **errp)
         }
         rm1_gpio_set_input(line / 16, line % 16, level);
     }
+}
+
+static char *rm43_get_hdd(Object *obj, Error **errp)
+{
+    return g_strdup(rm43_hdd_file ? rm43_hdd_file : "");
+}
+
+static void rm43_set_hdd(Object *obj, const char *value, Error **errp)
+{
+    g_free(rm43_hdd_file);
+    rm43_hdd_file = *value ? g_strdup(value) : NULL;
 }
 
 static void rm1_class_props(ObjectClass *oc)
@@ -2450,6 +2469,13 @@ static void NAME##_class_init(ObjectClass *oc, const void *data) \
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926"); \
     mc->default_ram_size = 64 * MiB; \
     mc->default_ram_id = #NAME ".sdram"; \
+    if (!strcmp(#NAME, "nokiae70")) { \
+        e70_kbd_class_props(oc);         /* "unfolded" */ \
+    } \
+    if (!strcmp(#NAME, "nokian91")) { \
+        object_class_property_add_str(oc, "hdd", rm43_get_hdd, rm43_set_hdd); \
+        object_class_property_set_description(oc, "hdd", "the hard disk image (E:)"); \
+    } \
 } \
  \
 static const TypeInfo NAME##_type = { \
