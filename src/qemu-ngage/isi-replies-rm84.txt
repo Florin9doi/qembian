@@ -63,6 +63,7 @@ reply 08 11 12 05 00                                      # DSY security code st
 reply 53 00 01 01 00                                      # DSY 0x53 query {04 00}: handler 0x5041a4d4 reads [10] only [V]; 01 -> DosSrv c278(0) [I meaning]; 00 silent, 02 = retry
 reply 0B 11 12 @05 05 01 02 08 08 00 00 00 00 00 00       # DSY audio query {05 08} (second DSY class, parser 0x504159cc): [10] 05, [11] 1 sub-block, sb {02, 08, 08 (sb+2), 00, u16 sb+4 = 0000} [V]; value [I]; tid echoed
 reply 09 29 2A @35 35 FF 00                               # GetALSLine: [10] 35, [11] FF = no error, line "not available" (SIM without ALS) [V parser MMGSMWCDMA 0x51433018]
+reply 09 29 2A @37 37 FF 00                               # Settings (gs) SIM 09 29 {37 00}, a synchronous call: unanswered = Settings blank until a ~10 s timeout [V runs, N72]; layout [V N72 NOKIATSY 0x50409440: [10] 37, [11] status, [12] bit 0 read only if the status is OK]; FF = no line information, as the 6600 [I]
 reply 09 23 24 @25 25 01 00                               # MMCUSTOMTSY SIM list count: [11] 01 OK, [12] count 0 = done [V 0x5145D254]
 reply 09 09 0A 01 01                                      # SIM 09 09 {01 00}: 9500 handler reads [1]: 01 = OK [I here]
 reply 09 1D 1E 2D 01 08 09 10 10 00 00 00 00 10           # SIM IMSI {2D 00}: 001010000000001 [I here]
