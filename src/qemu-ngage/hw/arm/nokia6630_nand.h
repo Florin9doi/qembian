@@ -15,6 +15,9 @@
  * ECC: for every set bit at bit address a (byte index * 8 + bit), k = 0..11 toggles bit k of the low
  * half when (a >> k) & 1, else bit k of the high half; result = low | high << 16. The driver packs it as
  * {r & 0xff, (r >> 16) & 0xff, ((r >> 8) & 0x0f) | ((r >> 20) & 0xf0)} into spare 6..8 [V packing].
+ * Large-page chips (rm1_nand_large: the Nokia E60's, 2048 + 64 bytes a page, 64 pages a block) [V Ghidra, mednand.pdd
+ * 0xF80D9D88, 0xF80DA658, 0xF80DA9AC]: address = page << 16 | column (spare from 0x800), erase: page alone; 00 .. 30 read,
+ * 05 .. E0 another column, 80 .. 85 .. 10 program with a second column, 60/D0, 70, 90, FF as above.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #ifndef NOKIA6630_NAND_H
@@ -29,6 +32,7 @@
 #define RM1_NAND_PAGE   512
 #define RM1_NAND_OOB    16
 #define RM1_NAND_RAW    (RM1_NAND_PAGE + RM1_NAND_OOB)
+#define RM1_NAND_LARGE  4       /* a large page is four small ones, and a block of them has twice the pages */
 #define RM1_NAND_PAGES  (RM1_NAND_BLOCKS * RM1_NAND_PPB)
 #define RM1_NAND_SIZE   ((uint64_t)RM1_NAND_PAGES * RM1_NAND_RAW)     /* 69206016 */
 
@@ -38,6 +42,7 @@ typedef struct Rm1Nand {
     uint8_t *store;                 /* rm1_nand_size() bytes, page after page (main + spare) */
     uint32_t pages;                 /* 0: RM1_NAND_PAGES */
     uint8_t maker, device;          /* 0: 0xEC 0x76 */
+    bool large;                     /* 2048 + 64 byte pages, 64 a block */
     void (*flush)(struct Rm1Nand *n, uint32_t first_page, uint32_t pages);   /* after program/erase */
     void (*busy)(struct Rm1Nand *n);        /* program/erase began with the interrupt on: call rm1_nand_ready later */
     void (*irq)(struct Rm1Nand *n, bool level);
@@ -47,7 +52,7 @@ typedef struct Rm1Nand {
     uint32_t row, col;
     int mode;
     uint8_t ptr_area;
-    uint8_t pbuf[RM1_NAND_RAW];
+    uint8_t pbuf[RM1_NAND_RAW * RM1_NAND_LARGE];
     int id_pos;
     uint16_t ecc_lo, ecc_hi;
     uint32_t ecc_idx;
@@ -124,14 +129,25 @@ static inline uint32_t rm1_nand_pages(const Rm1Nand *n)
     return n->pages ? n->pages : RM1_NAND_PAGES;
 }
 
+/* bytes of one page with its spare; pages of a block */
+static inline uint32_t rm1_nand_raw(const Rm1Nand *n)
+{
+    return n->large ? RM1_NAND_RAW * RM1_NAND_LARGE : RM1_NAND_RAW;
+}
+
+static inline uint32_t rm1_nand_ppb(const Rm1Nand *n)
+{
+    return n->large ? RM1_NAND_PPB * 2 : RM1_NAND_PPB;
+}
+
 static inline uint64_t rm1_nand_size(const Rm1Nand *n)
 {
-    return (uint64_t)rm1_nand_pages(n) * RM1_NAND_RAW;
+    return (uint64_t)rm1_nand_pages(n) * rm1_nand_raw(n);
 }
 
 static inline uint8_t *rm1_nand_page(Rm1Nand *n, uint32_t row)
 {
-    return n->store + (uint64_t)(row % rm1_nand_pages(n)) * RM1_NAND_RAW;
+    return n->store + (uint64_t)(row % rm1_nand_pages(n)) * rm1_nand_raw(n);
 }
 
 static inline uint8_t rm1_nand_data_in(Rm1Nand *n)
@@ -145,6 +161,10 @@ static inline uint8_t rm1_nand_data_in(Rm1Nand *n)
     case RM1_NAND_STATUS:
         return 0xc0;                            /* ready, not write-protected, pass */
     case RM1_NAND_READ:
+        if (n->large) {                         /* no sequential read: the chip repeats its last byte or floats */
+            v = n->col < rm1_nand_raw(n) ? rm1_nand_page(n, n->row)[n->col++] : 0xff;
+            break;
+        }
         v = rm1_nand_page(n, n->row)[n->col];
         if (++n->col == RM1_NAND_RAW) {         /* sequential read into the next page */
             n->col = 0;
@@ -158,7 +178,7 @@ static inline uint8_t rm1_nand_data_in(Rm1Nand *n)
 
 static inline void rm1_nand_data_out(Rm1Nand *n, uint8_t v)
 {
-    if (n->mode == RM1_NAND_PROG && n->col < RM1_NAND_RAW) {
+    if (n->mode == RM1_NAND_PROG && n->col < rm1_nand_raw(n)) {
         n->pbuf[n->col++] &= v;
     }
     rm1_ecc_byte(&n->ecc_lo, &n->ecc_hi, &n->ecc_idx, v);
@@ -173,6 +193,27 @@ static inline void rm1_nand_command(Rm1Nand *n, uint8_t cmd, bool with_addr)
 {
     uint32_t a = n->addr;
 
+    if (n->large) {
+        switch (cmd) {
+        case 0x00:                              /* read: the data follow 30 */
+        case 0x80:                              /* program setup */
+            n->row = a >> 16;
+            n->col = a & 0xffff;
+            n->mode = cmd ? RM1_NAND_PROG : RM1_NAND_READ;
+            if (cmd) {
+                memset(n->pbuf, 0xff, sizeof(n->pbuf));
+            }
+            return;
+        case 0x05: case 0x85:                   /* another column of the same page */
+            n->col = a & 0xffff;
+            return;
+        case 0x30: case 0xe0:
+            return;
+        case 0x60:
+            n->row = a;
+            return;
+        }
+    }
     switch (cmd) {
     case 0x00: case 0x01: case 0x50:
         n->ptr_area = cmd;
@@ -193,7 +234,7 @@ static inline void rm1_nand_command(Rm1Nand *n, uint8_t cmd, bool with_addr)
         if (n->mode == RM1_NAND_PROG) {
             uint8_t *p = rm1_nand_page(n, n->row);
 
-            for (int i = 0; i < RM1_NAND_RAW; i++) {
+            for (uint32_t i = 0; i < rm1_nand_raw(n); i++) {
                 p[i] &= n->pbuf[i];
             }
             if (n->flush) {
@@ -207,11 +248,11 @@ static inline void rm1_nand_command(Rm1Nand *n, uint8_t cmd, bool with_addr)
         n->row = (a & 0xff) | ((a >> 9) << 8);
         break;
     case 0xd0: {                                /* erase */
-        uint32_t first = (n->row % rm1_nand_pages(n)) & ~(uint32_t)(RM1_NAND_PPB - 1);
+        uint32_t first = (n->row % rm1_nand_pages(n)) & ~(rm1_nand_ppb(n) - 1);
 
-        memset(rm1_nand_page(n, first), 0xff, RM1_NAND_PPB * RM1_NAND_RAW);
+        memset(rm1_nand_page(n, first), 0xff, rm1_nand_ppb(n) * rm1_nand_raw(n));
         if (n->flush) {
-            n->flush(n, first, RM1_NAND_PPB);
+            n->flush(n, first, rm1_nand_ppb(n));
         }
         rm1_nand_started(n);
         n->mode = RM1_NAND_IDLE;

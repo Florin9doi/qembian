@@ -570,15 +570,16 @@ word, no replaced driver. What the board makes up:
 | **H-5500-panel (2026-12-24):** the panel identifies itself as 00 83 00 00 [I]; only the window and memory-write commands act, no backlight | `nokia5500.c` LCD block | the panel controller |
 | **H-5500-catchall (2026-12-24):** registers with no model keep what is written; five PLL lock bits always read as set | `nokia5500.c` `other`, `th_ready` | the RAPGSM's clock and power blocks |
 
-## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i)
+## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i); also the Nokia E60 (RM-49, -M nokiae60)
 
-Evidence: [devices/nokia-e61i-rm227/bring-up.md](devices/nokia-e61i-rm227/bring-up.md). No patched word, no replaced driver. The
+Evidence: [devices/nokia-e61i-rm227/bring-up.md](devices/nokia-e61i-rm227/bring-up.md), for the E60
+[devices/nokia-e60-rm49/bring-up.md](devices/nokia-e60-rm49/bring-up.md) (all rows hold for both). No patched word, no replaced driver. The
 board's hacks for the 6630 / N70 hold here too (H-rm1-*), without their code patches. Its own:
 
 | Hack | Where | Real implementation |
 |---|---|---|
 | **H-rm227-mstick (2026-12-24):** the kernel's 1 ms timer waits at each match until the handler has written the next one and read the counter back, and makes up the time at four times the speed: the kernel faults when an interrupt is served over 1.2 ms late, which a busy host does | `nokia6630_gpt.h` `GptPace` | a host that is never late |
-| **H-rm227-nand (2026-12-24):** the NAND is a 98/78 128 MB chip [I: which]; each program or erase takes 100 us; the BML's own tables are ours, C: is blank | `nokia9500.c` `nokiae61i_init`, `nokia6630_soc.c`, `eka1/tools/rm227_nand.py` | a dump of a phone's NAND |
+| **H-rm227-nand (2026-12-24):** the NAND is a 98/78 128 MB chip, on the E60 a large-page EC/A1 one [I: which]; each program or erase takes 100 us; the BML's own tables are ours, C: is blank | `nokia9500.c` `nokiae61i_init`, `nokia6630_soc.c`, `eka1/tools/rm227_nand.py` | a dump of a phone's NAND |
 | **H-rm227-pasubtoc (2026-12-24):** the table of protected programs the boot loader leaves in RAM has one record of ours, PA_CRYPT | `nokia9500.c` `nokiae61i_init` | the boot-loader chain |
 | **H-rm227-secrom (2026-12-24):** the secure ROM is answered in C: start, random numbers, a made-up chip identity and PA_CRYPT with a made-up device key; every other service "not done". Content protected for a real phone cannot be opened | `nokia6630_secrom.c` | TI's secure ROM and Nokia's signed programs |
 | **H-rm227-pll (2026-12-24):** crystal 19.2 MHz and the PLL at 220.8 MHz [I] from reset | `nokia9500.c` `e61i_osc_ops`, `e61i_pll_reset` | the boot loader |

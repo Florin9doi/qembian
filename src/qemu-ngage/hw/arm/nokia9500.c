@@ -1791,6 +1791,9 @@ static void rm1_patches_none(uint8_t *core, gsize len)
 }
 
 static const Rm1Phone rm1_phone_e61i = { "nokiae61i", "eka1/rm227/core", rm1_patches_none, true, 320, 240, false, RM1_CAM_NONE, RM1_KEYS_E61I, true, true };
+/* Nokia E60 (RM-49 V 3.0633.09.04): the E61i's software and board; the display is the N90's kind (genericlcd_lcd.ldd,
+ * 352x416 behind a controller), its own keypad (docs/devices/nokia-e60-rm49/bring-up.md) */
+static const Rm1Phone rm1_phone_e60 = { "nokiae60", "eka1/rm49/core", rm1_patches_none, true, 352, 416, true, RM1_CAM_NONE, RM1_KEYS_E60, true, true };
 
 static void nokia6630_init(MachineState *machine)
 {
@@ -1893,14 +1896,13 @@ static void e61i_uart1_ext_reset(void *opaque)
     e61i_uart1_ext[0x20] = 7;       /* MDR1: off */
 }
 
-static void nokiae61i_init(MachineState *machine)
+/* the S60 3rd Edition phones on this board: E61i and E60 */
+static void rm227_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *osc = g_new(MemoryRegion, 1);
     MemoryRegion *uart1 = g_new(MemoryRegion, 1);
 
-    /* H-rm227-nand: a 128 MB chip mednand.pdd knows (its small-page table 0x64018F58: 98/78, 8192 blocks) [I: which] */
-    rm1_nand_set_chip(0x98, 0x78, 8192);
-    rm1_board_init(machine, &rm1_phone_e61i);
+    rm1_board_init(machine, ph);
     rm1_gptimer_pace(1);                    /* H-rm227-mstick */
     memory_region_init_io(osc, NULL, &e61i_osc_ops, NULL, "nokiae61i.osc", 4);
     memory_region_add_subregion_overlap(get_system_memory(), 0xfffe1130, osc, 10);
@@ -1931,6 +1933,20 @@ static void nokiae61i_init(MachineState *machine)
 
         ctr->resetvalue = 0x1d152192;       /* the CPU is realized inside omap1610_mpu_init */
     }
+}
+
+static void nokiae61i_init(MachineState *machine)
+{
+    /* H-rm227-nand: a 128 MB chip mednand.pdd knows (its small-page table 0x64018F58: 98/78, 8192 blocks) [I: which] */
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_e61i);
+}
+
+static void nokiae60_init(MachineState *machine)
+{
+    /* H-rm227-nand: the E60's driver knows 128 MB large-page chips only (EC / 2C / 98 A1, 0x640189FC) [V; I: which] */
+    rm1_nand_set_chip(0xec, 0xa1, 1024, true);
+    rm227_board_init(machine, &rm1_phone_e60);
 }
 
 static void nokia9300_init(MachineState *machine)
@@ -2320,6 +2336,27 @@ static const TypeInfo nokiae61i_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+static void nokiae60_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    rm1_class_props(oc);
+    mc->desc = "Nokia E60 (RM-49, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board";
+    mc->init = nokiae60_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");
+    mc->default_ram_size = 64 * MiB;
+    mc->default_ram_id = "nokiae60.sdram";
+}
+
+static const TypeInfo nokiae60_type = {
+    .name = MACHINE_TYPE_NAME("nokiae60"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokiae60_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void nokia9500_register(void)
 {
     type_register_static(&nokia9300_type);
@@ -2331,6 +2368,7 @@ static void nokia9500_register(void)
     type_register_static(&nokian72_type);
     type_register_static(&nokian90_type);
     type_register_static(&nokiae61i_type);
+    type_register_static(&nokiae60_type);
     type_register_static(&nokia7710_type);
 }
 

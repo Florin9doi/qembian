@@ -105,6 +105,22 @@ typedef struct {
 }
 
 /*
+ * The Nokia E60's ekeyp.dll scans 6 steps (column words 0xFFFE .. 0xFFDF) x 5 rows: scan code = table[step + row * 6]
+ * (0xF806CEBC) [V table; the E61i's code]. F6 = 0x12 (edit), F9 F10 F11 = 0xAA 0xA2 0xA3 [I which side keys].
+ */
+#define RM49_KEYS(Q) { \
+    { Q(1), 2, 2, 0x31 }, { Q(2), 1, 2, 0x32 }, { Q(3), 0, 2, 0x33 }, { Q(4), 2, 3, 0x34 }, \
+    { Q(5), 1, 3, 0x35 }, { Q(6), 0, 3, 0x36 }, { Q(7), 2, 4, 0x37 }, { Q(8), 1, 4, 0x38 }, \
+    { Q(9), 0, 4, 0x39 }, { Q(0), 1, 5, 0x30 }, \
+    { Q(KP_MULTIPLY), 2, 5, 0x2a }, { Q(F7), 2, 5, 0x2a }, { Q(KP_DIVIDE), 0, 5, 0x7f }, { Q(F8), 0, 5, 0x7f }, \
+    { Q(LEFT), 3, 4, 0x0e }, { Q(RIGHT), 3, 3, 0x0f }, { Q(UP), 3, 2, 0x10 }, { Q(DOWN), 3, 5, 0x11 }, \
+    { Q(F1), 2, 0, 0xa4 }, { Q(F2), 0, 0, 0xa5 }, { Q(RET), 3, 1, 0xa7 }, { Q(KP_ENTER), 3, 1, 0xa7 }, \
+    { Q(F3), 2, 1, 0xc4 }, { Q(F4), 0, 1, 0xc5 }, { Q(ESC), 0, 1, 0xc5 }, { Q(F5), 3, 0, 0xb4 }, \
+    { Q(BACKSPACE), 1, 1, 0x01 }, { Q(F6), 1, 0, 0x12 }, { Q(F9), 4, 5, 0xaa }, { Q(F10), 4, 4, 0xa2 }, \
+    { Q(F11), 4, 3, 0xa3 }, \
+}
+
+/*
  * The E61i's joystick contacts are also on five GPIO lines, active low [V Ghidra, ekeyp.dll]; they only have to idle
  * high, the arrows go through the matrix. Directions [I].
  */

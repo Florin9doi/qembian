@@ -22,8 +22,8 @@ void rm1_gptimer_pace(int timer);
 void rm1_gpio_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu);
 void rm1_gpio_set_input(int module, int line, bool level);
 
-/* another small-page chip than the 64 MB Samsung (before rm1_nand_init) */
-void rm1_nand_set_chip(uint8_t maker, uint8_t device, uint32_t blocks);
+/* another chip than the 64 MB small-page Samsung; LARGE: 2048-byte pages (before rm1_nand_init) */
+void rm1_nand_set_chip(uint8_t maker, uint8_t device, uint32_t blocks, bool large);
 /* NAND controller + chip (0xFFFBCC00); PRISTINE = rm1_nand.py image, FLASH = kept copy (or NULL) */
 void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *pristine,
                    const char *flash);
@@ -55,7 +55,7 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 
 /* keypad: host keys to the MPUIO matrix ekeyp.dll scans (nokia6630_keys.h): the 6630's, the N70's (two more keys),
    the N90's (6 columns) */
-enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I };
+enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I, RM1_KEYS_E60 };
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
 
 #endif

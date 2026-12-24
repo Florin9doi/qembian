@@ -124,6 +124,7 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
           'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90', 'nokiae61i': 'Nokia E61i',
+          'nokiae60': 'Nokia E60',
           'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
           'nokia9210': 'Nokia 9210 Communicator', 'nokia9210i': 'Nokia 9210i Communicator',
@@ -264,6 +265,10 @@ RM1_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Voice', 'f9')]]
 
 # Nokia N70 (nokia6630_keys.h RM84_KEYS)
 RM84_KEYS = {**RM1_KEYS, Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'}
+# Nokia E60 (nokia6630_keys.h RM49_KEYS): the BB5 keypad; three side keys known by scan code only [I which]
+RM49_KEYS = {**BB5_KEYS, Qt.Key.Key_F9: 'f9', Qt.Key.Key_F10: 'f10', Qt.Key.Key_F11: 'f11'}
+RM49_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key AA', 'f9'), ('Key A2', 'f10'), ('Key A3', 'f11')]]
+
 RM84_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Camera', 'f10'), ('Key BA', 'f11'), ('Key AA', 'f9')]]
 
 # Nokia N90 (nokia6630_keys.h RM42_KEYS). The capture key has two contacts: half pressed (f14) focuses, fully pressed
@@ -397,6 +402,9 @@ class Phone(QtWidgets.QWidget):
         elif model == 'nokiae61i':
             self.views = [('screen', {}, (320, 240), scale)]
             self.host_keys = RM227_KEYS
+        elif model == 'nokiae60':
+            self.views = [('screen', {}, (352, 416), max(1, scale // 2 + scale % 2))]
+            self.host_keys = RM49_KEYS
         elif model in ('nokia6630', 'nokia6680'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
@@ -445,6 +453,7 @@ class Phone(QtWidgets.QWidget):
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
                 'nokia5500': RM86_BUTTONS, 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS, 'nokiae61i': RM227_BUTTONS,
+                'nokiae60': RM49_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
                 'motoa925': A925_BUTTONS, 'motoa1000': A1000_BUTTONS, **dict.fromkeys(N800_MODELS, N800_BUTTONS), **dict.fromkeys(N810_MODELS, N810_BUTTONS),

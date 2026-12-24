@@ -594,8 +594,8 @@ static uint8_t *rm1_sram;
 static void nand_flush(Rm1Nand *n, uint32_t first, uint32_t pages)
 {
     if (rm1_nand_fd >= 0 &&
-        pwrite(rm1_nand_fd, rm1_nand_page(n, first), (size_t)pages * RM1_NAND_RAW,
-               (off_t)first * RM1_NAND_RAW) != (ssize_t)pages * RM1_NAND_RAW) {
+        pwrite(rm1_nand_fd, rm1_nand_page(n, first), (size_t)pages * rm1_nand_raw(n),
+               (off_t)first * rm1_nand_raw(n)) != (ssize_t)pages * rm1_nand_raw(n)) {
         error_report("nokia6630: NAND write-through failed");
     }
 }
@@ -651,11 +651,12 @@ static void nand_reset_cb(void *opaque)
     }
 }
 
-void rm1_nand_set_chip(uint8_t maker, uint8_t device, uint32_t blocks)
+void rm1_nand_set_chip(uint8_t maker, uint8_t device, uint32_t blocks, bool large)
 {
+    rm1_nand.large = large;
     rm1_nand.maker = maker;
     rm1_nand.device = device;
-    rm1_nand.pages = blocks * RM1_NAND_PPB;
+    rm1_nand.pages = blocks * rm1_nand_ppb(&rm1_nand);
 }
 
 void rm1_nand_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *pristine,
@@ -1130,6 +1131,7 @@ static const Rm1Key rm1_keys_n90[] = RM42_KEYS(RM1_Q);
 static const Rm1GpioKey rm1_gpio_keys_n90[] = RM42_GPIO_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_e61i[] = RM227_KEYS(RM1_Q);
 static const Rm1GpioKey rm1_gpio_keys_e61i[] = RM227_GPIO_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_e60[] = RM49_KEYS(RM1_Q);
 static const Rm1Key *rm1_keys;
 static unsigned rm1_nkeys;
 static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), outside the matrix */
@@ -1189,6 +1191,7 @@ void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
                             rm1_gpio_keys_n90, ARRAY_SIZE(rm1_gpio_keys_n90) },
         [RM1_KEYS_E61I] = { rm1_keys_e61i, ARRAY_SIZE(rm1_keys_e61i),
                             rm1_gpio_keys_e61i, ARRAY_SIZE(rm1_gpio_keys_e61i) },
+        [RM1_KEYS_E60]  = { rm1_keys_e60, ARRAY_SIZE(rm1_keys_e60) },
     };
 
     rm1_keys = lists[variant].keys;

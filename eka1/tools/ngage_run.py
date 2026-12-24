@@ -364,6 +364,14 @@ MODELS = {
         isi=ROOT / 'src/qemu-ngage/isi-replies-rm227.txt',
         arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
         sdram=(0x10000000, 0x04000000)),    # 64 MB
+    'nokiae60': dict(
+        # Nokia E60 (RM-49, S60 3rd Edition, Symbian 9.1): the E61i's board and software, 352x416, a numeric keypad:
+        # docs/devices/nokia-e60-rm49/bring-up.md. nand.img: eka1/tools/rm227_nand.py --phone e60.
+        machine='nokiae60', root=ROOT / 'eka1/rm49/core',
+        rom=ROOT / 'eka1/rm49/core/ROM.bin', ppm=ROOT / 'eka1/rm49/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm227.txt',
+        arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        sdram=(0x10000000, 0x04000000)),    # 64 MB
     'nokia770_2005': dict(
         # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
         # docs/devices/nokia-770/bring-up.md. Everything is in nand.img (eka1/tools/n770_flash.py); -bios is ignored.
@@ -634,9 +642,9 @@ def dsp_table(a):
     return str(p) if p and p.exists() else ''
 
 
-# the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the first eight take tables from the
+# the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the first nine take tables from the
 # BB5 phones' DSP ROM (.dsp in nokia9500.c), the N800 and N810 from the OMAP2420's
-BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokia9500', 'nokia7710')
+BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokiae60', 'nokia9500', 'nokia7710')
 C55X_DSP = BB5_DSP + ('nokia770', 'nokian800', 'nokian810')
 
 

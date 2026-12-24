@@ -115,6 +115,9 @@ models/**/*.exe
 # Nokia E61i (eka1/tools/rm227_nand.py)
 /eka1/rm227_rom/
 /eka1/rm227/
+# Nokia E60, the same tool
+/eka1/rm49_rom/
+/eka1/rm49/
 
 # local material that must never be committed (firmware archives and extractions, games, perf data, scratch,
 # personal lists): 2026-11-28

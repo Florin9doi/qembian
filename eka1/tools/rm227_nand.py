@@ -11,20 +11,25 @@ files) as mednand reads it [V Ghidra]:
   0x03D00000              partition 8: C:, blank; the driver formats it (STL_Format) when it cannot open it
   blocks 8029..8191       the reservoir: the pool control blocks LOCKPCHD (sector 2: the partition table) and ULOCKPCH, each
                           with one empty block map (logical = physical)
-A valid unit of the BML is a pair of equal sectors with spare byte 3 bit 0 clear (0xF80CE554). ECC as rm1_nand.py.
+The E60 has a large-page chip (EC/A1: 1024 blocks x 64 pages x (2048 + 64)) with the same tables on its last blocks.
+A valid unit of the BML is a pair of equal sectors with spare byte 3 (E60: 5) bit 0 clear (0xF80CE554). ECC as rm1_nand.py.
 
   rm227_nand.py OUT.img --rofs-hdr F --rofs F --rofx-hdr F --rofx F
+  rm227_nand.py OUT.img --phone e60 --rofs F --rofx F      (rofs: SOS*CORE's data from flash address 0xB80000 on)
 """
 import argparse, pathlib, struct, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from rm1_nand import PAGE, OOB, PPB, RAW, BLOCK, ecc_pages, ecc_pack, ecc
+from rm1_nand import PAGE, OOB, ecc_pages, ecc_pack, ecc
 
-BLOCKS, RESERVED = 8192, 0xa0 + 3
-RSV = BLOCKS - RESERVED
-ROFS_AT, ROFX_AT, USER_AT = 0x00b60000, 0x02860000, 0x03d00000
+# ROFS, ROFX, C: ; the E60's ROFS is the tail of its SOS*CORE part and its ROFX is a bare variant file: no headers
+LAYOUT = {'e61i': (0x00b60000, 0x02860000, 0x03d00000), 'e60': (0x00b80000, 0x02180000, 0x03d00000)}
+# blocks, 512-byte sectors a block and a page, reservoir blocks; in each sector's 16 spare bytes: the valid byte, the main
+# ECC, the first of the three bytes with their own ECC and that ECC [V mednand.pdd's chip tables and its LLD]
+SMALL = dict(blocks=8192, spb=32, spp=1, reserved=0xa0 + 3, valid=3, ecc=6, ecc2=9)
+LARGE = dict(blocks=1024, spb=256, spp=4, reserved=0x14 + 3, valid=5, ecc=8, ecc2=11)
+CHIP = {'e61i': SMALL, 'e60': LARGE}
 HDR = 0x400
-SPARE_VALID = 3
 BMS_SIG, RO, RW_STL = 0xfefe, 0x2, 0x1001           # attributes [I: XSR's names; mednand does not check them]
 
 
@@ -47,12 +52,15 @@ def partitions(parts):
     return bytes(b)
 
 
-def build(rofs, rofx):
-    """ROFS and ROFX: header + data as in the flash files"""
+def build(rofs, rofx, hdr=HDR, layout=LAYOUT['e61i'], chip=SMALL):
+    """ROFS and ROFX: header (HDR bytes, or none) + data as in the flash files"""
+    ROFS_AT, ROFX_AT, USER_AT = layout
+    BLOCKS, PPB, RSV = chip['blocks'], chip['spb'], chip['blocks'] - chip['reserved']
+    BLOCK = PPB * PAGE
     import numpy as np
-    if rofs[HDR:HDR + 4] != b'ROFS' or rofx[HDR:HDR + 4] != b'ROFx':
-        raise ValueError('not a ROFS / ROFX with its 0x400-byte header')
-    if struct.unpack_from('<I', rofs, HDR + 0x2c)[0] != ROFX_AT - ROFS_AT:
+    if rofs[hdr:hdr + 4] != b'ROFS' or rofx[hdr:hdr + 4] != b'ROFx':
+        raise ValueError('not a ROFS / ROFX with a %#x-byte header' % hdr)
+    if struct.unpack_from('<I', rofs, hdr + 0x2c)[0] != ROFX_AT - ROFS_AT:
         raise ValueError('the ROFS iMaxImageSize does not match the ROFX address')
     if ROFS_AT + len(rofs) > ROFX_AT or ROFX_AT + len(rofx) > USER_AT:
         raise ValueError('ROFS or ROFX too large')
@@ -73,26 +81,31 @@ def build(rofs, rofx):
                 valid.append(pg)
     m = main.reshape(-1, PAGE)
     used = np.nonzero((m != 0xff).any(axis=1))[0]
-    out = np.full((BLOCKS * PPB, RAW), 0xff, dtype=np.uint8)
-    out[:, :PAGE] = m
     r = ecc_pages(m[used].tobytes())
     sp = np.full((len(used), OOB), 0xff, dtype=np.uint8)
-    sp[:, 6] = r & 0xff
-    sp[:, 7] = (r >> 16) & 0xff
-    sp[:, 8] = ((r >> 8) & 0x0f) | ((r >> 20) & 0xf0)
-    sp[:, 9:11] = np.frombuffer(ecc_pack(ecc(b'\xff' * 3))[:2], dtype=np.uint8)
-    out[used, PAGE:] = sp
-    out[valid, PAGE + SPARE_VALID] = 0xfe
-    return out.tobytes()
+    e = chip['ecc']
+    sp[:, e] = r & 0xff
+    sp[:, e + 1] = (r >> 16) & 0xff
+    sp[:, e + 2] = ((r >> 8) & 0x0f) | ((r >> 20) & 0xf0)
+    sp[:, chip['ecc2']:chip['ecc2'] + 2] = np.frombuffer(ecc_pack(ecc(b'\xff' * 3))[:2], dtype=np.uint8)
+    spare = np.full((BLOCKS * PPB, OOB), 0xff, dtype=np.uint8)
+    spare[used] = sp
+    spare[valid, chip['valid']] = 0xfe
+    n = chip['spp']                         # a page: its sectors, then their spares
+    return np.concatenate((m.reshape(-1, n * PAGE), spare.reshape(-1, n * OOB)), axis=1).tobytes()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('out')
-    for n in ('rofs-hdr', 'rofs', 'rofx-hdr', 'rofx'):
-        ap.add_argument('--' + n, required=True, type=pathlib.Path)
+    ap.add_argument('--phone', choices=LAYOUT, default='e61i')
+    for n in ('rofs', 'rofx', 'rofs-hdr', 'rofx-hdr'):
+        ap.add_argument('--' + n, required=n[-4:] != '-hdr', type=pathlib.Path)
     a = ap.parse_args()
-    img = build(a.rofs_hdr.read_bytes() + a.rofs.read_bytes(), a.rofx_hdr.read_bytes() + a.rofx.read_bytes())
+    if (a.rofs_hdr is None) != (a.rofx_hdr is None):
+        ap.error('--rofs-hdr and --rofx-hdr go together')
+    img = build(*((h.read_bytes() if h else b'') + d.read_bytes() for h, d in ((a.rofs_hdr, a.rofs), (a.rofx_hdr, a.rofx))),
+                hdr=HDR if a.rofs_hdr else 0, layout=LAYOUT[a.phone], chip=CHIP[a.phone])
     pathlib.Path(a.out).write_bytes(img)
     print('%s: %d bytes' % (a.out, len(img)))
 
