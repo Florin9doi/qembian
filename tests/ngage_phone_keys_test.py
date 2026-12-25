@@ -48,10 +48,10 @@ class PhoneKeys(unittest.TestCase):
             with self.subTest(model):
                 w = self.s60v3(model)
                 self.assertEqual([(v[0], v[2]) for v in w.views][0], ('cover', size))
-                w.fold.click()
+                w.switch.click()
                 w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='gpio-in', value=line + '0')
-                self.assertEqual(w.fold.text(), 'Open fold')
-                w.fold.click()
+                self.assertEqual(w.switch.text(), 'Open fold')
+                w.switch.click()
                 w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='gpio-in', value=line + '1')
 
     def test_later_phones(self):
@@ -69,16 +69,16 @@ class PhoneKeys(unittest.TestCase):
         w = self.s60v3('nokiae70')
         QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_Q)
         w.qmp.cmd.assert_not_called()
-        w.fold.click()
+        w.switch.click()
         w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='unfolded', value=True)
         self.assertEqual((w.labels[0].width(), w.labels[0].height()), (416, 352))
         QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_Q)
         self.assertEqual(w.qmp.cmd.call_args.kwargs['events'][0]['data']['key']['data'], 'q')
         w.qmp.cmd.return_value = {'error': {'desc': 'no'}}
-        w.fold.click()
-        self.assertTrue(w.unfolded)
+        w.switch.click()
+        self.assertTrue(w.switch_on)
         w.qmp.cmd.return_value = {'return': {}}
-        w.fold.click()
+        w.switch.click()
         self.assertEqual((w.labels[0].width(), w.labels[0].height()), (352, 416))
 
     def n90(self):
@@ -101,7 +101,7 @@ class PhoneKeys(unittest.TestCase):
     def test_n90_positions(self):
         """One list, in the owner's order; every entry sets all three sensors, so no invalid mix is possible."""
         phone, window = self.n90()
-        box = window.n90_mode
+        box = window.choice
         self.assertEqual([box.itemText(i) for i in range(box.count())],
                          ['Fold open', 'Camera mode', 'Fold closed', 'Imaging mode'])
         self.assertEqual(box.currentIndex(), 0)
@@ -109,7 +109,7 @@ class PhoneKeys(unittest.TestCase):
         for i, sensors in enumerate(want):
             window.qmp.cmd.reset_mock()
             box.setCurrentIndex(i)
-            window.set_n90_mode(i)
+            window.set_choice(i)
             got = {c.kwargs['property']: c.kwargs['value'] for c in window.qmp.cmd.call_args_list}
             self.assertEqual((got['fold-closed'], got['twisted'], got['camera-angle']), sensors)
 
@@ -117,15 +117,15 @@ class PhoneKeys(unittest.TestCase):
         """Main display landscape in Imaging mode, cover turned in Camera mode, colours untouched."""
         from PyQt6 import QtGui
         _, window = self.n90()
-        box = window.n90_mode
+        box = window.choice
         for i, (cover, main) in enumerate([(0, 0), (1, 0), (0, 0), (0, 1)]):
             box.setCurrentIndex(i)
-            window.set_n90_mode(i)
+            window.set_choice(i)
             for (name, _, (w, h), sc), label, turned in zip(window.views, window.labels, (cover, main)):
                 img = QtGui.QImage(w, h, QtGui.QImage.Format.Format_RGB32)
                 img.fill(QtGui.QColor(10, 20, 30))
                 img.setPixelColor(w - 1, 0, QtGui.QColor(200, 100, 50))      # the landscape picture's top left
-                out = window.n90_image(name, img)
+                out = window.view_image(name, img)
                 self.assertEqual((out.width(), out.height()), (h, w) if turned else (w, h))
                 self.assertEqual((label.width(), label.height()), (out.width() * sc, out.height() * sc))
                 self.assertEqual(out.pixelColor(0 if turned else w - 1, 0), QtGui.QColor(200, 100, 50))

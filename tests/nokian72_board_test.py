@@ -58,9 +58,6 @@ class Machine(unittest.TestCase):
         self.assertIn('sdram=(0x10000000, 0x08000000)', m)
         self.assertIn('isi-replies-rm84.txt', m)
         self.assertTrue((REPO / 'src/qemu-ngage/isi-replies-rm84.txt').exists())
-        phone = (REPO / 'eka1/tools/ngage_phone.py').read_text()
-        self.assertIn("'nokian72': 'Nokia N72'", phone)
-        self.assertIn("'nokian72': RM84_BUTTONS", phone)
 
     @NEED_ROM
     def test_rom_fault_routine(self):

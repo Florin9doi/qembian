@@ -271,9 +271,6 @@ class Keypad(unittest.TestCase):
     def test_f5_is_menu(self):
         """F5 = Menu (0xB4, EStdKeyApplication0) as on the other EKA1 phones; the window maps the same keys."""
         self.assertIn(('F5', 6, 3, 0xb4), self.entries())
-        w = (REPO / 'eka1/tools/ngage_phone.py').read_text()
-        self.assertIn("'nokia6630': RM1_BUTTONS", w)
-        self.assertIn("'nokia6630': 'Nokia 6630'", w)
         self.assertGreaterEqual(len(self.entries()), 25)
 
     @unittest.skipUnless(ROM.exists(), 'core ROM not inflated')

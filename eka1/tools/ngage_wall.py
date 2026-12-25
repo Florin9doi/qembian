@@ -14,96 +14,54 @@ closes (--keep leaves them running; a session it joined is never stopped). Don't
 in this window and in ngage_phone.py at once: both would drive it (harmless, but confusing).
 
 No keypads: each tile is the phone's display(s) under its name (hover it for the session state,
-errors and a crash dump's path). Input goes to the phone under the
-mouse (its tile is outlined): the host keyboard sends key down/up events with the same per-model key
-maps as ngage_phone.py (arrows, Enter, F1/F2 softkeys, F3/F4 call/end, 0-9, ...); a key is released
-on the phone that got the press even if the mouse has moved on. On touch phones (P800, P900, P910i, 7710, 6708, A925, A1000, 770, N800, N810)
-the mouse on the screen is the pen. Right-click a tile for the phone's switches (7650 slide, P800/P900/P910i
-flip, 9300/9500 lid); F7 still toggles the 7650's slide.
+errors and a crash dump's path). Input goes to the phone under the mouse (its tile is outlined): the
+host keyboard sends key down/up events with the same per-model key maps as ngage_phone.py (both read
+eka1/tools/ngage_models.py); a key is released on the phone that got the press even if the mouse has
+moved on. On touch phones the mouse on the screen is the pen. Right-click a tile for the phone's
+switch (slide, flip, lid, fold) and positions (6260 swivel, N90); a model's hotkey (7650: F7 = slide)
+works here too. Big panels (640-wide, 352x416) are drawn at half the scale.
 """
 import argparse, math, os, pathlib, signal, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ngage_sess as ns  # noqa: E402
-import ngage_phone as np_  # noqa: E402  (the key maps and titles; nothing runs on import)
+import ngage_models as M  # noqa: E402  (every model's displays, keys, buttons and switches)
+import ngage_phone as np_  # noqa: E402  (PhoneIO: keys, pen, switches; nothing runs on import)
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 Qt = QtCore.Qt
 
-TOUCH = ('p910i', 'p900', 'p800', 'nokia7710', 'nokia6708', 'nokia770_2005', 'nokia770_2006') + np_.PARAGON_MODELS + np_.N800_MODELS + np_.N810_MODELS
-# model -> (QMP property, label when it is True, label when False) of its switch
-SWITCHES = {'nokia7650': ('slide-closed', 'Open slide', 'Close slide'),
-            'p910i': ('flip-closed', 'Open flip', 'Close flip'),
-            'p900': ('flip-closed', 'Open flip', 'Close flip'),
-            'p800': ('flip-closed', 'Open flip', 'Close flip')}
-for _m in np_.COMMUNICATORS:
-    SWITCHES[_m] = ('cover-open', 'Close lid', 'Open lid')
 
-
-def model_config(model, scale):
-    """The displays ((label, screendump args, size, scale) list) and host key map of a model, as ngage_phone.py."""
-    half = max(1, scale // 2 + scale % 2)
-    if model in ('r380'):
-        return [('screen', {}, (360, 120), scale)], np_.P910_KEYS
-    if model in ('p910i', 'p900', 'p800'):
-        return [('screen', {}, (208, 320), scale)], np_.P910_KEYS
-    if model == 'nokia7710':
-        return [('screen', {}, (640, 320), half)], np_.RM12_KEYS
-    if model == 'nokia6708':
-        return [('screen', {}, (208, 320), scale)], np_.N6708_KEYS
-    if model in np_.PARAGON_MODELS:
-        return [('screen', {}, (208, 320), scale)], np_.PARAGON_KEYS
-    if model in ('nokia770_2005', 'nokia770_2006'):
-        return [('screen', {}, (400, 240), scale)], np_.N770_KEYS
-    if model in np_.N800_MODELS:
-        return [('screen', {}, (400, 240), scale)], np_.N800_KEYS
-    if model in np_.N810_MODELS:
-        return [('screen', {}, (400, 240), scale)], np_.N810_KEYS
-    if model in np_.COMMUNICATORS:
-        return [('cover', {'device': 'cover'}, (130, 130), scale), ('inner', {}, (640, 200), half)], np_.QWERTY
-    if model in ('nokia6630', 'nokia6680'):
-        return [('screen', {}, (176, 208), scale)], np_.RM1_KEYS
-    if model in ('nokia9210', 'nokia9210i'):
-        return [('screen', {}, (640, 200), half)], np_.RAE3_HOST
-    if model in ('nokia9000', 'nokia9000i', 'nokia9110', 'nokia9110i'):
-        return [('screen', {}, (640, 200), half)], np_.N9000_HOST
-    if model in ('nokian70', 'nokian72'):
-        return [('screen', {}, (176, 208), scale)], np_.RM84_KEYS
-    if model == 'nokian90':
-        return [('screen', {}, (352, 416), scale / 2)], np_.RM84_KEYS   # twice 176x208: drawn the size of the others
-    return [('screen', {}, (176, 208), scale)], np_.HOST_KEYS
-
-
-class Tile(QtWidgets.QFrame):
+class Tile(np_.PhoneIO, QtWidgets.QFrame):
     """One phone: its display(s); state and errors in its tooltip; the wall routes keys to the hovered tile."""
 
     def __init__(self, wall, session, model, phone, scale):
         super().__init__()
-        self.wall, self.session, self.model, self.phone = wall, session, model, phone
+        self.wall, self.session, self.phone = wall, session, phone
         self.qmp = None
         self.dead = False
         self.shot = str(ns.sdir(session) / 'screen.ppm')
-        self.views, self.host_keys = model_config(model, scale)
+        self.setup_io(model, scale, exact=True)     # big panels at half the scale: drawn the size of the others
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFrameShape(QtWidgets.QFrame.Shape.Box)
         self.setLineWidth(1)
         self.set_hot(False)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
-        title = QtWidgets.QLabel('%s  [%s]' % (np_.TITLES.get(model, model), phone))
+        title = QtWidgets.QLabel('%s  [%s]' % (self.m.title, phone))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(title)
         row = QtWidgets.QHBoxLayout()
         self.labels = []
-        for name, _, (w, h), sc in self.views:
+        for _ in self.views:
             l = QtWidgets.QLabel()
-            l.setFixedSize(round(w * sc), round(h * sc))
             l.setStyleSheet('background: black')
             row.addWidget(l, alignment=Qt.AlignmentFlag.AlignVCenter)
             self.labels.append(l)
+        self.size_labels()
         lay.addLayout(row)
         self.note('booting...')
-        if model in TOUCH:
+        if self.m.touch:
             self.labels[0].installEventFilter(self)
             self.labels[0].setMouseTracking(False)
         self.t0 = time.time()
@@ -120,7 +78,6 @@ class Tile(QtWidgets.QFrame):
         self.wall.hover(self)
         super().enterEvent(e)
 
-    # ---- QMP ----
     def cmd(self, name, **args):
         if self.qmp is None:
             self.qmp = ns.Qmp(self.session)
@@ -130,79 +87,42 @@ class Tile(QtWidgets.QFrame):
             self.qmp = None
             raise
 
-    def key(self, code, down):
-        try:
-            self.cmd('input-send-event', events=[
-                {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': code}}}])
-        except (OSError, ValueError) as e:
-            self.note('key: %s' % e)
-
-    def pen(self, e, down=None):
-        l, (w, h) = self.labels[0], self.views[0][2]
-        x = min(max(int(e.position().x() * w / l.width()), 0), w - 1)
-        y = min(max(int(e.position().y() * h / l.height()), 0), h - 1)
-        ev = [{'type': 'abs', 'data': {'axis': 'x', 'value': (2 * x + 1) * 32768 // (2 * w)}},
-              {'type': 'abs', 'data': {'axis': 'y', 'value': (2 * y + 1) * 32768 // (2 * h)}}]
-        if down is not None:
-            ev.append({'type': 'btn', 'data': {'down': down, 'button': 'left'}})
-        try:
-            self.cmd('input-send-event', events=ev)
-        except (OSError, ValueError) as err:
-            self.note('pen: %s' % err)
+    def switched_keys(self, keys):
+        self.wall.release(self)
+        super().switched_keys(keys)
 
     def eventFilter(self, obj, e):
-        t = e.type()
-        if t == QtCore.QEvent.Type.MouseButtonPress and e.button() == Qt.MouseButton.LeftButton:
-            self.pen(e, True)
-            return True
-        if t == QtCore.QEvent.Type.MouseButtonRelease and e.button() == Qt.MouseButton.LeftButton:
-            self.pen(e, False)
-            return True
-        if t == QtCore.QEvent.Type.MouseMove and e.buttons() & Qt.MouseButton.LeftButton:
-            self.pen(e)
-            return True
-        return super().eventFilter(obj, e)
+        return self.pen_event(e) or super().eventFilter(obj, e)
 
-    # ---- switches (slide / flip / lid) ----
-    def toggle_switch(self):
-        prop = SWITCHES[self.model][0]
-        try:
-            cur = bool(self.cmd('qom-get', path='/machine', property=prop).get('return'))
-            self.cmd('qom-set', path='/machine', property=prop, value=not cur)
-        except (OSError, ValueError) as err:
-            self.note('%s: %s' % (prop, err))
-
+    # ---- switches: the right-click menu ----
     def contextMenuEvent(self, e):
-        if self.model not in SWITCHES:
-            return
-        prop, on_label, off_label = SWITCHES[self.model]
-        try:
-            cur = bool(self.cmd('qom-get', path='/machine', property=prop).get('return'))
-        except (OSError, ValueError) as err:
-            self.note('%s: %s' % (prop, err))
+        m = self.m
+        if not (m.toggle or m.choice):
             return
         menu = QtWidgets.QMenu(self)
-        menu.addAction(on_label if cur else off_label, self.toggle_switch)
+        if m.toggle:
+            if m.toggle.start is None:              # read the switch: ngage_phone.py may have moved it
+                try:
+                    self.switch_on = bool(self.cmd('qom-get', path='/machine', property=m.toggle.prop).get('return'))
+                except (OSError, ValueError) as err:
+                    self.note('%s: %s' % (m.toggle.prop, err))
+                    return
+            menu.addAction(self.switch_label(), self.toggle_switch)
+        if m.choice:
+            sub = menu.addMenu(m.choice.label.rstrip(':'))
+            for i, (text, _, _) in enumerate(m.choice.items):
+                sub.addAction(text, lambda i=i: self.set_choice(i))
         menu.exec(e.globalPos())
 
-    # ---- refresh ----
     def refresh(self, with_status):
         if self.dead:
             return
-        for (name, args, (w, h), sc), label in zip(self.views, self.labels):
-            try:
-                r = self.cmd('screendump', filename=self.shot, **args)
-            except (OSError, ValueError) as e:
-                self.note('QEMU gone: %s' % e)
-                self.dead = True
-                return
-            if 'error' in r:
-                continue
-            img = QtGui.QImage(self.shot)
-            if not img.isNull():
-                label.setPixmap(QtGui.QPixmap.fromImage(img).scaled(
-                    round(w * sc), round(h * sc), Qt.AspectRatioMode.IgnoreAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation if sc < 1 else Qt.TransformationMode.FastTransformation))
+        try:
+            self.grab(self.shot)
+        except (OSError, ValueError) as e:
+            self.note('QEMU gone: %s' % e)
+            self.dead = True
+            return
         if with_status:
             try:
                 st = ns.call(self.session, {'op': 'status'}, 2)
@@ -248,8 +168,8 @@ class Wall(QtWidgets.QWidget):
         t = self.hot
         if t is None or e.isAutoRepeat():
             return
-        if e.key() == Qt.Key.Key_F7 and t.model == 'nokia7650':
-            t.toggle_switch()
+        if t.hotkey is not None and e.key() == t.hotkey:
+            t.toggle_switch()                       # the 7650's F7 = its slide
             return
         code = t.host_keys.get(e.key())
         if code:
@@ -262,6 +182,13 @@ class Wall(QtWidgets.QWidget):
         t, code = self.held.pop(e.key(), (None, None))
         if t:
             t.key(code, False)
+
+    def release(self, tile):
+        """Release the keys held on one tile (its key map is about to change)."""
+        for k, (t, code) in list(self.held.items()):
+            if t is tile:
+                t.key(code, False)
+                del self.held[k]
 
     def leaveEvent(self, e):
         super().leaveEvent(e)          # keep the last tile hot: keys still go there (no surprise drop)
@@ -283,8 +210,8 @@ def parse_phones(specs):
     out, used = [], set()
     for s in specs:
         model, _, name = s.partition(':')
-        if model not in np_.TITLES:
-            sys.exit('unknown model %s (one of: %s)' % (model, ', '.join(sorted(np_.TITLES))))
+        if model not in M.MODELS:
+            sys.exit('unknown model %s (one of: %s)' % (model, ', '.join(sorted(M.MODELS))))
         if not name:
             name, k = model, 2
             while name in used:

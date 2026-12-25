@@ -56,9 +56,6 @@ class Machine(unittest.TestCase):
         self.assertIn('cur_thread=0x800018c4', m)
         self.assertIn('containers=0x80000488', m)
         self.assertIn('sdram=(0x10000000, 0x08000000)', m)
-        phone = (REPO / 'eka1/tools/ngage_phone.py').read_text()
-        self.assertIn("'nokian90': 'Nokia N90'", phone)
-        self.assertIn("(352, 416)", phone)
 
     @NEED_ROM
     def test_rom_fault_routine(self):
@@ -228,14 +225,12 @@ class Display(unittest.TestCase):
         self.assertIn('n90_get_twisted', s)
 
     def test_rm42_cover_display(self):
-        """130x130 cover display on SPI dev 1 and 'cover' view in ngage_phone.py."""
+        """130x130 cover display on SPI dev 1."""
         self.assertIn('n90_cover_init();', func(BOARD, 'static void nokian90_init(MachineState *machine)'))
         cover = (REPO / 'src/qemu-ngage/hw/arm/nokia9500_cover.c').read_text()
         self.assertIn('rm1_spi_attach(1, cover_send, s);', cover)
         self.assertRegex(cover, r'#define VIS +130\b')
         self.assertIn('s->rotates = true;', func(REPO / 'src/qemu-ngage/hw/arm/nokia9500_cover.c', 'void n90_cover_init(void)'))
-        phone = (REPO / 'eka1/tools/ngage_phone.py').read_text()
-        self.assertIn("('cover', {'device': 'cover'}, (130, 130)", phone)
 
 
 if __name__ == '__main__':

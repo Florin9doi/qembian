@@ -226,9 +226,6 @@ class Rm84Keypad(unittest.TestCase):
         self.assertIn(('F5', 6, 3, 0xb4), e)
         self.assertIn(('F10', 4, 2, 0xe3), e)
         self.assertIn(('F11', 5, 2, 0xba), e)
-        w = (REPO / 'eka1/tools/ngage_phone.py').read_text()
-        self.assertIn("'nokian70': RM84_BUTTONS", w)
-        self.assertIn("'nokian70': 'Nokia N70'", w)
 
     @NEED_ROM
     def test_scan_codes_match_the_rom(self):
