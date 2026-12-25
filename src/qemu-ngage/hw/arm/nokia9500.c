@@ -1826,6 +1826,8 @@ static const Rm1Phone rm1_phone_e61 = { "nokiae61", "eka1/rm89/core", rm1_patche
 static const Rm1Phone rm1_phone_e65 = { "nokiae65", "eka1/rm208/core", rm1_patches_none, true, 240, 320, false, RM1_CAM_NONE, RM1_KEYS_E65, true, true, .gpio_high = 1ull << 31 /* the slide open */ };
 static const Rm1Phone rm1_phone_n77 = { "nokian77", "eka1/rm194/core", rm1_patches_none, true, 240, 320, true, RM1_CAM_NONE, RM1_KEYS_N77, true, false, .lcd_raw = true, .dcs_reads = true };
 
+/* Nokia N75 (a fold): two DCS panels on the SoSSI, main and cover; the lid contact on the N92's line (switch.dll) [V] */
+static const Rm1Phone rm1_phone_n75 = { "nokian75", "eka1/rm128/core", rm1_patches_none, true, 240, 320, false, RM1_CAM_NONE, RM1_KEYS_N75, true, false, .gpio_high = 1ull << 31 /* the lid open */ };
 
 static void nokia6630_init(MachineState *machine)
 {
@@ -1927,7 +1929,7 @@ static void e61i_uart_ext_reset(void *opaque)
     }
 }
 
-/* the S60 3rd Edition phones on this board: E61, E61i, E60, E65, E70, N71, N73, N77, N80, N91, N92 */
+/* the S60 3rd Edition phones on this board: E61, E61i, E60, E65, E70, N71, N73, N75, N77, N80, N91, N92 */
 static void rm227_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *osc = g_new(MemoryRegion, 1);
@@ -2047,6 +2049,13 @@ static void nokian77_init(MachineState *machine)
 {
     rm1_nand_set_chip(0x98, 0x78, 8192, false);
     rm227_board_init(machine, &rm1_phone_n77);
+}
+
+static void nokian75_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n75);
+    rm1_display_cover_init(128, 160);
 }
 
 static void nokia9300_init(MachineState *machine)
@@ -2546,6 +2555,7 @@ RM227_MACHINE(nokian91, "Nokia N91 8GB (RM-43 V 3.10.023, BB5 OMAP1710, S60 3rd,
 RM227_MACHINE(nokiae70, "Nokia E70 (RM-10 V 3.0633.09.04, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 RM227_MACHINE(nokiae61, "Nokia E61 (RM-89 V 3.0633.09.04, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 RM227_MACHINE(nokiae65, "Nokia E65 (RM-208 V 4.0633.74.00, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokian75, "Nokia N75 (RM-128 V 20.1.172, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 RM227_MACHINE(nokian77, "Nokia N77 (RM-194 V 3.0820.21.0.1, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 
 static void nokia9500_register(void)
@@ -2570,6 +2580,7 @@ static void nokia9500_register(void)
     type_register_static(&nokiae61_type);
     type_register_static(&nokiae65_type);
     type_register_static(&nokian77_type);
+    type_register_static(&nokian75_type);
     type_register_static(&nokia7710_type);
 }
 

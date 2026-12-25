@@ -180,6 +180,20 @@ typedef struct {
     { Q(F13), 3, 1, 0xe6 }, \
 }
 
+/* Nokia N75 (ekeyp.dll table 0xF8061868, 5 steps x 7 rows) [V]; side and cover music keys by scan code only [I which]:
+ * F9 = 0xA2 F10 = 0xA3 F11 = 0xB6 F12 = 0xB8 F13 = 0xB9 F14 = 0xBA F15 = 0xE3 F16 = 0xE6 */
+#define RM128_KEYS(Q) { \
+    { Q(BACKSPACE), 6, 2, 0x01 }, { Q(LEFT), 0, 2, 0x0e }, { Q(RIGHT), 0, 3, 0x0f }, { Q(UP), 1, 2, 0x10 }, \
+    { Q(DOWN), 1, 3, 0x11 }, { Q(F6), 6, 1, 0x12 }, { Q(KP_MULTIPLY), 4, 1, 0x2a }, { Q(F7), 4, 1, 0x2a }, \
+    { Q(0), 6, 0, 0x30 }, { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, \
+    { Q(4), 5, 3, 0x34 }, { Q(5), 3, 0, 0x35 }, { Q(6), 3, 3, 0x36 }, { Q(7), 2, 0, 0x37 }, \
+    { Q(8), 2, 3, 0x38 }, { Q(9), 4, 0, 0x39 }, { Q(KP_DIVIDE), 4, 3, 0x7f }, { Q(F8), 4, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 1, 0xa5 }, { Q(RET), 1, 0, 0xa7 }, { Q(KP_ENTER), 1, 0, 0xa7 }, \
+    { Q(F5), 6, 3, 0xb4 }, { Q(F3), 1, 1, 0xc4 }, { Q(F4), 5, 0, 0xc5 }, { Q(ESC), 5, 0, 0xc5 }, \
+    { Q(F9), 3, 4, 0xa2 }, { Q(F10), 5, 4, 0xa3 }, { Q(F11), 4, 4, 0xb6 }, { Q(F12), 2, 4, 0xb8 }, \
+    { Q(F13), 6, 4, 0xb9 }, { Q(F14), 4, 2, 0xba }, { Q(F15), 5, 2, 0xe3 }, { Q(F16), 3, 1, 0xe6 }, \
+}
+
 /* Nokia E61 (ekeyp.dll at 0xF806C178, 8 steps x 7 rows) [V]: the E61i's keyboard with another row 0, without its
  * two extra keys (0xE0, 0xBA) */
 #define RM89_KEYS(QK) { \

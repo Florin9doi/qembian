@@ -146,7 +146,8 @@ static inline uint32_t rm1_rgb444(uint16_t v)
 
 static inline void rm1_lcd_unit16(Rm1Lcd *l, uint16_t v)
 {
-    if (l->raw || (l->ctrl && (l->creg[0x2a] & 7) == 7)) {     /* 24 bits: 0x00RRGGBB as two units, low half first */
+    /* DCS with the 0x00RRGGBB bus format: the N75 */
+    if (l->raw || (l->ctrl ? (l->creg[0x2a] & 7) == 7 : (l->reg[3] & 0xff) == 0x47)) {     /* 24 bits: 0x00RRGGBB as two units, low half first */
         if (!l->have_lo) {
             l->lo = v;
             l->have_lo = true;
@@ -236,6 +237,7 @@ static inline void rm1_lcd_cmd(Rm1Lcd *l, uint8_t c)
     switch (c) {
     case 0x2c:
         l->writing = true;
+        l->have_lo = false;
         l->cx = l->xs;
         l->cy = l->ys;
         break;

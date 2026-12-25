@@ -24,6 +24,7 @@
 #include "system/memory.h"
 #include "system/reset.h"
 #include "nokia6630_soc.h"
+#include "nokia9500_cover.h"
 #include "nokia6630_gpt.h"
 #include "nokia6630_nand.h"
 #include "nokia6630_dcs.h"
@@ -240,8 +241,9 @@ void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at)
  * 1 ms later: CCR bit 7 cleared, CTRL bit 3 set, level-1 line 25 raised while CTRL bits 1 and 3 are set
  * [I: the line, Linux INT_DMA_LCD; lcd.ldd binds "Lv1_DMAChLCD"].
  */
-typedef struct {
+typedef struct Rm1Display {
     Rm1Lcd l;
+    struct Rm1Display *cover;       /* the N75's second panel on the same bus, or NULL */
     MemoryRegion sossi_mr, dma_mr;
     QemuConsole *con;
     QEMUTimer *done;
@@ -259,10 +261,24 @@ static void lcd_dma_irq(Rm1Display *s)
     qemu_set_irq(s->irq, (RM1_D(&s->l, 0xbc4) & 0x0a) == 0x0a);
 }
 
+/*
+ * The panel the FIFOs and the DMA reach: SoSSI register 04 bit 30 is the chip select, 1 = the cover display (the N75's
+ * genericlcd_lcd.ldd: 0x82.. / 0x84.. main, 0xC2.. / 0xC4.. cover) [V trace]. The registers are the bus's, one set.
+ */
+static Rm1Lcd *lcd_selected(Rm1Display *s)
+{
+    if (!s->cover || !(s->l.reg[1] & 0x40000000)) {
+        return &s->l;
+    }
+    memcpy(s->cover->l.reg, s->l.reg, sizeof(s->l.reg));
+    s->cover->l.reo0 = s->l.reo0;
+    return &s->cover->l;
+}
+
 static uint64_t sossi_read(void *opaque, hwaddr addr, unsigned size)
 {
     Rm1Display *s = opaque;
-    uint32_t v = rm1_sossi_read(&s->l, addr & ~3);
+    uint32_t v = rm1_sossi_read((addr & ~3) == 0x10 ? lcd_selected(s) : &s->l, addr & ~3);
 
     return (v >> ((addr & 3) * 8)) & (size == 4 ? 0xffffffffu : (1u << (size * 8)) - 1);
 }
@@ -271,7 +287,8 @@ static void sossi_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     Rm1Display *s = opaque;
 
-    rm1_sossi_write(&s->l, addr & ~3, val);
+    addr &= ~3;
+    rm1_sossi_write(addr == 0x10 || addr == 0x20 ? lcd_selected(s) : &s->l, addr, val);
 }
 
 static const MemoryRegionOps sossi_ops = {
@@ -299,7 +316,14 @@ static void lcddma_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     }
     if ((addr & ~1) == 0x02 && (val & 0x80) && !s->busy) {
         s->busy = true;
-        rm1_lcd_dma_run(&s->l);
+        {
+            Rm1Lcd *l = lcd_selected(s);
+
+            if (l != &s->l) {
+                memcpy(l->d, s->l.d, sizeof(l->d));
+            }
+            rm1_lcd_dma_run(l);
+        }
         RM1_D(&s->l, 0xbc2) |= 0x80;        /* busy until the completion timer */
         RM1_D(&s->l, 0xbc4) &= ~0x08;
         timer_mod(s->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
@@ -364,11 +388,17 @@ static void display_reset(void *opaque)
     Rm1Display *s = opaque;
 
     rm1_lcd_reset(&s->l);
+    if (s->cover) {
+        rm1_lcd_reset(&s->cover->l);
+        panel_invalidate(s->cover);
+    }
     s->busy = false;
     timer_del(s->done);
     qemu_set_irq(s->irq, 0);
     panel_invalidate(s);
 }
+
+static Rm1Display *rm1_display;
 
 void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl, bool raw)
 {
@@ -380,6 +410,7 @@ void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned 
     s->l.ctrl = ctrl;
     s->l.raw = raw;
 
+    rm1_display = s;
     s->l.mem_read = lcd_mem_read;
     rm1_lcd_reset(&s->l);
     s->irq = qdev_get_gpio_in(mpu->ih[0], 25);
@@ -391,6 +422,20 @@ void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned 
     memory_region_init_io(&s->dma_mr, NULL, &lcddma_ops, s, "omap1610.lcddma", 0x40);
     memory_region_add_subregion_overlap(sys, 0xfffee3c0, &s->dma_mr, 10);
     qemu_register_reset(display_reset, s);
+}
+
+/* a second DCS panel on the SoSSI's other chip select, console "cover" */
+void rm1_display_cover_init(unsigned w, unsigned h)
+{
+    Rm1Display *c = g_new0(Rm1Display, 1);
+
+    c->l.w = w;
+    c->l.h = h;
+    c->l.mem_read = lcd_mem_read;
+    rm1_lcd_reset(&c->l);
+    c->con = qemu_graphic_console_create(ra2_cover_device(), 0, &panel_ops, c);
+    qemu_console_resize(c->con, w, h);
+    rm1_display->cover = c;
 }
 
 /*
@@ -1199,6 +1244,7 @@ static const Rm1GpioKey rm1_gpio_keys_e70[] = RM10_GPIO_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_e61[] = RM89_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_e65[] = RM208_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_n77[] = RM194_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n75[] = RM128_KEYS(RM1_Q);
 static const Rm1Key *rm1_keys;
 static unsigned rm1_nkeys;
 static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), outside the matrix */
@@ -1288,6 +1334,7 @@ void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
                             rm1_gpio_keys_e61i, ARRAY_SIZE(rm1_gpio_keys_e61i) },
         [RM1_KEYS_E65]  = { rm1_keys_e65, ARRAY_SIZE(rm1_keys_e65) },
         [RM1_KEYS_N77]  = { rm1_keys_n77, ARRAY_SIZE(rm1_keys_n77) },
+        [RM1_KEYS_N75]  = { rm1_keys_n75, ARRAY_SIZE(rm1_keys_n75) },
         [RM1_KEYS_E60]  = { rm1_keys_e60, ARRAY_SIZE(rm1_keys_e60) },
         [RM1_KEYS_N80]  = { rm1_keys_n80, ARRAY_SIZE(rm1_keys_n80) },
         [RM1_KEYS_N92]  = { rm1_keys_n92, ARRAY_SIZE(rm1_keys_n92) },

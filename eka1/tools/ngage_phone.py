@@ -125,7 +125,7 @@ TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'No
           'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680', 'nokia6681': 'Nokia 6681',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90', 'nokiae61i': 'Nokia E61i',
           'nokiae60': 'Nokia E60', 'nokiae61': 'Nokia E61', 'nokiae62': 'Nokia E62', 'nokiae65': 'Nokia E65',
-          'nokian77': 'Nokia N77', 'nokia3250': 'Nokia 3250', 'nokiae50': 'Nokia E50', 'nokiae70': 'Nokia E70', 'nokian71': 'Nokia N71',
+          'nokian75': 'Nokia N75', 'nokian77': 'Nokia N77', 'nokia3250': 'Nokia 3250', 'nokiae50': 'Nokia E50', 'nokiae70': 'Nokia E70', 'nokian71': 'Nokia N71',
           'nokian73': 'Nokia N73', 'nokian80': 'Nokia N80', 'nokian91': 'Nokia N91', 'nokian92': 'Nokia N92',
           'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
@@ -276,13 +276,14 @@ RM49_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key AA', 'f9'), ('Key A2', 
 S60V3 = {'nokian80': ((352, 416), 'AB BA'), 'nokian92': ((240, 320), 'A2 A3 AB B6 B7 B8 B9 BA E0'),
          'nokian73': ((240, 320), 'A2 A3 BA E2 E3 E6'), 'nokian71': ((240, 320), 'AA BA'),
          'nokian91': ((176, 208), 'A2 A3 AA B6 B7 B8 B9'), 'nokiae70': ((352, 416), 'AA'),
+         'nokian75': ((240, 320), 'A2 A3 B6 B8 B9 BA E3 E6'),
          'nokiae65': ((240, 320), 'A2 A3 AA E0 E1 E2 E3'), 'nokian77': ((240, 320), 'A2 A3 BA E3 E6')}
 S60V3_SIDE = {m: [('Key ' + c, 'f%d' % (9 + i)) for i, c in enumerate(v[1].split())] for m, v in S60V3.items()}
 S60V3_KEYS = {**BB5_KEYS, **{getattr(Qt.Key, 'Key_F%d' % n): 'f%d' % n for n in range(9, 18)}}
 S60V3_BUTTONS = {m: [row[:] for row in BB5_BUTTONS] + [k[i:i + 3] for i in range(0, len(k), 3)] for m, k in S60V3_SIDE.items()}
 
 # The small display outside the fold / flip, and the contact that tells the phone it is closed: 'module:line', 1 = open
-S60V3_COVER = {'nokian92': ((128, 36), '31:'), 'nokian71': ((98, 70), '10:')}
+S60V3_COVER = {'nokian75': ((128, 160), '31:'), 'nokian92': ((128, 36), '31:'), 'nokian71': ((98, 70), '10:')}
 # Nokia E70 unfolded (nokiae70_kbd.c): letters from the PC's keyboard; Alt = Chr, F6 = Shift.
 E70_QWERTY = {**QWERTY, Qt.Key.Key_NumberSign: 'f8', Qt.Key.Key_Minus: 'minus', Qt.Key.Key_Control: 'ctrl_r', Qt.Key.Key_Alt: 'ctrl'}
 
@@ -715,7 +716,7 @@ class Phone(QtWidgets.QWidget):
         return img
 
     def toggle_fold(self):
-        """The N92's / N71's fold (a contact on a GPIO line), the E70's fold-out keyboard (nokiae70_kbd.c)."""
+        """The N92's / N75's / N71's fold (a contact on a GPIO line), the E70's fold-out keyboard (nokiae70_kbd.c)."""
         new = not self.fold_open
         try:
             if self.model == 'nokiae70':

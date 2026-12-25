@@ -15,6 +15,7 @@ void rm1_gptimer_alias(MemoryRegion *sys, int timer, hwaddr at);
 /* display: SoSSI (0xFFFBAC00), the panel (console 0: W x H, 0 = the 6630's 176x208; CTRL = the N90's display
  * controller instead of a DCS panel), the LCD DMA channel (0xFFFEE3C0) */
 void rm1_display_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, unsigned w, unsigned h, bool ctrl, bool raw);
+void rm1_display_cover_init(unsigned w, unsigned h);
 
 /* GPIO modules 1-4 (0xFFFBE400, 0xFFFBEC00, 0xFFFBB400, 0xFFFBBC00); module 0..3, line 0..15 */
 /* TIMER (1..8) waits for the handler of its match interrupt (nokia6630_gpt.h H-rm227-mstick) */
@@ -60,7 +61,7 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 /* keypad: host keys to the MPUIO matrix ekeyp.dll scans (nokia6630_keys.h): the 6630's, the N70's (two more keys),
    the N90's (6 columns) */
 enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I, RM1_KEYS_E60, RM1_KEYS_N80, RM1_KEYS_N92, RM1_KEYS_N73,
-       RM1_KEYS_N71, RM1_KEYS_N91, RM1_KEYS_E70, RM1_KEYS_E61, RM1_KEYS_E65, RM1_KEYS_N77 };
+       RM1_KEYS_N71, RM1_KEYS_N91, RM1_KEYS_E70, RM1_KEYS_E61, RM1_KEYS_E65, RM1_KEYS_N77, RM1_KEYS_N75 };
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
 extern bool (*rm1_key_hook)(int qcode, bool down);
 void rm1_mmc_connect_dma(DeviceState *mmc, int controller); /* 0 or 1: its requests through the DMA multiplexer */

@@ -578,11 +578,11 @@ word, no replaced driver. What the board makes up:
 | **H-rm38-ids (2026-12-25):** 3250: battery type 0x300 and I2C controller version 0x31 are picked from what its modem software accepts, not read from a phone | `nokia5500.c` `ThPhone.bsi`, `.i2c_id` | a phone's values |
 | **H-rm88-kbd (2026-12-25):** E62: the keyboard controller is a stand-in from the phone's driver, type 3 [I]; lights and other commands are ignored. The NOR ID 0x22FE is the one its NOLO accepts | `nokia5500_e62_kbd.h`, `ThPhone.nor_id` | the controller's program |
 
-## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i); also the Nokia E60 (RM-49, -M nokiae60), N80, N92, N73, N71, N91, E70, E61, E65 and N77
+## Nokia E61i (RM-227, S60 3rd, Symbian 9.1, Nokia's own EKA2 kernel, OMAP1710) on the N70's board (-M nokiae61i); also the Nokia E60 (RM-49, -M nokiae60), N80, N92, N73, N71, N91, E70, E61, E65, N75 and N77
 
 Evidence: [devices/nokia-e61i-rm227/bring-up.md](devices/nokia-e61i-rm227/bring-up.md), for the E60
 [devices/nokia-e60-rm49/bring-up.md](devices/nokia-e60-rm49/bring-up.md), and `devices/nokia-{n80-rm92,n92-rm100,n73-rm133,n71-rm67,n91-rm43,e70-rm10,e65-rm208,n77-rm194}/bring-up.md`,
-`devices/nokia-e61-rm89/own-kernel-board.md` (the rows hold for all, the Wi-Fi one not for the N73, N71 and N77). No patched word, no replaced driver. The
+`devices/nokia-e61-rm89/own-kernel-board.md` (the rows hold for all, the Wi-Fi one not for the N73, N71, N75 and N77). No patched word, no replaced driver. The
 board's hacks for the 6630 / N70 hold here too (H-rm1-*), without their code patches. Its own:
 
 | Hack | Where | Real implementation |
@@ -595,7 +595,7 @@ board's hacks for the 6630 / N70 hold here too (H-rm1-*), without their code pat
 | **H-rm227-wlan (2026-12-24):** the Wi-Fi chip takes its firmware and answers the start handshake, but runs nothing: frames are logged and dropped | `nokia6630_wlan.c` | the CX3110x with an access point |
 | **H-rm227-uart1 (2026-12-24):** the three UARTs' registers above 0x1F keep what is written; no Bluetooth chip behind UART1 | `nokia6630_uartext.h` | the OMAP UART, a BC02 |
 | **H-rm227-isi (2026-12-24):** modem replies: the N70's table with the E61's answers and "no SIM card" in front | `isi-replies-rm227.txt` | the modem |
-| **H-rm227-contacts (2026-12-25):** lid, slide, lens cover and fold rest at fixed levels: N92, N71 open, E70 folded, N73 cover closed, N91 keys unlocked, N80 both lines low [doubt which is its slide], E65 slide open; the window moves the N92's, N71's and E70's fold only | `nokia9500.c` `gpio_high`, `mpuio_high` | switches the user can move |
+| **H-rm227-contacts (2026-12-25):** lid, slide, lens cover and fold rest at fixed levels: N92, N71, N75 open, E70 folded, N73 cover closed, N91 keys unlocked, N80 both lines low [doubt which is its slide], E65 slide open; the window moves the N92's, N71's, N75's and E70's fold only | `nokia9500.c` `gpio_high`, `mpuio_high` | switches the user can move |
 | **H-rm100-dcs (2026-12-25):** N92, N71: the panels answer the status and ID reads from the commands they got; the ID (29 00 15) is one the driver knows, not the phone's [I]; the N92 controller's registers read back what was written | `nokia6630_dcs.h`, `nokia6630_lcd.h` `rreg` | the panels |
 | **H-rm43-hdd (2026-12-25):** N91: the hard disk has a made-up identity, zero usage counters, 25 degrees and is always ready; it raises its interrupt request at every step; its first content is an empty FAT32 volume of ours | `nokia6630_hdd.[ch]`, `eka1/tools/n91_hdd.py` | a dump of a phone's drive |
 | **H-rm43-accel (2026-12-25):** N91: the accelerometer says the phone lies still, passes its self-test with fixed values and never reports a fall | `nokia6630_accel.[ch]` | movement from the host |

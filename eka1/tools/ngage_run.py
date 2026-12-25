@@ -419,6 +419,7 @@ MODELS = {
     'nokiae70': bb5_s60v3('nokiae70', 'rm10'),        # Nokia E70 (RM-10 V 3.0633.09.04)
     'nokiae61': bb5_s60v3('nokiae61', 'rm89'),        # Nokia E61 (RM-89 V 3.0633.09.04)
     'nokiae65': bb5_s60v3('nokiae65', 'rm208'),        # Nokia E65 (RM-208 V 4.0633.74.00)
+    'nokian75': bb5_s60v3('nokian75', 'rm128'),        # Nokia N75 (RM-128 V 20.1.172)
     'nokian77': bb5_s60v3('nokian77', 'rm194'),        # Nokia N77 (RM-194 V 3.0820.21.0.1)
     'nokia770_2005': dict(
         # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
@@ -693,7 +694,7 @@ def dsp_table(a):
 # the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the BB5 phones take tables from the
 # their DSP ROM (.dsp in nokia9500.c), the N800 and N810 from the OMAP2420's
 BB5_DSP = ('nokia6630', 'nokia6680', 'nokia6681', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokiae60', 'nokian80', 'nokian92', 'nokian73',
-           'nokian71', 'nokian91', 'nokiae70', 'nokiae61', 'nokiae65', 'nokian77',
+           'nokian71', 'nokian91', 'nokiae70', 'nokiae61', 'nokiae65', 'nokian75', 'nokian77',
            'nokia9500', 'nokia7710')
 C55X_DSP = BB5_DSP + ('nokia770', 'nokian800', 'nokian810')
 

@@ -243,10 +243,19 @@ static void cover_register(void)
 }
 type_init(cover_register)
 
+/* the device with id "cover" that carries a cover display's console */
+DeviceState *ra2_cover_device(void)
+{
+    DeviceState *dev = qdev_new(TYPE_RA2_COVER);
+
+    qdev_set_id(dev, g_strdup("cover"), &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    return dev;
+}
+
 static Ra2Cover *cover_create(int w, int h, int x0, int y0)
 {
     Ra2Cover *s = g_new0(Ra2Cover, 1);
-    DeviceState *dev = qdev_new(TYPE_RA2_COVER);
 
     s->w = w;
     s->h = h;
@@ -256,9 +265,7 @@ static Ra2Cover *cover_create(int w, int h, int x0, int y0)
     s->xe = RAM_W - 1;
     s->ye = RAM_H - 1;
     s->sleep = true;
-    qdev_set_id(dev, g_strdup("cover"), &error_fatal);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    s->con = qemu_graphic_console_create(dev, 0, &cover_ops, s);
+    s->con = qemu_graphic_console_create(ra2_cover_device(), 0, &cover_ops, s);
     qemu_console_resize(s->con, w, h);
     ra2_cover = s;
     return s;
