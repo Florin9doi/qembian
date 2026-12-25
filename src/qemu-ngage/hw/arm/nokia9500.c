@@ -1653,7 +1653,7 @@ static void rm1_board_init(MachineState *machine, const Rm1Phone *ph)
     rm1_ssi_init(sys, mpu, ra2_isi);
     ra2_dsp_init(machine, mpu, ph->name, ph->dsp, true);
     rm1_keys_init(mpu, ph->keys);
-    if (ph->keys == RM1_KEYS_N70 || !strcmp(ph->name, "nokia6680")) {
+    if (ph->keys == RM1_KEYS_N70 || g_str_has_prefix(ph->name, "nokia668")) {
         object_property_add_bool(OBJECT(machine), "slide-closed", rm1_get_lens, rm1_set_lens);
     }
     if (ph->omap1710) {
@@ -1786,8 +1786,11 @@ static void rm1_patches_n72(uint8_t *core, gsize len)
     rm1_patch(core, len, "H-rm180-secenvinit", 0x5047700c, 0x4657b5f0, 0x47702000);
 }
 
+static void rm1_patches_none(uint8_t *core, gsize len);
 static const Rm1Phone rm1_phone_6630 = { "nokia6630", "eka1/rm1/core", rm1_patches_6630, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630, true };
 static const Rm1Phone rm1_phone_6680 = { "nokia6680", "eka1/rm36/core", rm1_patches_6680, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630, true };
+/* Nokia 6681 (RM-57): the 6680 for America, its software one version on; no core patches */
+static const Rm1Phone rm1_phone_6681 = { "nokia6681", "eka1/rm57/core", rm1_patches_none, false, 0, 0, false, RM1_CAM_6630, RM1_KEYS_6630, true };
 static const Rm1Phone rm1_phone_n70 = { "nokian70", "eka1/rm84/core", rm1_patches_n70, true, 0, 0, false, RM1_CAM_N70, RM1_KEYS_N70, true };
 static const Rm1Phone rm1_phone_n72 = { "nokian72", "eka1/rm180/core", rm1_patches_n72, true, 0, 0, false, RM1_CAM_N70, RM1_KEYS_N70, true };
 /* H-rm42-display: the N90's 352x416 main display behind a controller on SoSSI (genericlcd_lcd.ldd) */
@@ -1818,6 +1821,12 @@ static const Rm1Phone rm1_phone_n71 = { "nokian71", "eka1/rm67/core", rm1_patche
 static const Rm1Phone rm1_phone_n91 = { "nokian91", "eka1/rm43/core", rm1_patches_none, true, 176, 208, false, RM1_CAM_NONE, RM1_KEYS_N91, true, true, .gpio_high = 1ull << 32 /* low: the keys are locked */ };
 static const Rm1Phone rm1_phone_e70 = { "nokiae70", "eka1/rm10/core", rm1_patches_none, true, 352, 416, true, RM1_CAM_NONE, RM1_KEYS_E70, true, true, .gpio_high = 1ull << 9 /* folded: the portrait phone */ };
 
+/* Nokia E61: the E61i's screen, the E60's software and NAND chip. E65 (a slider): the N73's kind of screen. N77 */
+static const Rm1Phone rm1_phone_e61 = { "nokiae61", "eka1/rm89/core", rm1_patches_none, true, 320, 240, false, RM1_CAM_NONE, RM1_KEYS_E61, true, true };
+static const Rm1Phone rm1_phone_e65 = { "nokiae65", "eka1/rm208/core", rm1_patches_none, true, 240, 320, false, RM1_CAM_NONE, RM1_KEYS_E65, true, true, .gpio_high = 1ull << 31 /* the slide open */ };
+static const Rm1Phone rm1_phone_n77 = { "nokian77", "eka1/rm194/core", rm1_patches_none, true, 240, 320, true, RM1_CAM_NONE, RM1_KEYS_N77, true, false, .lcd_raw = true, .dcs_reads = true };
+
+
 static void nokia6630_init(MachineState *machine)
 {
     rm1_board_init(machine, &rm1_phone_6630);
@@ -1826,6 +1835,11 @@ static void nokia6630_init(MachineState *machine)
 static void nokia6680_init(MachineState *machine)
 {
     rm1_board_init(machine, &rm1_phone_6680);
+}
+
+static void nokia6681_init(MachineState *machine)
+{
+    rm1_board_init(machine, &rm1_phone_6681);
 }
 
 static void nokian70_init(MachineState *machine)
@@ -1913,7 +1927,7 @@ static void e61i_uart_ext_reset(void *opaque)
     }
 }
 
-/* the S60 3rd Edition phones on this board: E61i, E60, E70, N71, N73, N80, N91, N92 */
+/* the S60 3rd Edition phones on this board: E61, E61i, E60, E65, E70, N71, N73, N77, N80, N91, N92 */
 static void rm227_board_init(MachineState *machine, const Rm1Phone *ph)
 {
     MemoryRegion *osc = g_new(MemoryRegion, 1);
@@ -2015,6 +2029,24 @@ static void nokiae70_init(MachineState *machine)
     rm1_nand_set_chip(0xec, 0xa1, 1024, true);
     rm227_board_init(machine, &rm1_phone_e70);
     e70_kbd_init(rm1_board_mpu);
+}
+
+static void nokiae61_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0xec, 0xa1, 1024, true);
+    rm227_board_init(machine, &rm1_phone_e61);
+}
+
+static void nokiae65_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_e65);
+}
+
+static void nokian77_init(MachineState *machine)
+{
+    rm1_nand_set_chip(0x98, 0x78, 8192, false);
+    rm227_board_init(machine, &rm1_phone_n77);
 }
 
 static void nokia9300_init(MachineState *machine)
@@ -2290,6 +2322,27 @@ static const TypeInfo nokia6680_type = {
     .interfaces = arm_machine_interfaces,
 };
 
+static void nokia6681_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    ra2_class_props(oc);
+    rm1_class_props(oc);
+    mc->desc = "Nokia 6681 (RM-57 V 7.11.00, BB5 OMAP1610, S60 2nd FP2, Symbian 8.0a EKA1) bring-up board";
+    mc->init = nokia6681_init;
+    mc->ignore_memory_transaction_failures = true;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("arm926");     /* as the 6630 */
+    mc->default_ram_size = 64 * MiB;                        /* as the 6630 */
+    mc->default_ram_id = "nokia6681.sdram";
+}
+
+static const TypeInfo nokia6681_type = {
+    .name = MACHINE_TYPE_NAME("nokia6681"),
+    .parent = TYPE_MACHINE,
+    .class_init = nokia6681_class_init,
+    .interfaces = arm_machine_interfaces,
+};
+
 static void nokian70_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -2491,6 +2544,9 @@ RM227_MACHINE(nokian73, "Nokia N73 Music Edition (RM-133 V 4.0839.42.2.1, BB5 OM
 RM227_MACHINE(nokian71, "Nokia N71 (RM-67 V 4.0642.1.05, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 RM227_MACHINE(nokian91, "Nokia N91 8GB (RM-43 V 3.10.023, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 RM227_MACHINE(nokiae70, "Nokia E70 (RM-10 V 3.0633.09.04, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokiae61, "Nokia E61 (RM-89 V 3.0633.09.04, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokiae65, "Nokia E65 (RM-208 V 4.0633.74.00, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
+RM227_MACHINE(nokian77, "Nokia N77 (RM-194 V 3.0820.21.0.1, BB5 OMAP1710, S60 3rd, Symbian 9.1 EKA2) bring-up board")
 
 static void nokia9500_register(void)
 {
@@ -2499,6 +2555,7 @@ static void nokia9500_register(void)
     type_register_static(&nokia9500_type);
     type_register_static(&nokia6630_type);
     type_register_static(&nokia6680_type);
+    type_register_static(&nokia6681_type);
     type_register_static(&nokian70_type);
     type_register_static(&nokian72_type);
     type_register_static(&nokian90_type);
@@ -2510,6 +2567,9 @@ static void nokia9500_register(void)
     type_register_static(&nokian71_type);
     type_register_static(&nokian91_type);
     type_register_static(&nokiae70_type);
+    type_register_static(&nokiae61_type);
+    type_register_static(&nokiae65_type);
+    type_register_static(&nokian77_type);
     type_register_static(&nokia7710_type);
 }
 

@@ -23,8 +23,8 @@
  * unit [V trace: words 0873EF7F, DMA CSDP 0x141 with 704 units a 352-pixel row; I which bits of 2A]. The
  * other registers (04..2A, 56, 58: timing, power, mode) change nothing shown and reads answer
  * 0 [V trace of the N90's boot; I which controller]. Pixels arrive as on the 6630 (A FIFO / LCD DMA).
- * Controller mode without 48 and 2A (Rm1Lcd.raw, the Nokia N92's main display): the pixels follow the window (38) at once
- * and are always 32-bit 0x00RRGGBB elements [V trace: 38, eight value bytes, LCD DMA].
+ * Controller mode without 48 and 2A (Rm1Lcd.raw, the main displays of the Nokia N92 and N77): the pixels follow the window
+ * (38) at once and are always 0x00RRGGBB, one 32-bit element (N92) or two 16-bit ones, low half first (N77) [V trace].
  * Its registers read back: one byte at each even address, a longer access goes on to the next (the driver compares 14 and 24,
  * four bytes each, with what it wrote, 0xF80B40FC, and sets the displays up again when they differ) [V Ghidra].
  * Size: Rm1Lcd.w x .h, 0 = the 6630's 176x208.
@@ -146,7 +146,7 @@ static inline uint32_t rm1_rgb444(uint16_t v)
 
 static inline void rm1_lcd_unit16(Rm1Lcd *l, uint16_t v)
 {
-    if (l->ctrl && (l->creg[0x2a] & 7) == 7) {     /* 24 bits: 0x00RRGGBB as two units, low half first */
+    if (l->raw || (l->ctrl && (l->creg[0x2a] & 7) == 7)) {     /* 24 bits: 0x00RRGGBB as two units, low half first */
         if (!l->have_lo) {
             l->lo = v;
             l->have_lo = true;

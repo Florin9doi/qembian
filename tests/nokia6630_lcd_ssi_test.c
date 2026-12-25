@@ -366,6 +366,13 @@ static void rm100_window_draws_at_once(void)
     }
     assert(l->fb[20 * 240 + 10] == 0x112233 && l->fb[20 * 240 + 11] == 0x112234);
     assert(l->fb[21 * 240 + 10] == 0x112235 && l->fb[21 * 240 + 11] == 0x112236);
+    /* the N77's LCD DMA sends the same pixels as 16-bit halves: read as RGB565 they drew coloured noise */
+    dcs(l, 0x38, win, 8);
+    for (int i = 0; i < 4; i++) {
+        rm1_lcd_unit16(l, 0x5566 + i);
+        rm1_lcd_unit16(l, 0x0044);
+    }
+    assert(l->fb[20 * 240 + 10] == 0x445566 && l->fb[21 * 240 + 11] == 0x445569);
     free(l);
 }
 

@@ -1196,6 +1196,9 @@ static const Rm1Key rm1_keys_n71[] = RM67_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_n91[] = RM43_KEYS(RM1_Q);
 static const Rm1Key rm1_keys_e70[] = RM10_KEYS(RM1_Q);
 static const Rm1GpioKey rm1_gpio_keys_e70[] = RM10_GPIO_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_e61[] = RM89_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_e65[] = RM208_KEYS(RM1_Q);
+static const Rm1Key rm1_keys_n77[] = RM194_KEYS(RM1_Q);
 static const Rm1Key *rm1_keys;
 static unsigned rm1_nkeys;
 static const Rm1GpioKey *rm1_gpio_keys;     /* keys on GPIO lines (active low), outside the matrix */
@@ -1281,6 +1284,10 @@ void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant)
                             rm1_gpio_keys_n90, ARRAY_SIZE(rm1_gpio_keys_n90) },
         [RM1_KEYS_E61I] = { rm1_keys_e61i, ARRAY_SIZE(rm1_keys_e61i),
                             rm1_gpio_keys_e61i, ARRAY_SIZE(rm1_gpio_keys_e61i) },
+        [RM1_KEYS_E61]  = { rm1_keys_e61, ARRAY_SIZE(rm1_keys_e61),
+                            rm1_gpio_keys_e61i, ARRAY_SIZE(rm1_gpio_keys_e61i) },
+        [RM1_KEYS_E65]  = { rm1_keys_e65, ARRAY_SIZE(rm1_keys_e65) },
+        [RM1_KEYS_N77]  = { rm1_keys_n77, ARRAY_SIZE(rm1_keys_n77) },
         [RM1_KEYS_E60]  = { rm1_keys_e60, ARRAY_SIZE(rm1_keys_e60) },
         [RM1_KEYS_N80]  = { rm1_keys_n80, ARRAY_SIZE(rm1_keys_n80) },
         [RM1_KEYS_N92]  = { rm1_keys_n92, ARRAY_SIZE(rm1_keys_n92) },

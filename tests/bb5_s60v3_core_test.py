@@ -43,10 +43,10 @@ class Core(unittest.TestCase):
 
 class Nand(unittest.TestCase):
     def test_chips(self):
-        self.assertEqual({p for p in N.CHIP if N.CHIP[p] is N.LARGE}, {'e60', 'e70'})
+        self.assertEqual({p for p in N.CHIP if N.CHIP[p] is N.LARGE}, {'e60', 'e61', 'e70'})
 
     def test_every_layout_builds(self):
-        for p in ('n80', 'n71', 'e70'):
+        for p in ('n80', 'n71', 'e70', 'e61', 'e65', 'n77'):
             at, rofx, user = N.LAYOUT[p]
             rofs = b'ROFS' + bytes(0x28) + struct.pack('<I', rofx - at) + b'data'
             img = N.build(rofs, b'ROFx' + bytes(60), hdr=0, layout=N.LAYOUT[p], chip=N.CHIP[p])

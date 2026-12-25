@@ -17,7 +17,7 @@ import ngage_run  # noqa: E402
 QEMU = ROOT / 'build/qemu-ngage/build/qemu-system-arm'
 MPUIO, GPIO = 0xfffb5000, (0xfffbe42c, 0xfffbec2c, 0xfffbb42c, 0xfffbbc2c)
 WANT = {'nokian73': (MPUIO, 1, 1), 'nokian80': (MPUIO, 1, 0), 'nokian92': (GPIO[1], 15, 1), 'nokian71': (GPIO[0], 10, 1),
-        'nokian91': (GPIO[2], 0, 1), 'nokiae70': (GPIO[0], 9, 1)}
+        'nokian91': (GPIO[2], 0, 1), 'nokiae70': (GPIO[0], 9, 1), 'nokiae65': (GPIO[1], 15, 1)}
 
 
 class Inputs(unittest.TestCase):

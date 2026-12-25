@@ -54,6 +54,16 @@ class PhoneKeys(unittest.TestCase):
                 w.fold.click()
                 w.qmp.cmd.assert_called_with('qom-set', path='/machine', property='gpio-in', value=line + '1')
 
+    def test_later_phones(self):
+        """Every S60 phone of 2026-12-25 has a title, its screen's size and its side keys."""
+        for model, size, key in (('nokiae61', (320, 240), 'F11'), ('nokiae62', (320, 240), 'F11'), ('nokiae65', (240, 320), 'F15'),
+                                 ('nokian77', (240, 320), 'F13'), ('nokia3250', (176, 208), 'F13'), ('nokia6681', (176, 208), 'F1')):
+            with self.subTest(model):
+                w = self.s60v3(model)
+                self.assertIn(size, [v[2] for v in w.views])
+                QtTest.QTest.keyClick(w, getattr(QtCore.Qt.Key, 'Key_' + key))
+                self.assertEqual(w.qmp.cmd.call_args.kwargs['events'][0]['data']['key']['data'], key.lower())
+
     def test_e70_unfold(self):
         """Bug: the E70 had no fold-out keyboard. Unfolded: landscape picture, letters; a refused fold changes nothing."""
         w = self.s60v3('nokiae70')

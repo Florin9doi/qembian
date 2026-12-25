@@ -12,7 +12,7 @@ files) as mednand reads it [V Ghidra]:
   blocks 8029..8191       the reservoir: the pool control blocks LOCKPCHD (sector 2: the partition table) and ULOCKPCH, each
                           with one empty block map (logical = physical)
 The E60 has a large-page chip (EC/A1: 1024 blocks x 64 pages x (2048 + 64)) with the same tables on its last blocks;
-the E70 too. The N71, N73, N80, N91 and N92 have the small-page one. LAYOUT holds each phone's addresses.
+the E61 and E70 too. The E65, N71, N73, N77, N80, N91 and N92 have the small-page one. LAYOUT holds each phone's addresses.
 A valid unit of the BML is a pair of equal sectors with spare byte 3 (E60: 5) bit 0 clear (0xF80CE554). ECC as rm1_nand.py.
 
   rm227_nand.py OUT.img --rofs-hdr F --rofs F --rofx-hdr F --rofx F
@@ -29,12 +29,14 @@ LAYOUT = {
     'n80': (0x012a0000, 0x03920000, 0x04800000), 'n92': (0x012a0000, 0x03920000, 0x04800000),
     'n73': (0x012a0000, 0x03920000, 0x04a00000), 'n71': (0x00a70000, 0x02270000, 0x03000000),
     'n91': (0x00b80000, 0x01f90000, 0x03000000), 'e70': (0x00b80000, 0x02180000, 0x03d00000),
+    'e61': (0x00b80000, 0x02180000, 0x03d00000), 'e65': (0x00b60000, 0x02860000, 0x03d00000),
+    'n77': (0x01120000, 0x03e20000, 0x04d00000),        # C: [I: the end of the largest variant, rounded up]
     'e61i': (0x00b60000, 0x02860000, 0x03d00000), 'e60': (0x00b80000, 0x02180000, 0x03d00000)}
 # blocks, 512-byte sectors a block and a page, reservoir blocks; in each sector's 16 spare bytes: the valid byte, the main
 # ECC, the first of the three bytes with their own ECC and that ECC [V mednand.pdd's chip tables and its LLD]
 SMALL = dict(blocks=8192, spb=32, spp=1, reserved=0xa0 + 3, valid=3, ecc=6, ecc2=9)
 LARGE = dict(blocks=1024, spb=256, spp=4, reserved=0x14 + 3, valid=5, ecc=8, ecc2=11)
-CHIP = {p: LARGE if p in ('e60', 'e70') else SMALL for p in LAYOUT}
+CHIP = {p: LARGE if p in ('e60', 'e61', 'e70') else SMALL for p in LAYOUT}
 HDR = 0x400
 BMS_SIG, RO, RW_STL = 0xfefe, 0x2, 0x1001           # attributes [I: XSR's names; mednand does not check them]
 

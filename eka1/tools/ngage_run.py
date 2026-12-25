@@ -134,6 +134,18 @@ MODELS = {
         vectors=0xffff0000,
         sdram=(0x10000000, 0x04000000),
         ttb=0x10000000),
+    'nokia6681': dict(
+        machine='nokia6681', root=ROOT / 'eka1/rm57/core',
+        rom=ROOT / 'eka1/rm57/core/ROM.bin', ppm=ROOT / 'eka1/rm57/core',
+        isi=ROOT / 'src/qemu-ngage/isi-replies-rm1.txt',
+        # [inferred] the 6680's addresses, not checked against this ROM
+        fatal=0x5001e664,
+        cur_thread=0x800018c8,
+        containers=0x8000048c,
+        code=(0x50009f9c, 0x50c00000),
+        vectors=0xffff0000,
+        sdram=(0x10000000, 0x04000000),
+        ttb=0x10000000),
     'nokia9210': dict(
         machine='nokia9210', root=ROOT / 'eka1/rae3/core',
         rom=ROOT / 'eka1/rae3/core/ROM.bin', ppm=ROOT / 'eka1/rae3/core',
@@ -371,6 +383,18 @@ MODELS = {
         rom=ROOT / 'eka1/rm170/core/ROM.bin', ppm=None, isi=None,
         arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
         sdram=(0x10000000, 0x04000000)),    # 64 MB
+    'nokia3250': dict(
+        # Nokia 3250 (RM-38 V 04.60), the 5500's two NOR chips: eka1/tools/rm86_nor.py
+        machine='nokia3250', opts='nor=%s' % (ROOT / 'eka1/rm38/core/nor.img'), root=ROOT / 'eka1/rm38/core',
+        rom=ROOT / 'eka1/rm38/core/ROM.bin', ppm=None, isi=None,
+        arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        sdram=(0x10000000, 0x04000000)),
+    'nokiae62': dict(
+        # Nokia E62 (RM-88 V 18.06.17), the E50's OneNAND and the E61's screen and keyboard: rm170_flash.py
+        machine='nokiae62', opts='nor=%s' % (ROOT / 'eka1/rm88/core/flash.img'), root=ROOT / 'eka1/rm88/core',
+        rom=ROOT / 'eka1/rm88/core/ROM.bin', ppm=None, isi=None,
+        arch='eka2', fatal=0, cur_thread=0, containers=0, code=(0, 0), ttb=0,
+        sdram=(0x10000000, 0x04000000)),
     'nokiae61i': dict(
         # Nokia E61i (RM-227, S60 3rd Edition, Symbian 9.1 on an OMAP1710, the N70's board): docs/devices/nokia-e61i-rm227/
         # bring-up.md. nand.img is made by eka1/tools/rm227_nand.py. arch: Nokia's own EKA2 kernel, as the 5500.
@@ -393,6 +417,9 @@ MODELS = {
     'nokian71': bb5_s60v3('nokian71', 'rm67'),        # Nokia N71 (RM-67 V 4.0642.1.05)
     'nokian91': bb5_s60v3('nokian91', 'rm43'),        # Nokia N91 8GB (RM-43 V 3.10.023)
     'nokiae70': bb5_s60v3('nokiae70', 'rm10'),        # Nokia E70 (RM-10 V 3.0633.09.04)
+    'nokiae61': bb5_s60v3('nokiae61', 'rm89'),        # Nokia E61 (RM-89 V 3.0633.09.04)
+    'nokiae65': bb5_s60v3('nokiae65', 'rm208'),        # Nokia E65 (RM-208 V 4.0633.74.00)
+    'nokian77': bb5_s60v3('nokian77', 'rm194'),        # Nokia N77 (RM-194 V 3.0820.21.0.1)
     'nokia770_2005': dict(
         # Nokia 770 Internet Tablet (SU-18, Maemo Linux on an OMAP1710; not Symbian):
         # docs/devices/nokia-770/bring-up.md. Everything is in nand.img (eka1/tools/n770_flash.py); -bios is ignored.
@@ -665,8 +692,9 @@ def dsp_table(a):
 
 # the machines that run the phone's own DSP program on src/c55x (dsp=stub: without it); the BB5 phones take tables from the
 # their DSP ROM (.dsp in nokia9500.c), the N800 and N810 from the OMAP2420's
-BB5_DSP = ('nokia6630', 'nokia6680', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokiae60', 'nokian80', 'nokian92', 'nokian73',
-           'nokian71', 'nokian91', 'nokiae70', 'nokia9500', 'nokia7710')
+BB5_DSP = ('nokia6630', 'nokia6680', 'nokia6681', 'nokian70', 'nokian72', 'nokian90', 'nokiae61i', 'nokiae60', 'nokian80', 'nokian92', 'nokian73',
+           'nokian71', 'nokian91', 'nokiae70', 'nokiae61', 'nokiae65', 'nokian77',
+           'nokia9500', 'nokia7710')
 C55X_DSP = BB5_DSP + ('nokia770', 'nokian800', 'nokian810')
 
 

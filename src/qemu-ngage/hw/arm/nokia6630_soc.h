@@ -60,7 +60,7 @@ void rm1_ssi_init(MemoryRegion *sys, struct omap_mpu_state_s *mpu, const char *i
 /* keypad: host keys to the MPUIO matrix ekeyp.dll scans (nokia6630_keys.h): the 6630's, the N70's (two more keys),
    the N90's (6 columns) */
 enum { RM1_KEYS_6630, RM1_KEYS_N70, RM1_KEYS_N90, RM1_KEYS_E61I, RM1_KEYS_E60, RM1_KEYS_N80, RM1_KEYS_N92, RM1_KEYS_N73,
-       RM1_KEYS_N71, RM1_KEYS_N91, RM1_KEYS_E70 };
+       RM1_KEYS_N71, RM1_KEYS_N91, RM1_KEYS_E70, RM1_KEYS_E61, RM1_KEYS_E65, RM1_KEYS_N77 };
 void rm1_keys_init(struct omap_mpu_state_s *mpu, int variant);
 extern bool (*rm1_key_hook)(int qcode, bool down);
 void rm1_mmc_connect_dma(DeviceState *mmc, int controller); /* 0 or 1: its requests through the DMA multiplexer */

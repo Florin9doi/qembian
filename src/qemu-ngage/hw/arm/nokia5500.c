@@ -43,6 +43,8 @@
 #include "ui/input.h"
 #include "standard-headers/linux/input.h"
 #include "nokian800_onenand.h"
+#include "nokia6630_keys.h"
+#include "nokia5500_e62_kbd.h"
 
 #define TH_CHIP_SIZE    (32 * MiB)
 #define TH_BANK         (256 * KiB)     /* unit of the read-while-write model, see TH_FLASH below */
@@ -50,16 +52,23 @@
 #define TH_SDRAM_BASE   0x10000000u
 #define TH_NOLO_ENTRY   0x00000a90u     /* image header 0x6c0 + its entry word (+0x148) 0x3d0 [V] */
 
+static void e62_nand_irq(void *opaque, int n, int level);
+
 /* what differs between the phones */
 typedef struct {
     const char *name, *tool;
     off_t file_size;                    /* 5500: physical 0..0x06000000, 0x02000000..0x04000000 unused */
     unsigned nor_chips;                 /* one: a OneNAND is on the second chip select, after the NOR in the file */
+    uint16_t nor_id;                    /* the NOR's device ID; 0: 0x2208 */
     unsigned lcd_w, lcd_h;
     uint8_t rows, cols, row[7], col[7]; /* keypad lines; key = its row * cols + its column */
     uint32_t inputs;                    /* other input lines that read high */
     const struct ThKey { int qcode; uint8_t key; } *keys;
     unsigned nkeys;
+    uint8_t i2c_id;                     /* the I2C controllers' version; 0: 0x36 */
+    uint16_t bsi;                       /* the battery-type resistor, as Retu's ADC reads it */
+    bool lcd_tagged;                    /* the display's older serial controller, see lcd_tagged_write */
+    bool e62_kbd;                       /* the keys are behind the I2C controller */
 } ThPhone;
 static const ThPhone *th;
 
@@ -395,11 +404,11 @@ static uint16_t retu_read(unsigned r)
         qemu_get_timedate(&tm, 0);
         return r == 3 ? ((retu_day() - cbus.keep.day0) & 0xff) << 8 | tm.tm_sec : tm.tm_hour << 8 | tm.tm_min;
     }
-    if (r == 8) {   /* ADC: channel << 10 | 10-bit value: 1 and 8 the battery (3954 mV), 12 the clock's backup battery;
+    if (r == 8) {   /* ADC: channel << 10 | 10-bit value: 1 the battery type (bsi), 8 its voltage (3954 mV), 12 the clock's backup battery;
                      * the N95's values (tools/cmt/n95-cmt.map) [I here] */
-        static const uint16_t adc[32] = { [1] = 0x200, [8] = 0x200, [12] = 0x3a0 };
-
-        return (cbus.reg[1][8] & 0x7c00) | adc[cbus.reg[1][8] >> 10 & 31];
+        static const uint16_t adc[32] = { [8] = 0x200, [12] = 0x3a0 };
+        unsigned ch = cbus.reg[1][8] >> 10 & 31;
+        return ch << 10 | (ch == 1 ? (th->bsi ? th->bsi : 0x200) : adc[ch]);
     }
     return cbus.reg[1][r];
 }
@@ -642,7 +651,11 @@ static const MemoryRegionOps dma_ops = {
  * CNT +0x18, DATA +0x1c (two bytes a time, low first), CON +0x24 (STT 0, STP 1, TRX 9, MST 10), SA +0x2c [V i2c.dll].
  * Slaves are plain register files (first byte written = the register); any other address does not answer.
  */
-typedef struct { uint8_t addr, reg, regs[256]; bool stream; } ThI2cDev;     /* stream: no register byte, from 0 */
+typedef struct {
+    uint8_t addr, reg, regs[256];
+    bool stream;                                /* no register byte, from 0 */
+    uint8_t (*rx)(void);                        /* a device that is no register file */
+} ThI2cDev;
 typedef struct {
     MemoryRegion mr;
     uint32_t irq, regs[0x20], stat, left;
@@ -718,14 +731,14 @@ static uint64_t i2c_read(void *opaque, hwaddr a, unsigned size)
 
     switch (a) {
     case 0x00:
-        return 0x36;
+        return th->i2c_id ? th->i2c_id : 0x36;
     case 0x08:
         return b->stat | (b->active && b->left == 1 && (b->stat & 8) ? 0x8000 : 0);
     case 0x10:
         return 1;
     case 0x1c:
         for (int i = 0; i < 2 && b->active && b->left && !(I2CR(b, 0x24) & 0x200); i++) {
-            v |= b->dev->regs[b->dev->reg++] << 8 * i;
+            v |= (b->dev->rx ? b->dev->rx() : b->dev->regs[b->dev->reg++]) << 8 * i;
             b->left--;
             b->moved = true;
         }
@@ -800,7 +813,7 @@ static void th_i2c_init(ThI2c *b, MemoryRegion *sys, hwaddr base, uint32_t irq)
 static struct {
     MemoryRegion mr;
     uint32_t regs[0x10], fb[240 * 320], pack;
-    uint8_t cmd, par[4], fmt, npack, madctl;
+    uint8_t cmd, par[8], fmt, npack, madctl;
     unsigned n, x, y, x0, x1, y0, y1, rd;
     bool on, awake, dirty, partial, idle, tear;
     QemuConsole *con;
@@ -898,7 +911,7 @@ static void lcd_param(uint8_t v)
     if (lcd.cmd == 0x36 && lcd.n == 0) {
         lcd.madctl = v;
     }
-    if (lcd.n < 4) {
+    if (lcd.n < sizeof lcd.par) {
         lcd.par[lcd.n] = v;
     }
     if (++lcd.n == 4 && (lcd.cmd == 0x2a || lcd.cmd == 0x2b)) {
@@ -910,6 +923,30 @@ static void lcd_param(uint8_t v)
         } else {
             lcd.y0 = a;
             lcd.y1 = b;
+        }
+    }
+    if (lcd.n == 8 && lcd.cmd == 0x32) {        /* 3250: the window in one command, y0 x0 y1 x1 [V: 0 0 207 175] */
+        lcd.y0 = lduw_be_p(lcd.par);
+        lcd.x0 = lduw_be_p(lcd.par + 2);
+        lcd.y1 = lduw_be_p(lcd.par + 4);
+        lcd.x1 = lduw_be_p(lcd.par + 6);
+    }
+}
+
+/*
+ * 3250 (lcd.ldd 0xf8062bbc..): everything goes through +0x10. +0x04 tells what: bits 0-17 bytes - 1, bit 18 a parameter
+ * (clear = a command), bit 31 pixels by DMA, 0x07740000 receives [V run]. The driver writes a word a pixel
+ * (0xffRRGGBB); the controller packs them into three bytes, through its table in +0x0c / +0x14.
+ */
+static void lcd_tagged_write(uint32_t v, unsigned size)
+{
+    if (!(lcd.regs[1] & 0x40000)) {
+        lcd_command(v);
+    } else if (lcd.cmd == 0x2c) {
+        lcd_pixels(v, size);
+    } else {
+        for (int i = 0; i < size && lcd.n <= (lcd.regs[1] & 0x3ffff); i++) {
+            lcd_param(v >> 8 * i);
         }
     }
 }
@@ -948,7 +985,9 @@ static void lcd_write(void *opaque, hwaddr a, uint64_t v, unsigned size)
     if (a < sizeof lcd.regs) {
         lcd.regs[a / 4] = v;
     }
-    if (a == 0x10) {
+    if (a == 0x10 && th->lcd_tagged) {
+        lcd_tagged_write(v, size);
+    } else if (a == 0x10) {
         lcd_pixels(v, size);
     } else if (a == 0x20) {
         if (lcd.regs[7] & 0x40000) {
@@ -1197,6 +1236,7 @@ static void dsp_ring(void)                      /* doorbell bit 0: the MCU wrote
         dsp.rd = (dsp.rd + 1) & 31;
         dsp_put(DSP_D2M, dsp.rd << 16 | dsp.wr);
         switch (w[2] >> 24) {
+        case 0x08:                              /* 3250, E62 [V] */
         case 0x18:                              /* the MCU's configuration: the DSP reports in. 1 ms is too early
                                                  * (before the MCU's device check starts: reset 0x18), 20..400 ms work [V] */
             timer_mod(dsp.ready, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50 * SCALE_MS);
@@ -1322,6 +1362,18 @@ static const struct ThKey rm170_keys[] = {
     { Q_KEY_CODE_RET, 28 }, { Q_KEY_CODE_KP_ENTER, 28 }, { Q_KEY_CODE_DOWN, 29 }, { Q_KEY_CODE_UP, 30 },
     { Q_KEY_CODE_LEFT, 31 }, { Q_KEY_CODE_RIGHT, 32 },
 };
+/* 3250: the 5500's lines, table at the end of ekeyb.dll [V]; F9 F11 F12 F13 = 0xb6 0xb7 0xb8 0xb9, F10 = 0xfe [I which] */
+static const struct ThKey rm38_keys[] = {
+    { Q_KEY_CODE_2, 0 }, { Q_KEY_CODE_5, 1 }, { Q_KEY_CODE_8, 2 }, { Q_KEY_CODE_0, 3 },
+    { Q_KEY_CODE_F11, 4 }, { Q_KEY_CODE_3, 5 }, { Q_KEY_CODE_6, 6 }, { Q_KEY_CODE_9, 7 },
+    { Q_KEY_CODE_KP_DIVIDE, 8 }, { Q_KEY_CODE_F8, 8 }, { Q_KEY_CODE_F12, 9 }, { Q_KEY_CODE_F1, 10 },
+    { Q_KEY_CODE_F10, 11 }, { Q_KEY_CODE_F3, 12 }, { Q_KEY_CODE_F5, 13 }, { Q_KEY_CODE_UP, 15 },
+    { Q_KEY_CODE_DOWN, 16 }, { Q_KEY_CODE_RET, 17 }, { Q_KEY_CODE_KP_ENTER, 17 }, { Q_KEY_CODE_LEFT, 18 },
+    { Q_KEY_CODE_RIGHT, 19 }, { Q_KEY_CODE_F2, 20 }, { Q_KEY_CODE_BACKSPACE, 21 }, { Q_KEY_CODE_F4, 22 },
+    { Q_KEY_CODE_ESC, 22 }, { Q_KEY_CODE_F6, 23 }, { Q_KEY_CODE_F13, 24 }, { Q_KEY_CODE_1, 25 },
+    { Q_KEY_CODE_4, 26 }, { Q_KEY_CODE_7, 27 }, { Q_KEY_CODE_KP_MULTIPLY, 28 }, { Q_KEY_CODE_F7, 28 },
+    { Q_KEY_CODE_F9, 29 },
+};
 static const ThPhone rm86 = {
     .name = "nokia5500", .tool = "rm86_nor.py", .file_size = 96 * MiB, .nor_chips = 2, .lcd_w = 208, .lcd_h = 208,
     .rows = 6, .cols = 5, .row = { 5, 6, 7, 8, 9, 10 }, .col = { 0, 1, 2, 3, 4 },
@@ -1336,6 +1388,22 @@ static const ThPhone rm170 = {
                                          * look at drive E: waited 4.5 s for the card and the start took for ever */
     .keys = rm170_keys, .nkeys = ARRAY_SIZE(rm170_keys),
 };
+static const ThPhone rm38 = {
+    .name = "nokia3250", .tool = "rm86_nor.py", .file_size = 96 * MiB, .nor_chips = 2, .lcd_w = 176, .lcd_h = 208,
+    .rows = 6, .cols = 5, .row = { 5, 6, 7, 8, 9, 10 }, .col = { 0, 1, 2, 3, 4 },
+    .inputs = 1 << 14,                  /* the memory card switch, as the E62's */
+    .lcd_tagged = true,
+    .bsi = 0x300,                       /* its modem software takes 0x288 and up for a battery (6336f66a, 63370a24) [V] */
+    .i2c_id = 0x31,                     /* it takes 0x21, 0x22, 0x31 and 0x32 (63371f84) [V] */
+    .keys = rm38_keys, .nkeys = ARRAY_SIZE(rm38_keys),
+};
+static const ThPhone rm88 = {
+    .name = "nokiae62", .tool = "rm170_flash.py", .nor_chips = 1, .lcd_w = 320, .lcd_h = 240,
+    .file_size = TH_CHIP_SIZE + (off_t)E50_NAND_BLOCKS * N800_ONENAND_PPB * N800_ONENAND_RAW,
+    .inputs = 1 << 14,                  /* the memory card switch [V epbusmv.dll 0xf808766c reads bit 14; I the level] */
+    .e62_kbd = true,
+    .nor_id = 0x22fe,                   /* the only 32 MB Samsung chip its NOLO knows (0x37cc) [V] */
+};
 static uint32_t th_keys_all(void)
 {
     uint32_t m = th->inputs;
@@ -1348,9 +1416,15 @@ static uint32_t th_keys_all(void)
 
 static struct { uint64_t down; uint32_t drive, level, enable, status; } kp;
 
+#define TH_IRQ_E62_KBD  0xd5            /* GPIO 17, its own interrupt [V] */
+#define E62_KBD_LINE    (1u << 17)
+#define E62_NAND_LINE   (1u << 0)       /* the OneNAND's INT pin: medusii.pdd waits for its rising edge after an erase [V] */
+static E62Kbd e62_kbd;
+static bool e62_nand_int;
+
 static void kp_update(void)
 {
-    uint32_t low = kp.drive;
+    uint32_t low = (kp.drive & ~(th->e62_kbd ? E62_KBD_LINE : 0)) | (e62_kbd_line(&e62_kbd) ? 0 : E62_KBD_LINE);
 
     for (int k = 0; k < th->rows * th->cols; k++) {
         uint32_t s = 1u << th->row[k / th->cols], l = 1u << th->col[k % th->cols];
@@ -1359,15 +1433,44 @@ static void kp_update(void)
             low |= (kp.drive & s ? l : 0) | (kp.drive & l ? s : 0);
         }
     }
-    low = ~low & th_keys_all();
-    kp.status |= kp.level & ~low;               /* falling edges */
+    low = ~low & (th_keys_all() | (th->e62_kbd ? E62_KBD_LINE : 0));
+    if (th->e62_kbd) {
+        low = (low & ~E62_NAND_LINE) | (e62_nand_int ? E62_NAND_LINE : 0);
+        kp.status |= low & ~kp.level & E62_NAND_LINE;
+        kp.status |= kp.level & ~low & ~E62_NAND_LINE;
+    } else {
+        kp.status |= kp.level & ~low;           /* falling edges */
+    }
     kp.level = low;
-    th_irq(TH_IRQ_KEYS, kp.status & kp.enable);
+    if (th->e62_kbd) {
+        th_irq(TH_IRQ_E62_KBD, kp.status & kp.enable & E62_KBD_LINE);
+    }
+    th_irq(TH_IRQ_KEYS, kp.status & kp.enable & ~(th->e62_kbd ? E62_KBD_LINE : 0));
+}
+
+static void e62_nand_irq(void *opaque, int n, int level)
+{
+    e62_nand_int = level;
+    kp_update();
+}
+
+static uint8_t e62_kbd_rx(void)
+{
+    uint8_t b = e62_kbd_get(&e62_kbd);
+
+    kp_update();
+    return b;
 }
 
 static bool kp_write(uint32_t w, uint32_t v)
 {
     switch (w) {
+    case 0x20031cc8:                            /* outputs high: the E62 keyboard's reset ends */
+        if (!th->e62_kbd || !(v & 1 << 12)) {
+            return false;
+        }
+        e62_kbd_reset(&e62_kbd);
+        break;
     case 0x20031cf4: kp.drive &= ~v; break;
     case 0x20031cf8: kp.drive |= v; break;
     case 0x20031d90: kp.enable |= v; break;
@@ -1375,14 +1478,25 @@ static bool kp_write(uint32_t w, uint32_t v)
     case 0x20031da0: kp.status &= ~v; break;
     default: return false;
     }
-    kp_update();
+        kp_update();
     return true;
 }
 
 static void th_key_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 {
     int q = qemu_input_linux_to_qcode(evt->key.key);
+#define E62_QK(k) Q_KEY_CODE_##k
+    static const struct { int qcode; uint8_t row, col, scan; } e62_keys[] = RM89_KEYS(E62_QK);
 
+    for (int i = 0; th->e62_kbd && i < ARRAY_SIZE(e62_keys); i++) {
+        if (e62_keys[i].qcode == q) {
+            int k = e62_kbd_find(e62_keys[i].scan);
+
+            if (k >= 0) {
+                e62_kbd_key(&e62_kbd, k, evt->key.down);
+            }
+        }
+    }
     for (int i = 0; i < th->nkeys; i++) {
         if (th->keys[i].qcode == q) {
             kp.down = evt->key.down ? kp.down | 1ull << th->keys[i].key : kp.down & ~(1ull << th->keys[i].key);
@@ -1520,7 +1634,8 @@ static const MemoryRegionOps xti_ops = {
 
 /* ---- NOR flash: two 32 MB Samsung chips, AMD command set --------------------------------------------- */
 /*
- * Both answer 0x00ec / 0x2208: the only 32 MB Samsung part known to NOLO, the modem software and the C: driver alike;
+ * Both answer 0x00ec / 0x2208: the only 32 MB Samsung part known to NOLO, the modem software and the C: driver alike
+ * (the E62's NOLO knows only 0x22fe, ThPhone.nor_id);
  * medlfs.pdd takes nothing but Samsung, and the flash files end exactly at 0x02000000 and 0x06000000 [V]. 128 KB
  * blocks, 64-byte write buffer [V medlfs table 0xf8158864].
  * Programming completes at once. An erase runs for TH_ERASE_NS: the C: driver waits to see it running (DQ7 clear, DQ3
@@ -1590,7 +1705,7 @@ static uint64_t flash_read(void *opaque, hwaddr a, unsigned size)
     }
     switch (b->mode) {
     case FM_ID:                                 /* +0 maker, +2 part, +4 block protection: none */
-        v = (a & 0xfe) == 0 ? 0x00ec : (a & 0xfe) == 2 ? 0x2208 : 0;
+        v = (a & 0xfe) == 0 ? 0x00ec : (a & 0xfe) == 2 ? (th->nor_id ? th->nor_id : 0x2208) : 0;
         break;
     case FM_ERASE:
         b->toggle ^= 0x44;
@@ -1745,9 +1860,10 @@ static void flash_init(MemoryRegion *sys)
         }
         memory_region_add_subregion_overlap(sys, b->base, &b->mr, 1);
     }
-    if (th->nor_chips == 1) {                   /* its interrupt pin: not connected, medusii.pdd polls [I] */
+    if (th->nor_chips == 1) {                   /* its interrupt pin: the E50's medusii.pdd polls */
         n800_onenand_chip(E50_NAND_BLOCKS, 0x0030, TH_CHIP_SIZE);
-        memory_region_add_subregion_overlap(sys, 0x04000000, n800_onenand_init(NULL, th_flash_file, NULL), 1);
+        memory_region_add_subregion_overlap(sys, 0x04000000, n800_onenand_init(NULL, th_flash_file,
+                                            th->e62_kbd ? qemu_allocate_irq(e62_nand_irq, NULL, 0) : NULL), 1);
     }
 }
 
@@ -1846,6 +1962,9 @@ static void th_init(MachineState *machine)
      * does not answer [V]. All zero: no station */
     th_i2c[0].devs[0] = (ThI2cDev) { .addr = 0x10, .stream = true };
     th_i2c[0].devs[1] = (ThI2cDev) { .addr = 0x11, .stream = true };
+    if (th->e62_kbd) {
+        th_i2c[0].devs[2] = (ThI2cDev) { .addr = 9, .stream = true, .rx = e62_kbd_rx };
+    }
     th_i2c_init(&th_i2c[1], sys, 0x20032300, 0x7e);
     memory_region_init_io(&dma.mr, NULL, &dma_ops, NULL, "n5500.dma", sizeof dma.regs);
     memory_region_add_subregion_overlap(sys, TH_DMA_BASE, &dma.mr, 2);
@@ -1866,6 +1985,18 @@ static void nokia5500_init(MachineState *machine)
 static void nokiae50_init(MachineState *machine)
 {
     th = &rm170;
+    th_init(machine);
+}
+
+static void nokia3250_init(MachineState *machine)
+{
+    th = &rm38;
+    th_init(machine);
+}
+
+static void nokiae62_init(MachineState *machine)
+{
+    th = &rm88;
     th_init(machine);
 }
 
@@ -1913,3 +2044,21 @@ static void nokiae50_machine_init(MachineClass *mc)
 }
 
 DEFINE_MACHINE_ARM("nokiae50", nokiae50_machine_init)
+
+static void nokia3250_machine_init(MachineClass *mc)
+{
+    nokia5500_machine_init(mc);
+    mc->desc = "Nokia 3250 (RM-38, Symbian 9.1, RAPGSM)";
+    mc->init = nokia3250_init;
+}
+
+DEFINE_MACHINE_ARM("nokia3250", nokia3250_machine_init)
+
+static void nokiae62_machine_init(MachineClass *mc)
+{
+    nokia5500_machine_init(mc);
+    mc->desc = "Nokia E62 (RM-88, Symbian 9.1, RAPGSM)";
+    mc->init = nokiae62_init;
+}
+
+DEFINE_MACHINE_ARM("nokiae62", nokiae62_machine_init)

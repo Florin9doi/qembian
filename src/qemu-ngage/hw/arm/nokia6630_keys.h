@@ -152,6 +152,57 @@ typedef struct {
     { Q(F14), 3, 3, 0xb8 }, { Q(F15), 2, 3, 0xb9 }, { Q(F16), 3, 4, 0xba }, { Q(F17), 5, 1, 0xe0 }, \
 }
 
+/* Nokia E65 (ekeyp.dll, 6 steps x 6 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xA2 F10 = 0xA3 F11 = 0xAA F12 = 0xE0 F13 = 0xE1 F14 = 0xE2 F15 = 0xE3 */
+#define RM208_KEYS(Q) { \
+    { Q(BACKSPACE), 2, 3, 0x01 }, { Q(LEFT), 1, 1, 0x0e }, { Q(RIGHT), 1, 3, 0x0f }, { Q(UP), 0, 2, 0x10 }, \
+    { Q(DOWN), 2, 2, 0x11 }, { Q(F6), 3, 5, 0x12 }, { Q(KP_MULTIPLY), 4, 3, 0x2a }, { Q(F7), 4, 3, 0x2a }, \
+    { Q(0), 3, 3, 0x30 }, { Q(1), 5, 0, 0x31 }, { Q(2), 4, 0, 0x32 }, { Q(3), 3, 0, 0x33 }, \
+    { Q(4), 5, 1, 0x34 }, { Q(5), 3, 1, 0x35 }, { Q(6), 4, 1, 0x36 }, { Q(7), 4, 2, 0x37 }, \
+    { Q(8), 3, 2, 0x38 }, { Q(9), 5, 2, 0x39 }, { Q(KP_DIVIDE), 5, 3, 0x7f }, { Q(F8), 5, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 4, 0xa5 }, { Q(RET), 1, 2, 0xa7 }, { Q(KP_ENTER), 1, 2, 0xa7 }, \
+    { Q(F5), 2, 1, 0xb4 }, { Q(F3), 2, 0, 0xc4 }, { Q(F4), 2, 4, 0xc5 }, { Q(ESC), 2, 4, 0xc5 }, \
+    { Q(F9), 3, 4, 0xa2 }, { Q(F10), 4, 4, 0xa3 }, { Q(F11), 4, 5, 0xaa }, { Q(F12), 0, 3, 0xe0 }, \
+    { Q(F13), 0, 1, 0xe1 }, { Q(F14), 1, 0, 0xe2 }, { Q(F15), 1, 4, 0xe3 }, \
+}
+
+/* Nokia N77 (ekeyp.dll, 5 steps x 7 rows) [V]; side keys by scan code only [I which]:
+ * F9 = 0xA2 F10 = 0xA3 F11 = 0xBA F12 = 0xE3 F13 = 0xE6 */
+#define RM194_KEYS(Q) { \
+    { Q(BACKSPACE), 6, 2, 0x01 }, { Q(LEFT), 1, 1, 0x0e }, { Q(RIGHT), 1, 4, 0x0f }, { Q(UP), 1, 2, 0x10 }, \
+    { Q(DOWN), 1, 3, 0x11 }, { Q(F6), 6, 1, 0x12 }, { Q(KP_MULTIPLY), 4, 1, 0x2a }, { Q(F7), 4, 1, 0x2a }, \
+    { Q(0), 6, 0, 0x30 }, { Q(1), 3, 2, 0x31 }, { Q(2), 2, 1, 0x32 }, { Q(3), 2, 2, 0x33 }, \
+    { Q(4), 5, 3, 0x34 }, { Q(5), 3, 0, 0x35 }, { Q(6), 3, 3, 0x36 }, { Q(7), 2, 0, 0x37 }, \
+    { Q(8), 2, 3, 0x38 }, { Q(9), 4, 0, 0x39 }, { Q(KP_DIVIDE), 4, 3, 0x7f }, { Q(F8), 4, 3, 0x7f }, \
+    { Q(F1), 0, 0, 0xa4 }, { Q(F2), 0, 1, 0xa5 }, { Q(RET), 1, 0, 0xa7 }, { Q(KP_ENTER), 1, 0, 0xa7 }, \
+    { Q(F5), 6, 3, 0xb4 }, { Q(F3), 0, 2, 0xc4 }, { Q(F4), 5, 0, 0xc5 }, { Q(ESC), 5, 0, 0xc5 }, \
+    { Q(F9), 2, 4, 0xa2 }, { Q(F10), 6, 4, 0xa3 }, { Q(F11), 4, 2, 0xba }, { Q(F12), 5, 1, 0xe3 }, \
+    { Q(F13), 3, 1, 0xe6 }, \
+}
+
+/* Nokia E61 (ekeyp.dll at 0xF806C178, 8 steps x 7 rows) [V]: the E61i's keyboard with another row 0, without its
+ * two extra keys (0xE0, 0xBA) */
+#define RM89_KEYS(QK) { \
+    { QK(Q), 3, 0, 0x51 }, { QK(W), 3, 1, 0x57 }, { QK(E), 2, 1, 0x45 }, { QK(A), 4, 0, 0x41 }, \
+    { QK(S), 4, 1, 0x53 }, { QK(D), 3, 2, 0x44 }, { QK(Z), 5, 0, 0x5a }, { QK(X), 5, 1, 0x58 }, \
+    { QK(C), 4, 2, 0x43 }, { QK(I), 2, 6, 0x49 }, { QK(O), 3, 6, 0x4f }, { QK(P), 3, 7, 0x50 }, \
+    { QK(K), 3, 5, 0x4b }, { QK(L), 4, 6, 0x4c }, { QK(R), 1, 2, 0x31 }, { QK(T), 1, 3, 0x32 }, \
+    { QK(Y), 1, 4, 0x33 }, { QK(U), 1, 5, 0x2a }, { QK(F), 2, 2, 0x34 }, { QK(G), 2, 3, 0x35 }, \
+    { QK(H), 2, 4, 0x36 }, { QK(J), 2, 5, 0x7f }, { QK(V), 4, 3, 0x37 }, { QK(B), 3, 3, 0x38 }, \
+    { QK(N), 3, 4, 0x39 }, { QK(M), 4, 4, 0x30 }, { QK(1), 1, 2, 0x31 }, { QK(2), 1, 3, 0x32 }, \
+    { QK(3), 1, 4, 0x33 }, { QK(4), 2, 2, 0x34 }, { QK(5), 2, 3, 0x35 }, { QK(6), 2, 4, 0x36 }, \
+    { QK(7), 4, 3, 0x37 }, { QK(8), 3, 3, 0x38 }, { QK(9), 3, 4, 0x39 }, { QK(0), 4, 4, 0x30 }, \
+    { QK(KP_MULTIPLY), 1, 5, 0x2a }, { QK(F7), 1, 5, 0x2a }, { QK(KP_DIVIDE), 2, 5, 0x7f }, { QK(F8), 2, 5, 0x7f }, \
+    { QK(LEFT), 0, 5, 0x0e }, { QK(RIGHT), 0, 3, 0x0f }, { QK(UP), 0, 4, 0x10 }, { QK(DOWN), 0, 6, 0x11 }, \
+    { QK(F1), 1, 0, 0xa4 }, { QK(F2), 1, 7, 0xa5 }, { QK(KP_ENTER), 0, 7, 0xa7 }, { QK(HOME), 0, 7, 0xa7 }, \
+    { QK(RET), 0, 7, 0xa7 }, { QK(F3), 2, 0, 0xc4 }, { QK(F4), 2, 7, 0xc5 }, { QK(ESC), 2, 7, 0xc5 }, \
+    { QK(F5), 1, 1, 0xb4 }, { QK(BACKSPACE), 4, 7, 0x01 }, { QK(TAB), 5, 7, 0x03 }, { QK(SPC), 5, 3, 0x05 }, \
+    { QK(SHIFT), 6, 1, 0x12 }, { QK(SHIFT_R), 6, 6, 0x13 }, { QK(CTRL_R), 5, 5, 0x17 }, { QK(ALT), 6, 7, 0x18 }, \
+    { QK(ALT_R), 6, 0, 0x19 }, { QK(COMMA), 6, 2, 0x79 }, { QK(DOT), 6, 3, 0x7a }, { QK(SLASH), 5, 4, 0x7b }, \
+    { QK(SEMICOLON), 4, 5, 0x7d }, { QK(APOSTROPHE), 5, 6, 0x7e }, { QK(F6), 0, 0, 0xa3 }, { QK(F9), 0, 2, 0xaa }, \
+    { QK(F10), 0, 1, 0xa2 }, { QK(F11), 1, 6, 0xe4 }, \
+}
+
 /* Nokia N73 (ekeyp.dll table 0xF8061990, 5 steps x 7 rows) [V]; side keys by scan code only [I which]:
  * F9 = 0xA2 F14 = 0xE6 F11 = 0xBA F12 = 0xE2 F13 = 0xE3 F10 = 0xA3 */
 #define RM133_KEYS(Q) { \

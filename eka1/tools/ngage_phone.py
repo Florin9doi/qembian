@@ -122,9 +122,10 @@ for i in range(10):
 TITLES = {'nokia7650': 'Nokia 7650', 'nokia3650': 'Nokia 3650', 'nokia3660': 'Nokia 3660',
           'ngageqd': 'N-Gage QD', 'ngage': 'N-Gage', 'nokia6600': 'Nokia 6600',
           'nokia3230': 'Nokia 3230', 'nokia6260': 'Nokia 6260', 'nokia6670': 'Nokia 6670', 'nokia7610': 'Nokia 7610',
-          'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680',
+          'nokia5500': 'Nokia 5500 Sport', 'nokia6630': 'Nokia 6630', 'nokia6680': 'Nokia 6680', 'nokia6681': 'Nokia 6681',
           'nokian70': 'Nokia N70', 'nokian72': 'Nokia N72', 'nokian90': 'Nokia N90', 'nokiae61i': 'Nokia E61i',
-          'nokiae60': 'Nokia E60', 'nokiae50': 'Nokia E50', 'nokiae70': 'Nokia E70', 'nokian71': 'Nokia N71',
+          'nokiae60': 'Nokia E60', 'nokiae61': 'Nokia E61', 'nokiae62': 'Nokia E62', 'nokiae65': 'Nokia E65',
+          'nokian77': 'Nokia N77', 'nokia3250': 'Nokia 3250', 'nokiae50': 'Nokia E50', 'nokiae70': 'Nokia E70', 'nokian71': 'Nokia N71',
           'nokian73': 'Nokia N73', 'nokian80': 'Nokia N80', 'nokian91': 'Nokia N91', 'nokian92': 'Nokia N92',
           'nokia9000': 'Nokia 9000 Communicator', 'nokia9000i': 'Nokia 9000i Communicator',
           'nokia9110': 'Nokia 9110 Communicator', 'nokia9110i': 'Nokia 9110i Communicator',
@@ -274,7 +275,8 @@ RM49_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key AA', 'f9'), ('Key A2', 
 # code, F9 upwards [I which key is which]. model: (screen, scan codes of F9, F10, ..)
 S60V3 = {'nokian80': ((352, 416), 'AB BA'), 'nokian92': ((240, 320), 'A2 A3 AB B6 B7 B8 B9 BA E0'),
          'nokian73': ((240, 320), 'A2 A3 BA E2 E3 E6'), 'nokian71': ((240, 320), 'AA BA'),
-         'nokian91': ((176, 208), 'A2 A3 AA B6 B7 B8 B9'), 'nokiae70': ((352, 416), 'AA')}
+         'nokian91': ((176, 208), 'A2 A3 AA B6 B7 B8 B9'), 'nokiae70': ((352, 416), 'AA'),
+         'nokiae65': ((240, 320), 'A2 A3 AA E0 E1 E2 E3'), 'nokian77': ((240, 320), 'A2 A3 BA E3 E6')}
 S60V3_SIDE = {m: [('Key ' + c, 'f%d' % (9 + i)) for i, c in enumerate(v[1].split())] for m, v in S60V3.items()}
 S60V3_KEYS = {**BB5_KEYS, **{getattr(Qt.Key, 'Key_F%d' % n): 'f%d' % n for n in range(9, 18)}}
 S60V3_BUTTONS = {m: [row[:] for row in BB5_BUTTONS] + [k[i:i + 3] for i in range(0, len(k), 3)] for m, k in S60V3_SIDE.items()}
@@ -306,6 +308,10 @@ RM86_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key A3', 'f9'), ('Key B6', 
 
 # Nokia E50 (nokia5500.c rm170_keys): the BB5 rows and three side keys known by scan code only [I which]
 RM170_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key A3', 'f9'), ('Key AA', 'f10'), ('Key A2', 'f12')]]
+# Nokia 3250 (rm38_keys): the same, five side keys [I which: the music keys of the turned keypad among them]
+RM38_KEYS = {**RM86_KEYS, Qt.Key.Key_F13: 'f13'}
+RM38_BUTTONS = [row[:] for row in BB5_BUTTONS] + [[('Key B6', 'f9'), ('Key FE', 'f10'), ('Key B7', 'f11')],
+                                                  [('Key B8', 'f12'), ('Key B9', 'f13')]]
 
 # Nokia E61i (nokia6630_keys.h RM227_KEYS): the QWERTY as typed (digits press the letter key that carries them), Enter = select,
 # Tab = the keyboard's Enter. The keys known only by scan code have it as their label [I which].
@@ -317,6 +323,7 @@ RM227_BUTTONS = [[('Left soft', 'f1'), ('▲', 'up'), ('Right soft', 'f2')],
                  [('Shift', 'shift'), ('Fn (18)', 'alt'), ('Fn (19)', 'alt_r')],
                  [('Key A3', 'f6'), ('Key A2', 'f10'), ('Key AA', 'f9')],
                  [('Key E4', 'f11'), ('Key E0', 'f12'), ('Key BA', 'f13')]]
+RM89_BUTTONS = RM227_BUTTONS[:-1] + [[('Key E4', 'f11')]]      # Nokia E61 and E62
 
 # Nokia 9210 (nokia9210_keys.h RAE3_KEYS maps the qcodes to EKeyb's matrix): the QWERTY as typed, F1-F4 the
 # command buttons beside the screen (F1 = the top one, OK), F9 Menu, F10 Help, F5-F8 / F11 / F12 / Insert /
@@ -420,7 +427,10 @@ class Phone(QtWidgets.QWidget):
         elif model == 'nokiae50':
             self.views = [('screen', {}, (240, 320), scale)]
             self.host_keys = RM86_KEYS
-        elif model == 'nokiae61i':
+        elif model == 'nokia3250':
+            self.views = [('screen', {}, (176, 208), scale)]
+            self.host_keys = RM38_KEYS
+        elif model in ('nokiae61i', 'nokiae61', 'nokiae62'):
             self.views = [('screen', {}, (320, 240), scale)]
             self.host_keys = RM227_KEYS
         elif model == 'nokiae60':
@@ -432,7 +442,7 @@ class Phone(QtWidgets.QWidget):
             self.host_keys = S60V3_KEYS
             if model in S60V3_COVER:
                 self.views.insert(0, ('cover', {'device': 'cover'}, S60V3_COVER[model][0], scale))
-        elif model in ('nokia6630', 'nokia6680'):
+        elif model in ('nokia6630', 'nokia6680', 'nokia6681'):
             self.views = [('screen', {}, (176, 208), scale)]
             self.host_keys = RM1_KEYS
         elif model in ('nokian70', 'nokian72'):        # the N72: the N70's ekeyp.dll (same code) [V]
@@ -478,8 +488,9 @@ class Phone(QtWidgets.QWidget):
                 'p800': P800_BUTTONS, 'p900': P910_BUTTONS, 'p910i': P910_BUTTONS, 'nokia7710': RM12_BUTTONS,
                 'nokia7650': N7650_BUTTONS, 'ngage': NGAGE_BUTTONS,
                 'nokia3230': N7650_BUTTONS, 'nokia6260': N6260_BUTTONS,
-                'nokia5500': RM86_BUTTONS, 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS,
+                'nokia5500': RM86_BUTTONS, 'nokia6630': RM1_BUTTONS, 'nokia6680': RM1_BUTTONS, 'nokia6681': RM1_BUTTONS,
                 'nokian70': RM84_BUTTONS, 'nokian72': RM84_BUTTONS, 'nokian90': RM42_BUTTONS, 'nokiae61i': RM227_BUTTONS,
+                'nokiae61': RM89_BUTTONS, 'nokiae62': RM89_BUTTONS, 'nokia3250': RM38_BUTTONS,
                 **S60V3_BUTTONS, 'nokiae60': RM49_BUTTONS, 'nokiae50': RM170_BUTTONS,
                 'sx1': SX1_BUTTONS, 'r380': [], 'nokia6708': N6708_BUTTONS,
                 'nokia770_2005': N770_BUTTONS, 'nokia770_2006': N770_BUTTONS,
@@ -493,7 +504,7 @@ class Phone(QtWidgets.QWidget):
                 b.released.connect(lambda code=code: self.key(code, False))
                 grid.addWidget(b, r, c)
         lay.addLayout(grid)
-        if model in ('nokia7650', 'nokia6680', 'nokian70', 'nokian72'):  # 7650 keypad slide, others lens cover
+        if model in ('nokia7650', 'nokia6680', 'nokia6681', 'nokian70', 'nokian72'):  # 7650 keypad slide, others lens cover
             self.slide = QtWidgets.QPushButton('Close slide')
             self.slide.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.slide.clicked.connect(self.toggle_slide)

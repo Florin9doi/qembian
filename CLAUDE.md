@@ -100,8 +100,8 @@ Symbian 6.1-7.0s phones run their own EKA1 kernel on QEMU boards in `src/qemu-ng
 QEMU's OMAP1510 made an OMAP1610 by patches 0021-0027; its devices in `nokia6630_soc.c`), `nokian70` (the 6630's board with the
 N70's phone description: OMAP1710 IDs, ISC modem replies; `nokian72` the same for the N72), `nokia9210` (Symbian 6.0; its own board modelled
 from the phone's code, `nokia9210.c`), `nokia5500` (S60 3rd: the phone's own EKA2 kernel
-and modem software unmodified on a RAPGSM board, `nokia5500.c`; `nokiae50` the same board with the E50's parts), `nokiae61i` and `nokiae60` (S60 3rd, their own EKA2
-kernel unmodified on the N70's board; the same: `nokian80`, `nokian92`, `nokian73`, `nokian71`, `nokian91`, `nokiae70`), `p910i`, `p900` and `p800`
+and modem software unmodified on a RAPGSM board, `nokia5500.c`; the same board: `nokiae50`, `nokia3250`, `nokiae62`), `nokiae61i` and `nokiae60` (S60 3rd, their own EKA2
+kernel unmodified on the N70's board; the same: `nokian80`, `nokian92`, `nokian73`, `nokian71`, `nokian91`, `nokiae70`, `nokiae61`, `nokiae65`, `nokian77`), `p910i`, `p900` and `p800`
 (a PNX4000 board modelled from the phone's code), `motoa925` (Motorola A920 / A925) and `motoa1000` (one OMAP1510 board,
 `moto_paragon*.c`); not Symbian: `nokia9000` (Nokia 9000/9000i, GEOS on x86,
 `hw/i386/nokia9000.c`, `qemu-system-i386` in `build/qemu-ngage/build-i386/`), `nokia9110` (Nokia 9110/9110i, GEOS on an
